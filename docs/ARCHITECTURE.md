@@ -30,6 +30,7 @@ The core has **no rendering dependencies**. Headless runs (tuning, benchmarks, l
 | `map.rs` | Painted maps from the map editor (`configs/maps/<name>.map`): a rock mask, cave mask (dark water that sheds detritus), water level, permanent vents and vent spawn points |
 | `notebook.rs` | The field notebook: species the viewer recorded and their specimens' genomes (saved with the world, no effect on the simulation) |
 | `rng.rs` | Small deterministic PRNG (wyrand) |
+| `rules.rs` | Rulesets: the config's tuning keys minus the per-world ones (map, seed, starting life), stored as the differences from the defaults; the shareable file format (a `[ruleset]` name table, which `Config` ignores, so it's also a config file), tolerant parsing (unknown keys skipped and reported), applying to a new or running world (`START_ONLY` keys stay in a running one) |
 
 ## The tick
 
@@ -65,10 +66,11 @@ The main techniques:
 | `camera.rs` | Pan/zoom/follow, click-to-select, the auto-camera "director" for streaming |
 | `render/` | One dynamic mesh with a quad per visible body and one oriented quad per body part, shaded procedurally in `organism.wgsl` (each part kind has its own art that grows more elaborate with its size). Parts are laid out once per genome and cached, and only drawn once a body is a few pixels across. A world-sized quad with `background.wgsl` draws water, light, shadows, rock, vents, marine snow, dead zones, red tides and oxygen bubbles from field textures, plus the chemistry map (M). HDR + bloom. |
 | (effects) | `World::fx` holds short-lived visual events from the last few seconds (gulps, bites, carcass bites, impact shockwaves); the renderer draws them as extra quads. Organisms also carry `ate_tick`/`hurt_tick` for feeding and hurt flashes. |
-| `menu.rs` | The main menu (a live backdrop world behind it) and the New world screen: map, start area, seed, population, and the ancestor (built-in presets and the player's saved organisms) |
-| `editor.rs` | The map editor (`--editor`) |
+| `menu.rs` | The main menu (a live backdrop world behind it) and the New world screen: map, start area, seed, population, rules, and the ancestor (built-in presets and the player's saved organisms) |
+| `rules.rs` | The rules editor, on its own menu page and as an in-game window: sections, labels and notes parsed from the built-in `default.toml`'s comments; saved rulesets, copy/paste (bevy_egui's clipboard) and files dropped on the window |
+| `editor.rs` | The map editor (`--editor`). Export shows a map's file to share (`paths::export_map`, `paths::reveal`); the Import window (a drop zone and a path field, also on the New world screen) adds a `.map` file to the player's maps (`paths::import_map`) |
 | `genome_editor.rs` | The genome editor (`--genome-editor`): every gene as a slider and hex value, part-slot pickers, the organism drawn live by the renderer in a small paused world, saved as presets (`paths.rs`) |
-| `paths.rs` | Where files live: the user data folder (saves, maps, organisms), the built-in config and maps |
+| `paths.rs` | Where files live: the user data folder (saves, maps, organisms, rules), the built-in config and maps |
 | `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar with Overview / Body / Chemistry / Genome tabs), species list, charts, event ticker, field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
 
 The viewer interpolates organism positions between ticks, so motion stays smooth at any speed.

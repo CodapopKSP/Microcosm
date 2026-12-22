@@ -11,6 +11,7 @@ mod menu;
 mod music;
 mod paths;
 mod render;
+mod rules;
 mod settings;
 mod sfx;
 mod sim;
@@ -232,6 +233,7 @@ fn main() {
         settings::SettingsPlugin,
         sfx::SfxPlugin,
         ui_sfx::UiSfxPlugin,
+        rules::RulesPlugin,
     ))
     .add_systems(Update, (screenshot_and_exit, toggle_fullscreen, set_window_icon))
     .run();

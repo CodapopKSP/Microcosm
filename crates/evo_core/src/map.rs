@@ -13,6 +13,13 @@ const MAGIC: &[u8] = b"EVOMAP1\n";
 /// The editor's grid, in world units per cell (the same as the terrain's).
 pub const CELL: f32 = 8.0;
 
+/// The largest map a file may hold, in world units. Maps are shared, so a file is checked
+/// before anything is made from it (the editor makes maps up to 40,000 by 10,000).
+const MAX_WIDTH: f32 = 100_000.0;
+const MAX_HEIGHT: f32 = 25_000.0;
+/// The most a map file may unpack to (a map the largest size is about 10 MB).
+const MAX_UNPACKED: usize = 64 << 20;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaintedMap {
     #[serde(default)]
@@ -242,11 +249,39 @@ impl PaintedMap {
         Self::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// A map from the contents of a `.map` file.
+    /// A map from the contents of a `.map` file (checked: maps are shared, and a damaged or
+    /// made-up file mustn't make the game build a world too big to hold).
     pub fn from_bytes(bytes: &[u8]) -> Result<PaintedMap, String> {
         let body = bytes.strip_prefix(MAGIC).ok_or("not a map file")?;
+        // The unpacked size comes first: refuse an absurd one before making room for it.
+        let size = body
+            .get(..4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+            .ok_or("damaged map")?;
+        if size > MAX_UNPACKED {
+            return Err("damaged map (too large)".into());
+        }
         let packed = lz4_flex::decompress_size_prepended(body).map_err(|e| e.to_string())?;
         let mut map: PaintedMap = rmp_serde::from_slice(&packed).map_err(|e| e.to_string())?;
+        let sized = map.cell == CELL
+            && map.width.is_finite()
+            && map.height.is_finite()
+            && (CELL..=MAX_WIDTH).contains(&map.width)
+            && (CELL..=MAX_HEIGHT).contains(&map.height)
+            && map.nx == (map.width / CELL).round() as usize
+            && map.ny == (map.height / CELL).round() as usize
+            && map.water_level.is_finite()
+            && map.water_level > 0.0
+            && map.water_level <= map.height;
+        if !sized {
+            return Err("damaged map (impossible size)".into());
+        }
+        let finite = |p: &[f32; 2]| p[0].is_finite() && p[1].is_finite();
+        if !map.permanent_vents.iter().chain(&map.vent_spawns).all(finite)
+            || !map.spawn_areas.iter().all(|a| finite(&a.min) && finite(&a.max))
+        {
+            return Err("damaged map (bad positions)".into());
+        }
         let words = (map.nx * map.ny).div_ceil(64);
         // Maps saved before caves existed have none.
         if map.cave.is_empty() {
@@ -297,6 +332,35 @@ mod tests {
         let back = PaintedMap::load(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(back, m);
+    }
+
+    /// Shared map files are checked before a world is made from them.
+    #[test]
+    fn bad_map_files_are_refused() {
+        let pack = |m: &PaintedMap| {
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend(lz4_flex::compress_prepend_size(&rmp_serde::to_vec_named(m).unwrap()));
+            bytes
+        };
+        let good = PaintedMap::flat(4000.0, 3000.0, 2400.0, 400.0);
+        assert_eq!(PaintedMap::from_bytes(&pack(&good)).unwrap(), good);
+        // A size claimed far beyond what any map unpacks to.
+        let mut huge = MAGIC.to_vec();
+        huge.extend(u32::MAX.to_le_bytes());
+        huge.extend([0u8; 16]);
+        assert!(PaintedMap::from_bytes(&huge).is_err());
+        // A canvas far larger than its cells, or bigger than any map.
+        let mut wide = good.clone();
+        wide.width = 1.0e9;
+        assert!(PaintedMap::from_bytes(&pack(&wide)).is_err());
+        let mut dry = good.clone();
+        dry.water_level = f32::NAN;
+        assert!(PaintedMap::from_bytes(&pack(&dry)).is_err());
+        let mut vents = good.clone();
+        vents.vent_spawns.push([f32::INFINITY, 10.0]);
+        assert!(PaintedMap::from_bytes(&pack(&vents)).is_err());
+        assert!(PaintedMap::from_bytes(b"EVOMAP1\n").is_err());
+        assert!(PaintedMap::from_bytes(b"hello").is_err());
     }
 }
 

@@ -82,6 +82,8 @@ impl Config {
         find: &dyn Fn(&str) -> Result<Option<MapSource>, String>,
     ) -> Result<Self, String> {
         let mut table: toml::Table = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+        // A ruleset file's name and description (see rules.rs): not settings.
+        table.remove("ruleset");
         if let Some(name) = map {
             let world = table
                 .entry("world")
@@ -136,7 +138,9 @@ impl Config {
     }
 
     pub fn from_toml(text: &str) -> Result<Self, String> {
-        let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        table.remove("ruleset");
+        let config: Config = toml::Value::Table(table).try_into().map_err(|e| format!("{e}"))?;
         config.validate()?;
         Ok(config)
     }

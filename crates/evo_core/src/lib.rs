@@ -17,6 +17,7 @@ pub mod notebook;
 pub mod organism;
 pub mod parts;
 pub mod rng;
+pub mod rules;
 pub mod species;
 pub mod stats;
 pub mod terrain;

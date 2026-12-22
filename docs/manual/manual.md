@@ -6,7 +6,7 @@ Nothing in the simulation decides what should evolve. Each organism carries a ge
 
 This guide explains the rules: the world, its chemistry, the genome, how bodies are built from it, how organisms feed, move, reproduce and die, and how species are recognized and named.
 
-**About the numbers.** Every number in this guide is a default from `configs/default.toml` or a constant in the simulation code. A world can be started with a different configuration, which changes them.
+**About the numbers.** Every number in this guide is a default from `configs/default.toml` or a constant in the simulation code. Most of them are rules that can be changed, for a new world or a running one (see *Changing the rules*).
 
 **Units.** Distances are in world *units*. Times are in simulation seconds; at 1× speed a simulation second is a real second. One *tick* is 1/30 of a second, and the simulation runs 30 ticks per second at 1×.
 
@@ -708,6 +708,16 @@ The lightning-bolt button at the bottom of the right-hand toolbar opens Acts of 
 | Pour into the water | Pick a substance (nutrients, minerals, oxygen, CO₂, toxin or marine snow), then click to pour a dose of it into the water around the click. A dose is about what five small organisms need to grow up and breed: 30 energy of minerals or marine snow, 10 nutrients, or 60 oxygen or CO₂. *Radius* sets how far it spreads, from 20 to 800 units, without changing the amount; click again to pour more. Poured toxin carries no species' colour, so it harms every organism. |
 
 Heat waves, cold snaps, storms and sea-level changes only happen as Acts of God. Events started this way otherwise behave like random ones. Every event going on is listed in the *Now* bar under the weather; hovering one shows an X that ends it at once.
+
+## Changing the rules
+
+Almost every number the world runs on is a *rule*: how much light there is and how deep it reaches, how much energy photosynthesis gives, how much oxygen breathing needs, the air a world starts with, what each ability costs, how often genes mutate, how far a lineage must drift to become a species, how often disasters strike. There are about 230 of them. Only the map, the seed and the starting life are chosen separately, on the New world screen.
+
+**Before a world starts**, the *Rules* row on the New world screen picks a set of rules: the standard ones, or any you have saved. *Edit rules* opens every rule, grouped as in this guide (light, temperature, chemistry, feeding, mutation and so on), each with a note on what it does. Changed rules are highlighted, with a *reset* beside them, and the list can be searched or narrowed to the changed rules.
+
+**In a running world**, *Rules* in the settings menu (the round button at the top of the toolbar) opens the same editor for that world. Changes take effect when *Apply to this world* is pressed, and the event log notes what changed. A few rules can only be set when a world is made, and are shown greyed out: the sizes of the grids the water is measured in, the length of a tick, day and year, the number of vents, and the air at the start.
+
+**Sharing rules.** A set of rules can be given a name and a note and saved. It is kept as a small text file in the game's `rules` folder (*Folder* opens it) that holds only the rules that differ from the standard ones. To share rules, send the file, or press *Copy* and paste the text anywhere. To try someone else's, drop their file on the game window, or copy their text and press *Paste*. Rules from an older or newer version of the game still load: rules added since take their standard values, and rules that no longer exist are skipped, with a note saying which. A rules file is also a configuration file, so it works with `--config` too.
 
 ## Controls
 

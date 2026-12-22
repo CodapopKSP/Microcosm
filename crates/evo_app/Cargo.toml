@@ -23,7 +23,7 @@ bevy = { version = "0.19.1", default-features = false, features = [
     "vorbis",
     "wav",
 ] }
-bevy_egui = { version = "0.42", default-features = false, features = ["render", "default_fonts"] }
+bevy_egui = { version = "0.42", default-features = false, features = ["render", "default_fonts", "manage_clipboard"] }
 # The in-game manual (docs/manual/manual.md) and its figures.
 egui_commonmark = { version = "0.25", default-features = false, features = ["pulldown_cmark"] }
 egui_extras = { version = "0.36", default-features = false, features = ["image"] }

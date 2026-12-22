@@ -4,7 +4,7 @@
 pub(crate) mod acts;
 mod charts;
 pub(crate) mod god;
-mod hud;
+pub(crate) mod hud;
 pub(crate) mod inspector;
 mod notebook;
 mod probe;
@@ -92,6 +92,8 @@ pub struct UiState {
     /// The Acts of God panel is open, and where its toolbar button is (it opens beside it).
     pub show_acts: bool,
     pub acts_button: Option<egui::Rect>,
+    /// The rules editor is open (see rules.rs).
+    pub show_rules: bool,
 }
 
 impl Default for UiState {
@@ -120,6 +122,7 @@ impl Default for UiState {
             to_menu: false,
             show_acts: false,
             acts_button: None,
+            show_rules: false,
         }
     }
 }
@@ -146,7 +149,12 @@ impl Plugin for UiPlugin {
             )
             .add_systems(
                 EguiPrimaryContextPass,
-                (draw_ui, god::god_panel, acts::acts_panel)
+                (
+                    draw_ui,
+                    god::god_panel,
+                    acts::acts_panel,
+                    crate::rules::rules_panel,
+                )
                     .chain()
                     .run_if(in_state(crate::AppState::Running)),
             );

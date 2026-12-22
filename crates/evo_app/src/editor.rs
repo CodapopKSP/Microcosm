@@ -1,8 +1,10 @@
 //! The map editor: paint rock, place vent nodes, set the water level and the map's size, and
 //! save the map under a name for the new-world screen (in the player's maps folder; see
-//! `paths.rs`).
+//! `paths.rs`). Maps are shared as their files: Export shows a map's file, and a `.map` file
+//! dropped on the window (here or on the main menu) opens in the editor.
 
 use bevy::prelude::*;
+use bevy::window::FileDragAndDrop;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use evo_core::map::PaintedMap;
@@ -16,12 +18,185 @@ pub struct EditorPlugin;
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Editor>()
+            .init_resource::<DroppedMap>()
+            .add_systems(
+                Update,
+                receive_drops
+                    .run_if(in_state(AppState::Editor).or_else(in_state(AppState::Menu))),
+            )
             .add_systems(OnEnter(AppState::Editor), enter)
             .add_systems(
                 EguiPrimaryContextPass,
                 draw_editor.run_if(in_state(AppState::Editor)),
             );
     }
+}
+
+/// Map files dragged onto the window: one dropped (read, with the name it goes by, or why it
+/// can't be used), for the editor or the New world screen to import; and whether one is being
+/// dragged over the window now (the Import window's drop zone lights up).
+#[derive(Resource, Default)]
+pub struct DroppedMap {
+    pub file: Option<Result<(PaintedMap, String), String>>,
+    pub hovering: bool,
+}
+
+fn receive_drops(
+    mut drops: MessageReader<FileDragAndDrop>,
+    mut inbox: ResMut<DroppedMap>,
+    state: Res<State<AppState>>,
+) {
+    for drop in drops.read() {
+        let path = match drop {
+            FileDragAndDrop::HoveredFile { .. } => {
+                inbox.hovering = true;
+                continue;
+            }
+            FileDragAndDrop::HoveredFileCanceled { .. } => {
+                inbox.hovering = false;
+                continue;
+            }
+            FileDragAndDrop::DroppedFile { path_buf, .. } => path_buf,
+        };
+        inbox.hovering = false;
+        if path.extension().and_then(|e| e.to_str()) != Some("map") {
+            // (On the main menu other files are someone else's: rules, for one.)
+            if *state.get() == AppState::Editor {
+                inbox.file = Some(Err("That isn't a map file (.map).".into()));
+            }
+            continue;
+        }
+        inbox.file = Some(read_map_file(path));
+    }
+}
+
+/// A map file, and the name it goes by (its file's name, made safe as one).
+pub(crate) fn read_map_file(path: &std::path::Path) -> Result<(PaintedMap, String), String> {
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(clean_name)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "imported map".into());
+    PaintedMap::load(path)
+        .map(|map| (map, name))
+        .map_err(|e| format!("That file can't be used as a map: {e}"))
+}
+
+/// A path as typed or pasted: quotes and a `file://` prefix (with %20 and the like) taken off.
+fn typed_path(text: &str) -> std::path::PathBuf {
+    let text = text.trim().trim_matches(|c| c == '"' || c == '\'');
+    let Some(uri) = text.strip_prefix("file://") else {
+        return text.into();
+    };
+    let bytes = uri.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned().into()
+}
+
+/// The Import window's state (the map editor's and the New world screen's).
+#[derive(Default)]
+pub(crate) struct ImportBox {
+    pub open: bool,
+    path: String,
+    /// Why the last file couldn't be imported.
+    pub error: Option<String>,
+}
+
+/// The Import window: a place to drop a map file, or its path to type. Returns the file read
+/// from a typed path, once Import is pressed. `then` says what happens to an imported map.
+pub(crate) fn import_window(
+    ctx: &egui::Context,
+    import: &mut ImportBox,
+    hovering: bool,
+    then: &str,
+) -> Option<Result<(PaintedMap, String), String>> {
+    let mut read = None;
+    // The page behind is dimmed, and the window is solid (cards elsewhere let the sea show
+    // through a little).
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("map_import_dim")))
+        .rect_filled(ctx.content_rect(), 0.0, rgba(0, 4, 10, 0.6));
+    egui::Area::new(egui::Id::new("map_import"))
+        .fixed_pos(ctx.content_rect().center())
+        .pivot(egui::Align2::CENTER_CENTER)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            style_menu(ui);
+            card().fill(Color32::from_rgb(6, 18, 28)).show(ui, |ui| {
+                ui.set_width(420.0);
+                ui.label(egui::RichText::new("Import a map").size(20.0).color(TEXT));
+                ui.label(egui::RichText::new(then).size(13.0).color(MUTED));
+                ui.add_space(10.0);
+                // The drop zone.
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 140.0), egui::Sense::hover());
+                let color = if hovering { ACCENT } else { MUTED };
+                let p = ui.painter();
+                p.rect_filled(rect, 12.0, if hovering { rgba(40, 120, 100, 0.25) } else { rgba(255, 255, 255, 0.03) });
+                let r = rect.shrink(1.0);
+                let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                p.extend(egui::Shape::dashed_line(&corners, Stroke::new(1.5, color), 8.0, 6.0));
+                // An arrow into a tray.
+                let c = rect.center() - vec2(0.0, 22.0);
+                let stroke = Stroke::new(2.0, color);
+                p.line_segment([c - vec2(0.0, 16.0), c + vec2(0.0, 8.0)], stroke);
+                p.line_segment([c + vec2(-8.0, 0.0), c + vec2(0.0, 8.0)], stroke);
+                p.line_segment([c + vec2(8.0, 0.0), c + vec2(0.0, 8.0)], stroke);
+                p.line_segment([c + vec2(-16.0, 6.0), c + vec2(-16.0, 14.0)], stroke);
+                p.line_segment([c + vec2(-16.0, 14.0), c + vec2(16.0, 14.0)], stroke);
+                p.line_segment([c + vec2(16.0, 14.0), c + vec2(16.0, 6.0)], stroke);
+                let text = if hovering { "Let go to import it" } else { "Drop a .map file here" };
+                p.text(rect.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(17.0), if hovering { ACCENT } else { TEXT });
+                p.text(rect.center() + vec2(0.0, 40.0), egui::Align2::CENTER_CENTER, "from your file manager, a chat, wherever it is", egui::FontId::proportional(12.5), MUTED);
+                caption(ui, "Or the file's path");
+                let mut go = false;
+                ui.horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut import.path)
+                            .desired_width(ui.available_width() - 88.0)
+                            .hint_text("/path/to/map.map"),
+                    );
+                    go |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let ready = !import.path.trim().is_empty();
+                    go |= ui
+                        .add_enabled(ready, egui::Button::new("Import").min_size(vec2(80.0, 26.0)))
+                        .on_hover_sound()
+                        .clicked();
+                    go &= ready;
+                });
+                if go {
+                    read = Some(read_map_file(&typed_path(&import.path)));
+                }
+                if let Some(e) = &import.error {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(e).size(13.0).color(ERROR));
+                }
+                ui.add_space(10.0);
+                if ui
+                    .add_sized([120.0, 32.0], egui::Button::new("Close"))
+                    .on_hover_sound()
+                    .clicked()
+                {
+                    import.open = false;
+                    import.error = None;
+                }
+            });
+        });
+    read
 }
 
 /// Most undo steps kept.
@@ -121,6 +296,11 @@ pub struct Editor {
     area_pending: Option<([f32; 2], [f32; 2])>,
     area_name: String,
     unsaved: bool,
+    /// The Import window.
+    import: ImportBox,
+    /// An imported map (its name, and a note on it) waiting for the go-ahead to replace unsaved
+    /// changes.
+    pending_import: Option<(PaintedMap, String, String)>,
     message: Option<(String, bool, std::time::Instant)>,
     /// Back to the menu (after this frame).
     leave: bool,
@@ -153,6 +333,8 @@ impl Default for Editor {
             area_pending: None,
             area_name: String::new(),
             unsaved: false,
+            import: ImportBox::default(),
+            pending_import: None,
             message: None,
             leave: false,
         }
@@ -281,6 +463,63 @@ impl Editor {
                 self.say(format!("Opened \"{name}\"."), false);
             }
             Err(e) => self.say(e, true),
+        }
+    }
+
+    /// Import a map file (dropped, or from a typed path): add it to the player's maps, and open it
+    /// (once they agree, if that would lose unsaved changes).
+    fn take_import(&mut self, read: Result<(PaintedMap, String), String>) {
+        let imported = read.and_then(|(map, name)| {
+            crate::paths::import_map(&map, &name).map(|(saved, added)| (map, name, saved, added))
+        });
+        match imported {
+            Err(e) => {
+                self.import.open = true;
+                self.import.error = Some(e);
+            }
+            Ok((map, name, saved, added)) => {
+                self.import = ImportBox::default();
+                self.saved = crate::paths::all_map_names();
+                let note = match (added, saved == name) {
+                    (false, _) => "You already had it.".to_string(),
+                    (true, true) => "It's in your maps now.".to_string(),
+                    (true, false) => format!(
+                        "It's in your maps as \"{saved}\" (you have a different \"{name}\")."
+                    ),
+                };
+                if self.unsaved {
+                    self.pending_import = Some((map, saved, note));
+                    self.new_open = false;
+                    self.save_open = false;
+                } else {
+                    self.open_imported(map, &saved, &note);
+                }
+            }
+        }
+    }
+
+    fn open_imported(&mut self, map: PaintedMap, name: &str, note: &str) {
+        self.replace(map, name);
+        self.say(format!("Imported \"{name}\". {note}"), false);
+    }
+
+    /// Show map `name`'s file in the file manager, to send to someone.
+    fn export(&mut self, name: &str) {
+        let shown = crate::paths::export_map(name)
+            .and_then(|path| crate::paths::reveal(&path).map(|()| path));
+        match shown {
+            Ok(path) => {
+                let mut text = format!(
+                    "\"{name}\" is the file {}: send it to share the map. Others add it with \
+                     Import.",
+                    path.display()
+                );
+                if self.unsaved && self.name == name {
+                    text += " It doesn't have your unsaved changes: save first.";
+                }
+                self.say(text, false);
+            }
+            Err(e) => self.say(format!("Couldn't export \"{name}\": {e}"), true),
         }
     }
 
@@ -417,12 +656,17 @@ fn draw_editor(
     mut contexts: EguiContexts,
     mut editor: ResMut<Editor>,
     mut next: ResMut<NextState<AppState>>,
+    mut dropped: ResMut<DroppedMap>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     let ed = &mut *editor;
     if ed.leave {
         next.set(AppState::Menu);
         return Ok(());
+    }
+    // A map file dropped anywhere on the window is imported, as if onto the Import window.
+    if let Some(read) = dropped.file.take() {
+        ed.take_import(read);
     }
     if ed.rebuild || ed.texture.is_none() {
         let m = &ed.map;
@@ -458,6 +702,15 @@ fn draw_editor(
     }
     if ed.area_pending.is_some() {
         area_dialog(&ctx, ed);
+    }
+    if ed.import.open {
+        let then = "It's added to your maps and opened here.";
+        if let Some(read) = import_window(&ctx, &mut ed.import, dropped.hovering, then) {
+            ed.take_import(read);
+        }
+    }
+    if ed.pending_import.is_some() {
+        import_confirm(&ctx, ed);
     }
     if let Some((text, error, at)) = &ed.message
         && at.elapsed().as_secs_f32() < 5.0
@@ -1318,7 +1571,7 @@ fn tools_panel(ui: &mut egui::Ui, ed: &mut Editor) {
     // File.
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        let w = (ui.available_width() - 8.0) / 2.0;
+        let w = (ui.available_width() - 16.0) / 3.0;
         if ui
             .add_sized(
                 [w, 36.0],
@@ -1329,6 +1582,7 @@ fn tools_panel(ui: &mut egui::Ui, ed: &mut Editor) {
         {
             ed.save_open = true;
             ed.new_open = false;
+            ed.import.open = false;
         }
         if ui
             .add_sized(
@@ -1339,6 +1593,20 @@ fn tools_panel(ui: &mut egui::Ui, ed: &mut Editor) {
             .clicked()
         {
             ed.new_open = true;
+            ed.save_open = false;
+            ed.import.open = false;
+        }
+        if ui
+            .add_sized(
+                [w, 36.0],
+                egui::Button::new(egui::RichText::new("Import").size(15.0)),
+            )
+            .on_hover_text("Add a map someone sent you (its .map file)")
+            .on_hover_sound()
+            .clicked()
+        {
+            ed.import.open = true;
+            ed.new_open = false;
             ed.save_open = false;
         }
     });
@@ -1358,6 +1626,7 @@ fn new_dialog(ctx: &egui::Context, ed: &mut Editor) {
                 ui.radio_value(&mut ed.template, Template::Flat, "Flat seafloor");
                 ui.radio_value(&mut ed.template, Template::Empty, "Empty (all water)");
                 let mut open = None;
+                let mut export = None;
                 if !ed.saved.is_empty() {
                     caption(ui, "Open a map");
                     egui::ScrollArea::vertical()
@@ -1371,15 +1640,29 @@ fn new_dialog(ctx: &egui::Context, ed: &mut Editor) {
                                     } else {
                                         name.clone()
                                     };
-                                if ui
-                                    .add_sized(
-                                        [ui.available_width(), 26.0],
-                                        egui::Button::selectable(*name == ed.name, label),
-                                    )
-                                    .clicked()
-                                {
-                                    open = Some(name.clone());
-                                }
+                                ui.horizontal(|ui| {
+                                    let w = ui.available_width() - 76.0;
+                                    if ui
+                                        .add_sized(
+                                            [w, 26.0],
+                                            egui::Button::selectable(*name == ed.name, label),
+                                        )
+                                        .clicked()
+                                    {
+                                        open = Some(name.clone());
+                                    }
+                                    if ui
+                                        .add_sized([70.0, 26.0], egui::Button::new("Export"))
+                                        .on_hover_text(
+                                            "Show this map's file, to send to someone (it's in \
+                                             your maps folder)",
+                                        )
+                                        .on_hover_sound()
+                                        .clicked()
+                                    {
+                                        export = Some(name.clone());
+                                    }
+                                });
                             }
                         });
                 }
@@ -1387,6 +1670,18 @@ fn new_dialog(ctx: &egui::Context, ed: &mut Editor) {
                     ed.open(&name);
                     ed.new_open = false;
                 }
+                if let Some(name) = export {
+                    ed.export(&name);
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Export shows a map's file, to send. To add a map someone sent you, \
+                         use Import.",
+                    )
+                    .size(12.5)
+                    .color(MUTED),
+                );
                 if ed.unsaved {
                     ui.add_space(4.0);
                     ui.label(
@@ -1468,6 +1763,51 @@ fn save_dialog(ctx: &egui::Context, ed: &mut Editor) {
         });
 }
 
+/// Asks before an imported map replaces unsaved changes (it's in the player's maps either way).
+fn import_confirm(ctx: &egui::Context, ed: &mut Editor) {
+    let name = ed.pending_import.as_ref().map(|(_, n, _)| n.clone()).unwrap_or_default();
+    egui::Area::new(egui::Id::new("editor_drop"))
+        .fixed_pos(ctx.content_rect().center())
+        .pivot(egui::Align2::CENTER_CENTER)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            style_menu(ui);
+            card().show(ui, |ui| {
+                ui.set_width(360.0);
+                ui.label(egui::RichText::new(format!("Open \"{name}\"?")).size(20.0).color(TEXT));
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "It's been imported into your maps. \"{}\" has unsaved changes, which \
+                         opening it now will lose.",
+                        ed.name
+                    ))
+                    .color(ERROR),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_sized([120.0, 32.0], egui::Button::new("Open it"))
+                        .on_hover_sound()
+                        .clicked()
+                        && let Some((map, name, note)) = ed.pending_import.take()
+                    {
+                        ed.open_imported(map, &name, &note);
+                    }
+                    if ui
+                        .add_sized([120.0, 32.0], egui::Button::new("Not now"))
+                        .on_hover_text("Keep working on this map (the imported one is in New / open)")
+                        .on_hover_sound()
+                        .clicked()
+                        && let Some((_, name, _)) = ed.pending_import.take()
+                    {
+                        ed.say(format!("\"{name}\" is in your maps (New / open)."), false);
+                    }
+                });
+            });
+        });
+}
+
 /// Names a start area that was just drawn.
 fn area_dialog(ctx: &egui::Context, ed: &mut Editor) {
     egui::Area::new(egui::Id::new("editor_area"))
@@ -1522,4 +1862,62 @@ fn area_dialog(ctx: &egui::Context, ed: &mut Editor) {
                 });
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::state::app::StatesPlugin;
+
+    /// Drops as the window reports them, through the system that reads them.
+    fn drop_files(state: AppState, files: &[std::path::PathBuf]) -> Option<Result<(PaintedMap, String), String>> {
+        let mut app = App::new();
+        app.add_plugins(StatesPlugin)
+            .insert_state(state)
+            .add_message::<FileDragAndDrop>()
+            .init_resource::<DroppedMap>()
+            .add_systems(Update, receive_drops);
+        for path in files {
+            app.world_mut().write_message(FileDragAndDrop::DroppedFile {
+                window: Entity::PLACEHOLDER,
+                path_buf: path.clone(),
+            });
+        }
+        app.update();
+        app.world_mut().resource_mut::<DroppedMap>().file.take()
+    }
+
+    #[test]
+    fn dropped_map_files_are_opened() {
+        let dir = std::env::temp_dir().join(format!("evo_drop_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let map = PaintedMap::flat(4000.0, 3000.0, 2400.0, 400.0);
+        let path = dir.join("Reef: v2.map");
+        map.save(&path).unwrap();
+        let junk = dir.join("junk.map");
+        std::fs::write(&junk, b"not a map").unwrap();
+        let rules = dir.join("rules.toml");
+        std::fs::write(&rules, "").unwrap();
+
+        // A map opens under its file's name (made safe as a file name).
+        let (got, name) = drop_files(AppState::Editor, std::slice::from_ref(&path)).unwrap().unwrap();
+        assert_eq!((got, name.as_str()), (map.clone(), "Reef- v2"));
+        assert!(drop_files(AppState::Menu, std::slice::from_ref(&path)).unwrap().is_ok());
+        // A damaged map, or another kind of file in the editor, says so.
+        assert!(drop_files(AppState::Editor, &[junk]).unwrap().is_err());
+        assert!(drop_files(AppState::Editor, std::slice::from_ref(&rules)).unwrap().is_err());
+        // On the main menu, other files are left for whatever takes them (rules).
+        assert!(drop_files(AppState::Menu, &[rules]).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn typed_paths_are_cleaned_up() {
+        assert_eq!(typed_path("  '/home/me/Reef.map' "), std::path::PathBuf::from("/home/me/Reef.map"));
+        assert_eq!(typed_path("\"C:\\maps\\Reef.map\""), std::path::PathBuf::from("C:\\maps\\Reef.map"));
+        assert_eq!(
+            typed_path("file:///home/me/Deep%20Reef%C3%A9.map"),
+            std::path::PathBuf::from("/home/me/Deep Reefé.map")
+        );
+    }
 }

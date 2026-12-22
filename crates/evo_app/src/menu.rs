@@ -1,16 +1,17 @@
 //! The front of the game: a splash screen with the ways in (continue, a new world, load a
-//! save), and the new-world setup: map, seed, starting population, where life starts, and the
-//! ancestor's genome.
+//! save), and the new-world setup: map, seed, starting population, where life starts, the
+//! ancestor's genome, and the rules (on a page of their own: see rules.rs).
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use bevy_egui::{EguiClipboard, EguiContexts, EguiPrimaryContextPass, egui};
 use evo_core::genome::{CHROMOSOMES, Genome, gene};
 use evo_core::parts::{PartKind, slot_offset};
 use evo_core::terrain::Terrain;
 use evo_core::traits::{Traits, describe_gene};
+use evo_core::rules::Ruleset;
 use evo_core::{Config, World};
 use glam::Vec2;
 
@@ -59,6 +60,8 @@ enum Page {
     #[default]
     Splash,
     NewWorld,
+    /// The new world's rules (from New world).
+    Rules,
     Load,
     Documentation,
 }
@@ -89,6 +92,8 @@ struct Setup {
     genome_error: Option<String>,
     preset: usize,
     vent_life: bool,
+    /// What came of importing a map.
+    map_message: Option<String>,
     /// Where a drag on the map started (fraction across the ocean, depth).
     drag_from: Option<(f32, f32)>,
 }
@@ -160,6 +165,12 @@ struct Menu {
     preview_map: Option<String>,
     /// The manual, prepared the first time the Documentation page opens.
     manual: Option<crate::manual::Manual>,
+    /// The new world's rules.
+    rules: crate::rules::RulesEditor,
+    /// The rules have been set from the command line's config file, if there was one.
+    rules_ready: bool,
+    /// The Import window, for adding a map someone sent.
+    import: crate::editor::ImportBox,
 }
 
 impl Default for Menu {
@@ -182,6 +193,7 @@ impl Default for Menu {
             genome_error: None,
             preset: 0,
             vent_life: false,
+            map_message: None,
             drag_from: None,
         };
         setup.sync_text();
@@ -198,6 +210,9 @@ impl Default for Menu {
             user_presets: crate::paths::list_organisms(),
             preview_map: None,
             manual: None,
+            rules: crate::rules::RulesEditor::new(Ruleset::standard()),
+            rules_ready: false,
+            import: Default::default(),
         }
     }
 }
@@ -428,6 +443,29 @@ fn refresh(mut menu: ResMut<Menu>, launch: Res<Launch>) {
         menu.setup.preset = 0;
     }
     menu.error = None;
+    menu.import = Default::default();
+    menu.rules.refresh_presets();
+    // A config file given on the command line sets the first world's rules.
+    if !std::mem::replace(&mut menu.rules_ready, true)
+        && let Some(path) = &launch.0.config
+    {
+        match crate::paths::load_config(Some(path), None) {
+            Ok(config) => {
+                // A ruleset file keeps its name; another config is named after its file.
+                let named = std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|text| Ruleset::parse(&text).ok())
+                    .map(|(r, _)| (r.name, r.description))
+                    .filter(|(name, _)| !name.is_empty());
+                let (name, description) = named.unwrap_or_else(|| {
+                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                    (stem.to_string(), String::new())
+                });
+                menu.rules.load(Ruleset::from_config(&config).named(name, description), None);
+            }
+            Err(e) => menu.error = Some(e),
+        }
+    }
     // A map may have been saved (or changed) in the editor: redraw its picture.
     menu.preview = None;
 }
@@ -444,8 +482,20 @@ fn draw_menu(
     mut styled: Local<bool>,
     mut quiet: ResMut<crate::music::MenuQuiet>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    mut clipboard: ResMut<EguiClipboard>,
+    mut dropped: ResMut<crate::rules::DroppedRules>,
+    mut dropped_map: ResMut<crate::editor::DroppedMap>,
 ) -> Result {
+    // Map files are imported on the New world page only (dropped anywhere on it).
+    if menu.page != Page::NewWorld {
+        dropped_map.file = None;
+    }
     let ctx = contexts.ctx_mut()?.clone();
+    // A rules file dropped on the window: the next world's rules.
+    if let Some(read) = dropped.0.take() {
+        menu.rules.import(read, None);
+        menu.page = Page::Rules;
+    }
     // Drawing without a graphics card (a broken or half-updated driver): the game will crawl.
     // (wgpu's DeviceType isn't re-exported by Bevy; its name is enough.)
     let software = adapter
@@ -480,7 +530,10 @@ fn draw_menu(
                 Page::Splash => {
                     splash(ui, &mut menu, &launch, &mut start, &mut exit, software.as_deref(), t)
                 }
-                Page::NewWorld => new_world(ui, &ctx, &mut menu, &launch, &mut start),
+                Page::NewWorld => {
+                    new_world(ui, &ctx, &mut menu, &launch, &mut start, &mut dropped_map)
+                }
+                Page::Rules => rules_page(ui, &mut menu, &mut clipboard),
                 Page::Load => load(ui, &mut menu, &mut start),
                 Page::Documentation => documentation(ui, &mut menu),
             }
@@ -1272,7 +1325,39 @@ fn new_world(
     menu: &mut Menu,
     launch: &Launch,
     start: &mut Option<World>,
+    dropped: &mut crate::editor::DroppedMap,
 ) {
+    // A map someone sent: dropped on the window, or picked in the Import window.
+    let mut read = dropped.file.take();
+    if menu.import.open {
+        let then = "It's added to your maps and picked for this world.";
+        if let Some(r) = crate::editor::import_window(ctx, &mut menu.import, dropped.hovering, then) {
+            read = Some(r);
+        }
+    }
+    if let Some(read) = read {
+        let imported = read.and_then(|(map, name)| {
+            crate::paths::import_map(&map, &name).map(|(saved, added)| (name, saved, added))
+        });
+        match imported {
+            Ok((name, saved, added)) => {
+                menu.import = Default::default();
+                menu.setup.maps = list_maps();
+                menu.setup.map = saved.clone();
+                menu.setup.map_message = Some(match (added, saved == name) {
+                    (false, _) => format!("You already had \"{saved}\": it's picked."),
+                    (true, true) => format!("Imported \"{saved}\" into your maps."),
+                    (true, false) => format!(
+                        "Imported as \"{saved}\" (you have a different \"{name}\")."
+                    ),
+                });
+            }
+            Err(e) => {
+                menu.import.open = true;
+                menu.import.error = Some(e);
+            }
+        }
+    }
     let config_path = launch.0.config.clone();
     // The map picture (rebuilt when the map changes). A newly picked map starts life in its
     // first start area.
@@ -1315,6 +1400,9 @@ fn new_world(
         card_height,
         user_presets,
         open_genome_editor,
+        rules,
+        page,
+        import,
         ..
     } = menu;
     // Both cards are drawn as tall as the taller one was last frame.
@@ -1322,7 +1410,9 @@ fn new_world(
     let mut tallest = 0.0f32;
     // The cards take the height they need, up to what leaves room for the Start button below
     // them: on a short screen they scroll and the button stays in view.
-    let errors = error.is_some() as usize + setup.genome_error.is_some() as usize;
+    let errors = error.is_some() as usize
+        + setup.genome_error.is_some() as usize
+        + rules.error.is_some() as usize;
     let below = 18.0 + 48.0 + 16.0 + errors as f32 * 22.0;
     egui::ScrollArea::vertical()
         .max_height((ui.available_height() - below).max(120.0))
@@ -1331,7 +1421,14 @@ fn new_world(
             ui.columns(2, |cols| {
                 card().show(&mut cols[0], |ui| {
                     let top = ui.cursor().min.y;
-                    world_column(ui, setup, preview.as_ref());
+                    match world_column(ui, setup, preview.as_ref(), rules) {
+                        Some(WorldAction::EditRules) => *page = Page::Rules,
+                        Some(WorldAction::Import) => {
+                            import.open = true;
+                            import.error = None;
+                        }
+                        None => {}
+                    }
                     // Pad up to the taller card's height (measured last frame).
                     let used = ui.cursor().min.y - top;
                     tallest = tallest.max(used);
@@ -1362,7 +1459,10 @@ fn new_world(
         if let Some(e) = &setup.genome_error {
             ui.colored_label(ERROR, format!("Genome: {e}"));
         }
-        let ready = setup.genome_error.is_none();
+        if let Some(e) = &rules.error {
+            ui.colored_label(ERROR, format!("Rules: {e}"));
+        }
+        let ready = setup.genome_error.is_none() && rules.error.is_none();
         let button = ui.add_enabled(
             ready,
             egui::Button::new(egui::RichText::new("Start").size(22.0))
@@ -1370,7 +1470,7 @@ fn new_world(
         );
         crate::ui_sfx::hover_sound(&button);
         if button.clicked() {
-            match create_world(config_path.as_deref(), setup, &launch.0.save_dir) {
+            match create_world(config_path.as_deref(), setup, &rules.rules, &launch.0.save_dir) {
                 Ok(w) => *start = Some(w),
                 Err(e) => *error = Some(e),
             }
@@ -1637,7 +1737,21 @@ fn map_view(ui: &mut egui::Ui, setup: &mut Setup, p: &Preview) {
     });
 }
 
-fn world_column(ui: &mut egui::Ui, setup: &mut Setup, preview: Option<&Preview>) {
+/// What the world's card asks for.
+enum WorldAction {
+    EditRules,
+    /// Open the Import window (to add a map someone sent).
+    Import,
+}
+
+/// The world's card.
+fn world_column(
+    ui: &mut egui::Ui,
+    setup: &mut Setup,
+    preview: Option<&Preview>,
+    rules: &mut crate::rules::RulesEditor,
+) -> Option<WorldAction> {
+    let mut action = None;
     heading(ui, "The world");
 
     caption(ui, "Map");
@@ -1647,19 +1761,36 @@ fn world_column(ui: &mut egui::Ui, setup: &mut Setup, preview: Option<&Preview>)
         .find(|m| m.0 == setup.map)
         .map(|m| m.1.clone())
         .unwrap_or_default();
-    egui::ComboBox::from_id_salt("map")
-        .width(ui.available_width())
-        .height(240.0)
-        .selected_text(egui::RichText::new(&setup.map).size(15.0))
-        .show_ui(ui, |ui| {
-            for (name, about) in &setup.maps {
-                ui.selectable_value(&mut setup.map, name.clone(), name)
-                    .on_hover_text(about);
-            }
-        });
+    ui.horizontal(|ui| {
+        let picked = setup.map.clone();
+        egui::ComboBox::from_id_salt("map")
+            .width((ui.available_width() - 90.0).max(120.0))
+            .height(240.0)
+            .selected_text(egui::RichText::new(&setup.map).size(15.0))
+            .show_ui(ui, |ui| {
+                for (name, about) in &setup.maps {
+                    ui.selectable_value(&mut setup.map, name.clone(), name)
+                        .on_hover_text(about);
+                }
+            });
+        if setup.map != picked {
+            setup.map_message = None;
+        }
+        let r = ui
+            .add_sized([80.0, 26.0], egui::Button::new("Import"))
+            .on_hover_text("Add a map someone sent you (its .map file)");
+        crate::ui_sfx::hover_sound(&r);
+        if r.clicked() {
+            action = Some(WorldAction::Import);
+        }
+    });
     if !about.is_empty() {
         ui.add_space(4.0);
         ui.label(egui::RichText::new(about).size(13.0).color(MUTED));
+    }
+    if let Some(text) = &setup.map_message {
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new(text).size(12.5).color(ACCENT));
     }
     ui.add_space(8.0);
     if let Some(p) = preview {
@@ -1793,6 +1924,58 @@ fn world_column(ui: &mut egui::Ui, setup: &mut Setup, preview: Option<&Preview>)
                 .size(14.0)
                 .color(TEXT),
         );
+    });
+
+    caption(ui, "Rules");
+    ui.horizontal(|ui| {
+        crate::rules::preset_picker(ui, rules, (ui.available_width() - 110.0).max(120.0), None);
+        let r = ui
+            .add_sized([100.0, 26.0], egui::Button::new("Edit rules"))
+            .on_hover_text("Every number the world runs on: light, oxygen, mutation...");
+        crate::ui_sfx::hover_sound(&r);
+        if r.clicked() {
+            action = Some(WorldAction::EditRules);
+        }
+    });
+    ui.add_space(4.0);
+    let about = match rules.rules.description.trim() {
+        "" => crate::rules::summary(&rules.rules),
+        d => format!("{}. {d}", crate::rules::summary(&rules.rules)),
+    };
+    ui.label(egui::RichText::new(about).size(12.5).color(MUTED));
+    action
+}
+
+/// The new world's rules: every number the world runs on, to change, save and share.
+fn rules_page(ui: &mut egui::Ui, menu: &mut Menu, clipboard: &mut EguiClipboard) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if back_button(ui) {
+            menu.page = Page::NewWorld;
+        }
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(egui::RichText::new("Rules").size(30.0).color(TEXT));
+            ui.label(
+                egui::RichText::new(
+                    "The numbers the new world runs on. Hover over a rule to see what it does. \
+                     To share rules, copy them, or send the file from the rules folder; to try \
+                     someone's, paste them or drop their file on the window.",
+                )
+                .size(13.0)
+                .color(MUTED),
+            );
+        });
+    });
+    ui.add_space(12.0);
+    // The card's bars (load, name, about, a message line) take about 150 points.
+    let height = (ui.available_height() - 200.0).max(200.0);
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        crate::rules::file_bar(ui, &mut menu.rules, clipboard, None);
+        ui.separator();
+        crate::rules::body(ui, &mut menu.rules, height);
     });
 }
 
@@ -1997,9 +2180,11 @@ fn ancestor_column(
 fn create_world(
     config_path: Option<&Path>,
     setup: &Setup,
+    rules: &Ruleset,
     save_dir: &Path,
 ) -> Result<World, String> {
-    let mut config = crate::paths::load_config(config_path, Some(&setup.map))?;
+    let config = crate::paths::load_config(config_path, Some(&setup.map))?;
+    let mut config = rules.apply(&config, false)?;
     config.world.seed = setup.seed();
     let p = &mut config.population;
     p.initial = setup.population;

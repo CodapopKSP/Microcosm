@@ -1391,6 +1391,22 @@ impl World {
         Ok(())
     }
 
+    /// Change the rules of a running world (the in-game rules editor), noting what changed in
+    /// the event log. Returns the changes, as "section key old to new".
+    pub fn change_rules(&mut self, config: Config) -> Result<Vec<String>, String> {
+        let changes = crate::rules::differences(&self.config, &config);
+        if changes.is_empty() {
+            return Ok(changes);
+        }
+        self.replace_config(config)?;
+        let mut text = format!("The rules changed: {}", changes[..changes.len().min(3)].join(", "));
+        if changes.len() > 3 {
+            text += &format!(" and {} more", changes.len() - 3);
+        }
+        self.log(EventKind::Environment, text, None, None);
+        Ok(changes)
+    }
+
     /// Rebuild derived state that isn't saved (decoded traits).
     fn after_load(&mut self) {
         for o in &mut self.organisms {

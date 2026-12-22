@@ -29,7 +29,7 @@ pub(super) const COLUMN_WIDTH: f32 = 290.0;
 pub(super) const TOOLBAR_WIDTH: f32 = 2.0 * BUTTON_RADIUS + 2.0 * GAP;
 
 /// The HUD's card style (also used by the event ticker).
-pub(super) fn card() -> egui::Frame {
+pub(crate) fn card() -> egui::Frame {
     egui::Frame::new()
         .fill(CARD_FILL)
         .stroke(Stroke::new(
@@ -251,6 +251,18 @@ fn icon_menu(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
             [Pos2::new(c.x - s * 0.75, y), Pos2::new(c.x + s * 0.75, y)],
             Stroke::new(1.8, color),
         );
+    }
+}
+
+/// Three sliders: the rules.
+fn icon_sliders(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
+    for (i, knob) in [0.35f32, -0.4, 0.1].into_iter().enumerate() {
+        let y = c.y + (i as f32 - 1.0) * s * 0.6;
+        p.line_segment(
+            [Pos2::new(c.x - s * 0.8, y), Pos2::new(c.x + s * 0.8, y)],
+            Stroke::new(1.4, color),
+        );
+        p.circle_filled(Pos2::new(c.x + knob * s, y), s * 0.2, color);
     }
 }
 
@@ -1048,6 +1060,14 @@ fn game_menu(ui: &mut egui::Ui, ui_state: &mut UiState, settings: &mut ResMut<Se
         {
             ui_state.game_menu = false;
             ui_state.show_help = true;
+        }
+        ui.add_space(2.0);
+        if menu_item(ui, w, "Rules", icon_sliders)
+            .on_hover_text("Change this world's rules, and save or share them")
+            .clicked()
+        {
+            ui_state.game_menu = false;
+            ui_state.show_rules = true;
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {

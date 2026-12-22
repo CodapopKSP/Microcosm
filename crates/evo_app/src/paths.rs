@@ -9,12 +9,14 @@
 
 use std::path::{Path, PathBuf};
 
+use evo_core::rules::Ruleset;
+
 use evo_core::config::MapSource;
 use evo_core::map::PaintedMap;
 use evo_core::{Config, Genome};
 
 /// The default settings (`configs/default.toml`, built in).
-const DEFAULT_CONFIG: &str = include_str!("../../../configs/default.toml");
+pub(crate) const DEFAULT_CONFIG: &str = include_str!("../../../configs/default.toml");
 
 /// Maps that come with the game (`configs/maps`, built in).
 const BUILTIN_MAPS: &[(&str, &[u8])] = &[(
@@ -56,6 +58,11 @@ pub fn open_manual() -> Result<(), String> {
         std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
         std::fs::write(&path, MANUAL).map_err(|e| format!("couldn't write the manual: {e}"))?;
     }
+    open_path(&path)
+}
+
+/// Open a file or folder with the system's own program for it (a folder in the file manager).
+pub fn open_path(path: &Path) -> Result<(), String> {
     let mut command = if cfg!(target_os = "windows") {
         let mut c = std::process::Command::new("cmd");
         c.args(["/C", "start", ""]);
@@ -66,12 +73,74 @@ pub fn open_manual() -> Result<(), String> {
         std::process::Command::new("xdg-open")
     };
     let mut child = command
-        .arg(&path)
+        .arg(path)
         .spawn()
         .map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
     // Reap the opener when it exits (it hands the file to the viewer and quits).
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// Show a file in the system's file manager: selected, where the file manager can do that
+/// (Windows, macOS, and Linux file managers that answer the freedesktop `ShowItems` call), else
+/// its folder opened.
+pub fn reveal(path: &Path) -> Result<(), String> {
+    let folder = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    if cfg!(target_os = "windows") {
+        let mut child = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        std::thread::spawn(move || child.wait());
+        return Ok(());
+    }
+    if cfg!(target_os = "macos") {
+        let mut child = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        std::thread::spawn(move || child.wait());
+        return Ok(());
+    }
+    // Asking the file manager can take a moment (or time out): not on the game's thread.
+    let uri = file_uri(path);
+    std::thread::spawn(move || {
+        let shown = std::process::Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--reply-timeout=3000",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+            ])
+            .arg(format!("array:string:{uri}"))
+            .arg("string:")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !shown {
+            let _ = open_path(&folder);
+        }
+    });
+    Ok(())
+}
+
+/// A `file://` URI for a path (bytes other than letters, digits and `-._~/` percent-encoded).
+fn file_uri(path: &Path) -> String {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut uri = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri += &format!("%{b:02X}");
+        }
+    }
+    uri
 }
 
 /// Where worlds are saved (unless `--save-dir` says otherwise).
@@ -87,6 +156,62 @@ pub fn user_maps_dir() -> PathBuf {
 /// A user map's file.
 pub fn user_map_path(name: &str) -> PathBuf {
     user_maps_dir().join(format!("{name}.map"))
+}
+
+/// Add an imported map to the player's maps: under `name` if that's free, else the first free
+/// "name 2", "name 3"... (never replacing one of theirs, or shadowing one that comes with the
+/// game). A map they already have, the same under that name, isn't copied again. Returns the name
+/// it goes by, and whether it was added (false: they had it).
+pub fn import_map(map: &PaintedMap, name: &str) -> Result<(String, bool), String> {
+    import_map_into(&user_maps_dir(), map, name)
+}
+
+fn import_map_into(dir: &Path, map: &PaintedMap, name: &str) -> Result<(String, bool), String> {
+    let base = match name.trim() {
+        "" => "imported map",
+        name => name,
+    };
+    for n in 1..1000 {
+        let candidate = match n {
+            1 => base.to_string(),
+            n => format!("{base} {n}"),
+        };
+        let own = dir.join(format!("{candidate}.map"));
+        let builtin = BUILTIN_MAPS.iter().find(|(b, _)| *b == candidate);
+        let existing = if own.exists() {
+            Some(PaintedMap::load(&own).ok())
+        } else {
+            builtin.map(|(_, bytes)| PaintedMap::from_bytes(bytes).ok())
+        };
+        match existing {
+            None => {
+                map.save(&own).map_err(|e| format!("couldn't save it: {e}"))?;
+                return Ok((candidate, true));
+            }
+            Some(Some(same)) if &same == map => return Ok((candidate, false)),
+            Some(_) => {}
+        }
+    }
+    Err(format!("there are too many maps called \"{base}\""))
+}
+
+/// The file of map `name`, to share: the player's own map, or for a map that comes with the
+/// game, a copy written out to the maps folder's `built-in` folder. (Not beside the player's
+/// own: a copy there would be used instead of the game's map, even after an update changed it.)
+pub fn export_map(name: &str) -> Result<PathBuf, String> {
+    let own = user_map_path(name);
+    if own.exists() {
+        return Ok(own);
+    }
+    let (_, bytes) = BUILTIN_MAPS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .ok_or_else(|| format!("there's no map file for \"{name}\""))?;
+    let dir = user_maps_dir().join("built-in");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{name}.map"));
+    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
 }
 
 /// Where organisms made in the genome editor are saved (one `.toml` file each).
@@ -161,6 +286,54 @@ pub fn delete_organism(name: &str) -> Result<(), String> {
 
 pub fn organism_exists(name: &str) -> bool {
     organism_path(name).exists()
+}
+
+/// Where rulesets are saved (one `.toml` file each): the player's own and ones they were sent.
+pub fn rules_dir() -> PathBuf {
+    data_dir().join("rules")
+}
+
+/// The file a ruleset named `name` is saved in (characters a file name can't have become `_`).
+fn ruleset_path(name: &str) -> PathBuf {
+    let safe: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || " -_()'.,!&+".contains(c) { c } else { '_' })
+        .collect();
+    let safe = safe.trim_matches('.').trim();
+    rules_dir().join(format!("{}.toml", if safe.is_empty() { "Unnamed" } else { safe }))
+}
+
+/// The saved rulesets, sorted by name (files that can't be read are skipped).
+pub fn list_rulesets() -> Vec<Ruleset> {
+    let mut out: Vec<Ruleset> = std::fs::read_dir(rules_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            (path.extension()? == "toml").then_some(())?;
+            let (mut rules, _) = Ruleset::parse(&std::fs::read_to_string(&path).ok()?).ok()?;
+            if rules.name.is_empty() {
+                rules.name = path.file_stem()?.to_str()?.to_string();
+            }
+            Some(rules)
+        })
+        .collect();
+    out.sort_by_key(|r| r.name.to_lowercase());
+    out
+}
+
+/// Save a ruleset under its name (replacing one of the same name).
+pub fn save_ruleset(rules: &Ruleset) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(rules_dir()).map_err(|e| e.to_string())?;
+    let path = ruleset_path(&rules.name);
+    std::fs::write(&path, rules.to_toml()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+pub fn delete_ruleset(name: &str) -> Result<(), String> {
+    std::fs::remove_file(ruleset_path(name)).map_err(|e| e.to_string())
 }
 
 /// Whether a map of this name comes with the game.
@@ -285,6 +458,37 @@ pub fn all_map_names() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_maps_never_replace_others() {
+        let dir = std::env::temp_dir().join(format!("evo_import_{}", std::process::id()));
+        let reef = PaintedMap::flat(4000.0, 3000.0, 2400.0, 400.0);
+        let mut other = reef.clone();
+        other.description = "another reef".into();
+        assert_eq!(import_map_into(&dir, &reef, "Reef").unwrap(), ("Reef".into(), true));
+        // The same map again: nothing new.
+        assert_eq!(import_map_into(&dir, &reef, "Reef").unwrap(), ("Reef".into(), false));
+        // A different one of the same name goes beside it.
+        assert_eq!(import_map_into(&dir, &other, "Reef").unwrap(), ("Reef 2".into(), true));
+        assert_eq!(PaintedMap::load(&dir.join("Reef.map")).unwrap(), reef);
+        // A copy of a built-in map is the built-in one; anything else of that name isn't.
+        let (name, bytes) = BUILTIN_MAPS[0];
+        let builtin = PaintedMap::from_bytes(bytes).unwrap();
+        assert_eq!(import_map_into(&dir, &builtin, name).unwrap(), (name.into(), false));
+        assert_eq!(
+            import_map_into(&dir, &reef, name).unwrap(),
+            (format!("{name} 2"), true)
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn file_uris_are_escaped() {
+        assert_eq!(
+            file_uri(Path::new("/home/a b/maps/Deep Ocean (2)é.map")),
+            "file:///home/a%20b/maps/Deep%20Ocean%20%282%29%C3%A9.map"
+        );
+    }
 
     #[test]
     fn saved_organisms_read_back() {
