@@ -142,6 +142,14 @@ pub struct Traits {
     /// Resistance to toxins, 0..1 (fraction of damage avoided).
     pub resistance: f32,
 
+    /// Symbiosis, 0..1 each: surviving being swallowed whole; living inside a host, the share
+    /// of what it makes that it gives the host, and how hard it draws on the host's stores;
+    /// as a host, how fast it digests what lives inside it.
+    pub resist_digestion: f32,
+    pub share: f32,
+    pub take: f32,
+    pub digest: f32,
+
     /// °C.
     pub temp_pref: f32,
     pub temp_tol: f32,
@@ -559,6 +567,8 @@ impl Traits {
             + up.fixation * fixation
             + up.toxin * toxin
             + up.resistance * resistance
+            + up.resist_digestion * f(gene::RESIST_DIGESTION)
+            + up.digest * f(gene::DIGEST)
             + up.segments * extra_segments
             + up.parts * p.upkeep;
 
@@ -630,6 +640,10 @@ impl Traits {
             fixation,
             toxin,
             resistance: 0.9 * resistance,
+            resist_digestion: f(gene::RESIST_DIGESTION),
+            share: f(gene::SHARE),
+            take: f(gene::TAKE),
+            digest: f(gene::DIGEST),
             temp_pref: f(gene::TEMP_PREF) * gc.temp_max,
             temp_tol: lerp(gc.tolerance_min, gc.tolerance_max, tolerance) + p.insulation,
             upkeep,
@@ -788,6 +802,35 @@ pub fn describe_gene(index: usize, genome: &Genome, traits: &Traits, config: &Co
         gene::PATIENCE => format!("breeds at {} reserves", pct(traits.repro_threshold)),
         gene::TEMP_PREF => format!("{:.1} °C", traits.temp_pref),
         gene::TEMP_TOL => format!("±{:.1} °C", traits.temp_tol),
+        gene::RESIST_DIGESTION => {
+            let survive = config.symbiosis.survival * traits.resist_digestion;
+            if survive < 0.005 {
+                "digested when swallowed".into()
+            } else {
+                format!("survives {} of swallowings", pct(survive))
+            }
+        }
+        gene::SHARE => format!(
+            "living inside, gives {} of what it makes and fixes",
+            pct(traits.share)
+        ),
+        gene::TAKE => {
+            if traits.take < 0.02 {
+                "living inside, takes nothing".into()
+            } else {
+                format!(
+                    "living inside, draws {:.1}× its upkeep from its host",
+                    traits.take * config.symbiosis.take_rate
+                )
+            }
+        }
+        gene::DIGEST => {
+            if traits.digest < 0.02 {
+                "leaves what lives inside it".into()
+            } else {
+                format!("digests what lives inside it ({})", pct(traits.digest))
+            }
+        }
         _ => {
             let _ = config;
             String::new()

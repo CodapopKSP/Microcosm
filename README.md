@@ -2,14 +2,15 @@
 
 A side-on ocean where life evolves on its own, built to be watched (for example, running on a stream for weeks). The world starts with a single kind of tiny floating green microbe with no body parts. Everything else has to evolve: flagella, fins, legs, tentacles, fronds, eyes, jaws, shells and the rest of the body plan; scavenging, predation and chemosynthesis at hydrothermal vents; breathing oxygen or fermenting, toxins, and large bodies. The water has real chemistry: photosynthesis releases oxygen, breathing and rotting use it, and nutrients cycle through bodies. Species get names, founders and family trees. They rise, spread, and go extinct.
 
-Every organism has a **68-byte genome in nine lettered chromosomes**, one byte per gene, readable by a human:
+Every organism has a **72-byte genome in ten lettered chromosomes**, one byte per gene, readable by a human:
 
 ```
 B:20A050200000 C:55C000 D:FF000000 G:E0FF80000000 H:2030 N:80808080808080808000
 P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 R:FF00B0 T:80A0
+S:00000000
 ```
 
-Chromosome **P** holds up to eight body parts (type and symmetry, size, placement, form). Parts get copied and lost, and slowly turn into related kinds (a whip thickens into an arm, a leaf stiffens into a fin), working a little at every step, so body plans evolve.
+Chromosome **P** holds up to eight body parts (type and symmetry, size, placement, form). Parts get copied and lost, and slowly turn into related kinds (a whip thickens into an arm, a leaf stiffens into a fin), working a little at every step, so body plans evolve. Chromosome **S** lets something swallowed whole survive inside its hunter and live on in there, feeding it like a chloroplast or draining it like a parasite, depending on how it spreads.
 
 Click any organism to see what each gene does.
 

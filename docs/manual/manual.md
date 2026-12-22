@@ -126,14 +126,15 @@ Toxin carries the color of the organisms that made it. Organisms whose hue match
 
 ## Structure
 
-A genome is 68 bytes. **Each byte is one gene**, and each gene means one thing. The bytes are grouped into nine chromosomes, each named by a letter. Genomes are written in hexadecimal, two digits per byte (`00` to `FF`, or 0 to 255):
+A genome is 72 bytes. **Each byte is one gene**, and each gene means one thing. The bytes are grouped into ten chromosomes, each named by a letter. Genomes are written in hexadecimal, two digits per byte (`00` to `FF`, or 0 to 255):
 
 ```
 B:20A050200000 C:55C000 D:FF000000 G:E0FF80000000 H:2030 N:80808080808080808000
 P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 R:FF00B0 T:80A0
+S:00000000
 ```
 
-![The ancestor's genome: 68 bytes in nine chromosomes. Genes are numbered within their chromosome: B0 is the first byte of B, N9 the last byte of N.](figures/diagram-genome.svg)
+![The ancestor's genome: 72 bytes in ten chromosomes. Genes are numbered within their chromosome: B0 is the first byte of B, N9 the last byte of N.](figures/diagram-genome.svg)
 
 | Chromosome | Genes | Controls |
 |---|---|---|
@@ -146,6 +147,7 @@ P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 R:FF00
 | **P** Parts | 32 | Up to eight body parts, four bytes each |
 | **R** Reproduction | 3 | Offspring size, brood size, when to breed |
 | **T** Temperature | 2 | Preferred temperature and tolerance |
+| **S** Symbiosis | 4 | Surviving being swallowed, living inside a host, digesting what lives inside |
 
 Most genes are read as a fraction from 0 (`00`) to 1 (`FF`). The nine drive genes are *signed*: `80` means zero, lower values mean "away" and higher values mean "toward".
 
@@ -245,6 +247,19 @@ Eight slots of four bytes each. See *Body Plans*.
 | T0 | Preferred | 0–40 °C | — |
 | T1 | Tolerance | ±1 to ±15 °C, plus up to ±1 °C for each shell plate | 0.4 f |
 
+### S — Symbiosis
+
+See *Living inside a host*.
+
+| Gene | Name | Meaning | Upkeep |
+|---|---|---|---|
+| S0 | Resist digestion | Chance of surviving being swallowed whole, to live inside the hunter: 15% × f, less the hunter's digestion | 0.15 f |
+| S1 | Share | Living inside a host: the share of what it makes, and of the nitrogen it fixes, that it gives the host | — |
+| S2 | Take | Living inside a host: draws up to 4 × f × its own basal metabolism per second from the host's reserves | — |
+| S3 | Digest | As a host: a 5% × f chance per second of digesting each thing inside it, less that thing's resistance | 0.15 f |
+
+Genomes written before chromosome S existed load with it all `00`.
+
 ## The ancestor, decoded
 
 Every new world begins with 2,000 copies of this genome, placed in the chosen start area.
@@ -260,6 +275,7 @@ Every new world begins with 2,000 copies of this genome, placed in the chosen st
 | P | all `00` | No parts: it cannot swim, turn or grip, and senses only 4 body radii around it. |
 | R | `FF 00 B0` | Splits in two (one half-size offspring) once reserves are 78% full |
 | T | `80 A0` | Prefers 20 °C, tolerates ±9.8 °C |
+| S | `00 00 00 00` | Always digested when swallowed. Never digests anything. |
 
 The optional *vent ancestor* (`population.vent_ancestor`) starts a second lineage at the vents. It is off by default: life has to reach the vents on its own.
 
@@ -319,7 +335,7 @@ Fifteen kinds of part. *Length* is in body radii, from size `00` to size `FF`. *
 | 1 Flagellum | Swims by pushing the body away from the side it is on. Best on small bodies. | 0.6–2.4 | 0.02 | 0.12 | 0.02 |
 | 2 Cilia band | A little thrust across its axis, turning, filter feeding. Best on small bodies. | 0.15–0.4 | 0.02 | 0.10 | 0.05 |
 | 3 Tentacle | Grabs one thing within its own length of its base and drags it to the mouth. Also grips and filters. | 0.7–3.2 | 0.05 | 0.12 | 0.12 |
-| 4 Frond | Catches light over a wider span and takes up nutrients | 0.5–2.7 | 0.06 | 0.05 | 0.20 |
+| 4 Frond | Catches light over a wider span and takes up nutrients. Heavy drag: frond-bearers swim slowly. | 0.5–2.7 | 0.06 | 0.05 | 1.00 |
 | 5 Fin | Swims across its axis and steers. Best on large bodies. | 0.35–1.25 | 0.06 | 0.10 | 0.04 |
 | 6 Tail fluke | Powerful swimming away from where it points. Best on large bodies. | 0.35–1.15 | 0.10 | 0.15 | 0.03 |
 | 7 Leg | Walks on rock and rows through water, both across its axis; grips against currents | 0.5–1.8 | 0.08 | 0.12 | 0.10 |
@@ -437,13 +453,13 @@ Max HP = (0.3 + 1.7 × Toughness) × mass. HP is lost to starvation, suffocation
 |---|---|
 | Starvation | Energy needs exceed reserves |
 | Old age | Past its lifespan, a 20% chance of dying each second |
-| Eaten whole | Engulfed by a hunter. Leaves no carcass. |
+| Eaten whole | Engulfed by a hunter, or digested by its host. Leaves no carcass. |
 | Predation | Killed by bites |
 | Temperature | Water too far outside its tolerance |
 | Spikes | Hurt by the spines of prey it attacked |
 | Suffocation | Not enough oxygen for its breathing, not enough fermentation to make up for it |
 | Poison | Toxin in the water, oxygen (for strict fermenters), or toxic prey |
-| Disease | A plague (see *Events*) |
+| Disease | A plague (see *Events*), or offspring bursting out of it (see *Living inside a host*) |
 | Catastrophe | A meteor impact |
 
 ## Carcasses
@@ -515,6 +531,22 @@ Shell armor blocks up to 75% of an attack at full strength.
 
 Tentacles don't eat. Each tentacle grabs one thing (prey or a carcass) within its own length of its base and drags it toward the mouth at 12 × pull × √radius units per second. If the target is behind the body, it is dragged around the side. If the target is heavier than the hunter, the hunter is pulled to it instead; an anchored hunter never moves. A tentacle keeps hold of its catch while it stays in reach. A hunter with eight tentacles can hold eight things at once.
 
+## Living inside a host
+
+Something swallowed whole can survive inside its hunter and live on in there, helping it, harming it, or anything between. All four symbiosis genes start at `00`, which means none of this happens: it has to evolve.
+
+- **Getting in.** A swallowed prey survives with a chance of 15% × Resist digestion (S0) × (1 − the hunter's Digest gene, S3), but only if its radius is at most 15% of the hunter's: a quarter of what can be swallowed whole. Anything bigger is always digested. A host holds at most 4 organisms, weighing at most 35% of its own mass in all. A hunter gains nothing from prey that survives.
+- **Inside.** It is still an organism of its own species (it counts in the species list and the family tree), drawn inside its host as if seen through it. Around it you can see how it's treating its host right now: one that helps glows warm gold, with specks drifting out of it into the host; one that harms leaves a dark bruise around itself, with crimson threads reaching into the host and specks drawn in. The bigger the effect for the host, the stronger the sign (a sharing alga dims at night, when it makes little). It photosynthesizes by the light where its host is, dimmed by the host's body: a pale host with no pigment of its own lets most of the light through, a green one very little. It takes minerals for chemosynthesis from the water around the host. It can't hunt, scavenge or move. It fixes nitrogen as it would living free (if it has N-fixation), takes whatever nutrients it still lacks from its host's store, and pays its own upkeep, heals, grows and ages as usual. It can't grow past 15% of its host's radius, though: one whose adult size is bigger never grows up inside, so it can't breed there.
+- **Share and take.** It gives its host Share (S1) of everything it makes and of the nitrogen it fixes, and draws up to 2 × Take (S2) × its own basal metabolism per second from its host's reserves. A sharing nitrogen fixer feeds its host nutrients, as cyanobacteria living inside some diatoms do. The inspector shows the energy and nutrients going each way.
+- **Digestion.** A host digests each organism inside it with a chance of 5% × Digest (S3) × (1 − its Resist digestion) per second, and gains its energy and nutrients. One that dies inside of anything else is absorbed the same way.
+- **Handed down.** When a host buds, each organism inside it goes with one of the offspring or stays, at random. It only goes with an offspring big enough to hold it.
+- **Bursting out.** An organism ready to breed inside its host buds there while there's room. When there isn't, its offspring burst out into the water, wounding the host by 0.75 × their mass ÷ the host's mass of its HP. A host can die of it (*disease*).
+- **Escaping.** When its host dies, it gets out into the water and lives free again. If the host was swallowed whole, it gets a chance to survive inside the new hunter instead.
+
+![Pale hosts carrying others inside: one alga helping a little, four algae helping more (gold), a parasite harming its host (dark bruise and crimson threads), and algae with a parasite. A green host's own pigment hides what it carries, and shades it.](figures/strip-symbiosis.png)
+
+What evolves depends on how they spread. Lineages handed down from parent to offspring do well only when their hosts do, so they should come to share. Lineages that burst out and spread from host to host do best by taking, and should come to harm their hosts. The first time a named species breeds inside a host, the event log says so.
+
 ## Nutrients
 
 Every body needs nutrients to grow and reproduce. An organism stores up to its own mass in nutrients and gets them in three ways:
@@ -578,6 +610,7 @@ The inspector shows what an organism is doing:
 | Eating a carcass | Feeding on a carcass |
 | Eating marine snow | Filtering detritus as a large share of its needs |
 | Absorbing minerals | Chemosynthesis as a large share of its needs |
+| Living inside a host | Carried inside another organism (see *Living inside a host*) |
 
 # Reproduction and Mutation
 
@@ -622,7 +655,7 @@ Low mutation rates keep lineages coherent long enough to be recognized as specie
 Every organism carries a species, inherited from its parent. When an offspring is born with a mutation, its genome is compared with the **founder genome** of its parent's species. The offspring founds a new species, which records its parent species and the time, if any of these is true:
 
 - The difference between the genomes exceeds the species threshold (below).
-- It has a kind of part the founder didn't have. Losing a part doesn't count, and a part that's changing counts as the kind it's closer to.
+- It has a kind of part the founder didn't have, and that kind makes up at least 30% of its parts. Parts are weighed by bulk: 0.2 + 0.8 × size for every copy, with the bare body counting as one full-size part. So a full-size flagellum on a bare body founds a new species, but a tiny eye on it doesn't, and nor does a full-size eye on a body that already has three big parts of other kinds. Losing a part doesn't count, and a part that's changing counts as the kind it's closer to (and by its share of each kind toward the 30%).
 - Its main diet is different from the founder's, and leads the founder's main diet by at least 0.1 (so a near-tie doesn't count). A diet switch also founds a new genus.
 
 The difference between two genomes is a weighted average of the differences of each gene, each measured from 0 to 1:
@@ -631,6 +664,7 @@ The difference between two genomes is a weighted average of the differences of e
 - Color genes weigh 0.25, and each counts at most 0.15 after its weight. Part size and place bytes weigh 0.3, and count only when both genomes have a part in that slot.
 - A part type counts 0.5 if the kind differs, or a fraction of that if only the symmetry differs. A part partway to another kind counts that share of the 0.5, so the difference grows a little at a time as the part changes.
 - Every other gene weighs 1.
+- The four symbiosis genes add their differences (each up to 0.3) without adding to the weights, so genomes that agree on them compare exactly as they did before chromosome S existed.
 
 The weights add up to 46.55. The species threshold is 0.035, so a new species needs a total weighted difference of about 1.6: for example six genes each changed by `4D` or more, or about twenty genes each changed by `14`.
 
@@ -678,7 +712,7 @@ Events are random; the times above are averages. Acts of God (see *Observing the
 
 Clicking an organism opens the inspector and follows it. Its four tabs show:
 
-- **Overview**: vitals (energy, HP, age), what it is doing now, and its diet.
+- **Overview**: vitals (energy, HP, age), what it is doing now, and its diet. For a host, what lives inside it; for something living inside one, its host. Each is listed with the energy it gives or takes, and clicking one selects it.
 - **Body**: its shape, each part in plain language, and the abilities they add up to.
 - **Chemistry**: how it breathes, what it takes from and gives to the water, and the water around it.
 - **Genome**: every gene with its value and meaning. The Parts chromosome opens to one line per part slot, saying what the slot grows ("Pair of fins on segment 2"); open a slot to see its four genes.
@@ -697,6 +731,7 @@ The lightning-bolt button at the bottom of the right-hand toolbar opens Acts of 
 |---|---|
 | Move | Drag an organism to move it. To move several, drag a box around them (hold Shift to start the box on an organism), then drag any of them. Click empty water to let go. |
 | Kill | Click an organism to kill it, or drag a box to kill everything in it. They leave carcasses as usual. |
+| Implant | Click an organism, then a bigger one to put it inside. It lives on inside, as if it had survived being swallowed (see *Living inside a host*). Its radius must be at most 15% of the host's, and the host needs room for it. |
 | Plague | Click an organism: the named species it belongs to falls sick for 10 minutes, whatever its share of all life. |
 | Upwelling | Minerals and nutrients well up to the surface around where you click, for 30 minutes. |
 | Meteor | Strikes where you click: everything within 700 units dies, minerals are released, and the sun dims for 4 days. |

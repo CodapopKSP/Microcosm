@@ -561,6 +561,12 @@ fn moment(ui: &mut egui::Ui, world: &World, selection: &mut Selection, pinned: &
                     s.mean_parts
                 ),
             );
+            if s.hosts > 0 {
+                row(
+                    "Carrying others",
+                    format!("{} · {} living inside them", share(s.hosts), s.inside),
+                );
+            }
             let bands = ["surface", "sunlit", "twilight", "deep"];
             row(
                 "Where",
@@ -733,9 +739,13 @@ fn ecology(ui: &mut egui::Ui, world: &World, pinned: &mut Option<f64>, h: f32) {
                 egui::Color32::from_rgb(140, 230, 140),
             ),
             ("Moving".into(), egui::Color32::from_rgb(120, 200, 255)),
+            (
+                "Carrying others inside".into(),
+                egui::Color32::from_rgb(230, 150, 220),
+            ),
         ],
         &|s, k| {
-            let n = if k == 0 { s.with_parts } else { s.motile };
+            let n = [s.with_parts, s.motile, s.hosts][k];
             n as f32 / s.population.max(1) as f32
         },
         Style::LinesFromZero,

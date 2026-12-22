@@ -819,6 +819,10 @@ fn swallow_pose(
     alpha: f32,
 ) -> Option<SwallowPose> {
     let duration = f.kind.duration();
+    // One that survives is drawn living inside the hunter once it's in.
+    if body.alive && t >= SWALLOW_ENTER {
+        return None;
+    }
     let fresh = 1.0 - smooth((t - 0.3) / 0.5);
     let Some(h) = hunter else {
         let age = t / SWALLOW_ENTER;
@@ -836,8 +840,18 @@ fn swallow_pose(
     let hr = h.radius;
     // The mouth's opening, at the front edge of the head.
     let lip = (h.traits.mouth_offset + 0.6 * h.traits.mouth_radius) * hr;
-    // A resting place inside, off-center by the prey's seed.
-    let inside = at + rot.rotate(glam::Vec2::new(-0.1, 0.5 * (body.seed - 0.5)) * hr);
+    // A resting place inside, off-center by the prey's seed (where it lives on, if it survives).
+    let inside = if body.alive {
+        // Its place among what the hunter carries (it got in on the effect's tick).
+        let k = h
+            .inclusions
+            .iter()
+            .position(|i| i.inside_since == f.tick)
+            .unwrap_or(h.inclusions.len());
+        at + evo_core::symbiosis::rest_offset(k, h.heading, hr)
+    } else {
+        at + rot.rotate(glam::Vec2::new(-0.1, 0.5 * (body.seed - 0.5)) * hr)
+    };
     let fit = f.radius.min(h.traits.mouth_radius * hr * 0.7);
     let small = f.radius.min(0.4 * hr);
     // Slide until it's half in the opening.
@@ -1425,6 +1439,48 @@ fn update_organisms(
         b.push_oriented(pos, ext, glam::Vec2::from_angle(o.heading), quad);
         if let Some(i) = &instances {
             push_parts(&mut b, i, &owner, true, px, now);
+        }
+        // What lives inside it, seen through its body, drifting slowly where it rests (where
+        // a swallowing leaves it). Its parts are tucked in.
+        for (k, inc) in o.inclusions.iter().enumerate() {
+            if inc.inside_since > 0 && since(inc.inside_since) < SWALLOW_ENTER {
+                continue; // still being swallowed (the effect draws it)
+            }
+            let iseed = evo_core::symbiosis::seed(inc.id);
+            let ir = inc.radius.min(0.4 * radius);
+            let sim_time = world.tick as f32 * dt;
+            let drift = glam::Vec2::from_angle(sim_time * 0.35 + iseed * std::f32::consts::TAU)
+                * (0.05 * radius);
+            let at = pos + evo_core::symbiosis::rest_offset(k, o.heading, radius) + drift;
+            let ishape = BodyShape::new(inc.traits.elongation, inc.traits.segments);
+            // How it's treating its host, drawn around it (room for that in the quad).
+            let effect = evo_core::symbiosis::effect(o, inc, &world.config);
+            let room = if effect.abs() > 0.02 { 1.35 } else { 1.0 };
+            let iext = (body_extent(&ishape) * ir * room).max(glam::Vec2::splat(min_half));
+            let mut iflags = FLAG_DEAD;
+            if selection.organism == Some(inc.id) {
+                iflags |= FLAG_SELECTED;
+            }
+            if selection.species == Some(inc.species) {
+                iflags |= FLAG_HIGHLIGHT;
+            }
+            let heading = o.heading + std::f32::consts::PI * (iseed - 0.5) + 0.15 * sim_time.sin();
+            b.push_oriented(
+                at,
+                iext,
+                glam::Vec2::from_angle(heading),
+                Quad {
+                    shape: [iext.x / ir, iext.y / ir, ir / px, iseed],
+                    tint: linear_tint(inc.traits.color),
+                    body: body_attr(&ishape, 0.0, inc.traits.pattern),
+                    diet: [0; 4],
+                    state: [0, 0, iflags, 255],
+                    // Faded as if seen through the host, in its living colours.
+                    motion: [unorm(0.45), 255, 0, 0],
+                    chem: [255, unorm(0.5 + 0.5 * effect), 0, 0],
+                    wound: [0; 4],
+                },
+            );
         }
     }
 

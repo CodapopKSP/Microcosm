@@ -120,6 +120,8 @@ uptake = 0.2
 fixation = 0.2
 toxin = 0.3
 resistance = 0.3
+resist_digestion = 0.15
+digest = 0.15
 segments = 0.05          # per body segment beyond the first
 parts = 1.5              # multiplier on each part's own upkeep
 
@@ -201,6 +203,17 @@ spike_damage = 0.6
 hunger_min = 0.3
 hunger_max = 1.7
 
+# Living inside another organism: something swallowed whole that resists digestion.
+[symbiosis]
+max_inclusions = 4       # most one host carries
+max_radius = 0.15        # an inclusion's radius is at most this x its host's (swallowing takes 0.6)
+room = 0.35              # what it carries weighs at most this x its mass in all
+survival = 0.15          # chance of surviving a swallowing at full resistance (host not digesting)
+take_rate = 2.0          # energy drawn from the host at full Take, x the inclusion's basal upkeep
+digest_rate = 0.05       # chance per second a fully digesting host digests an unresisting inclusion
+nutrient_rate = 0.02     # nutrients drawn from the host's store per second, x the inclusion's mass
+burst_damage = 0.75      # bursting out costs the host this x (mass out / its mass) of its HP
+
 [physics]
 buoyancy_speed = 3.0
 brownian = 8.0
@@ -248,7 +261,8 @@ gene_cap = 0.3           # most any single gene adds to distance (so one jump is
 color_cap = 0.15         # most a color gene adds, after its weight
 size_cap = 0.5           # most the size gene adds
 diet_margin = 0.1        # a clear switch of main diet founds a new species and genus
-# (so does growing a kind of part the species' founder didn't have)
+new_part_share = 0.3     # a kind of part the founder lacked founds a new species at this share of the parts
+new_part_body = 1.0      # ...counting the bare body as this many full-size parts
 established = 20         # members needed before a species is named and listed
 
 [population]

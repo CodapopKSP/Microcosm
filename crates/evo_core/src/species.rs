@@ -26,6 +26,9 @@ pub struct Species {
     pub established_at: Option<u64>,
     pub color: [f32; 3],
     pub total_born: u64,
+    /// Has bred inside a host (the event log says so the first time).
+    #[serde(default)]
+    pub symbiont: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -714,6 +717,35 @@ fn part_kinds(genome: &Genome) -> u16 {
         .fold(0, |bits, p| bits | 1 << p.main_kind() as u16)
 }
 
+/// Whether `genome` has grown a kind of part `founder` lacked, big enough to count: those
+/// kinds make up at least `species.new_part_share` of its parts, by bulk (0.2 + 0.8 × size
+/// for every copy, a changing part by its share of each kind), with the bare body counted as
+/// `species.new_part_body` full-size parts. A full-size flagellum on a bare body is a new
+/// species; a tiny eye among many big parts isn't.
+fn new_part(founder: &Genome, genome: &Genome, config: &Config) -> bool {
+    let new = part_kinds(genome) & !part_kinds(founder);
+    if new == 0 {
+        return false;
+    }
+    let mut instances = Vec::new();
+    parts::layout(
+        &parts::decode_parts(genome),
+        &parts::BodyShape::from_genome(genome),
+        &mut instances,
+    );
+    let (mut gained, mut total) = (0.0, config.species.new_part_body);
+    for inst in &instances {
+        let bulk = 0.2 + 0.8 * inst.size;
+        total += bulk;
+        for (kind, share) in inst.shares() {
+            if new & 1 << kind as u16 != 0 {
+                gained += share * bulk;
+            }
+        }
+    }
+    gained >= config.species.new_part_share * total
+}
+
 /// Whether `genome`'s main diet differs from `founder`'s, leading the founder's main diet by at
 /// least `species.diet_margin` (so near-ties don't flicker between species).
 fn diet_switched(founder: &Genome, genome: &Genome, config: &Config) -> bool {
@@ -808,6 +840,7 @@ impl SpeciesRegistry {
                 established_at: None,
                 color: t.color,
                 total_born: 0,
+                symbiont: false,
             },
         );
         self.assign_name(id, config);
@@ -894,9 +927,10 @@ impl SpeciesRegistry {
     }
 
     /// Whether `genome` is a different kind of organism from `founder` however close their
-    /// genes: it clearly eats a different way, or has a kind of part the founder didn't.
+    /// genes: it clearly eats a different way, or has grown a big enough kind of part the
+    /// founder didn't have.
     pub fn new_kind(founder: &Genome, genome: &Genome, config: &Config) -> bool {
-        part_kinds(genome) & !part_kinds(founder) != 0 || diet_switched(founder, genome, config)
+        new_part(founder, genome, config) || diet_switched(founder, genome, config)
     }
 
     pub fn on_birth(&mut self, species: u32, config: &Config, tick: u64) {
@@ -1012,13 +1046,34 @@ mod tests {
     #[test]
     fn a_new_part_kind_founds_a_species_but_losing_one_doesnt() {
         let (config, g, mut reg) = setup();
+        assert!(parts::decode_parts(&g).is_empty());
         let mut finned = g;
         finned.0[parts::slot_offset(0)] = PartKind::Fin.code();
+        finned.0[parts::slot_offset(0) + 1] = 0xFF;
         assert!(g.distance(&finned, &config.species) <= config.species.threshold);
         let id = reg.classify(0, &finned, 10, &config);
         assert_ne!(id, 0);
         // Its descendants that lose the fin are still the finned species.
         assert_eq!(reg.classify(id, &g, 11, &config), id);
+    }
+
+    #[test]
+    fn a_small_new_part_kind_is_not_a_new_species() {
+        let (config, g, _) = setup();
+        // A tiny eye on a bare body is too small to count.
+        let mut eyed = g;
+        eyed.0[parts::slot_offset(0)] = PartKind::Eye.code();
+        assert!(!SpeciesRegistry::new_kind(&g, &eyed, &config));
+        // Nor is a full-size one among a body's worth of big parts of other kinds.
+        let mut busy = g;
+        for (k, kind) in [PartKind::Fin, PartKind::Spine, PartKind::Tentacle].iter().enumerate() {
+            busy.0[parts::slot_offset(k)] = kind.code();
+            busy.0[parts::slot_offset(k) + 1] = 0xFF;
+        }
+        let mut busy_eyed = busy;
+        busy_eyed.0[parts::slot_offset(3)] = PartKind::Eye.code();
+        busy_eyed.0[parts::slot_offset(3) + 1] = 0xFF;
+        assert!(!SpeciesRegistry::new_kind(&busy, &busy_eyed, &config));
     }
 
     #[test]

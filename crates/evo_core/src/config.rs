@@ -29,6 +29,7 @@ pub struct Config {
     pub atmosphere: AtmosphereConfig,
     pub metabolism: MetabolismConfig,
     pub feeding: FeedingConfig,
+    pub symbiosis: SymbiosisConfig,
     pub physics: PhysicsConfig,
     pub currents: CurrentsConfig,
     pub reproduction: ReproductionConfig,
@@ -697,6 +698,9 @@ pub struct UpkeepConfig {
     pub fixation: f32,
     pub toxin: f32,
     pub resistance: f32,
+    /// Resisting digestion, and digesting what lives inside.
+    pub resist_digestion: f32,
+    pub digest: f32,
     /// Per body segment beyond the first.
     pub segments: f32,
     /// Multiplier on the upkeep of body parts (each part kind has its own, see `parts.rs`).
@@ -720,6 +724,8 @@ impl Default for UpkeepConfig {
             fixation: 0.2,
             toxin: 0.3,
             resistance: 0.3,
+            resist_digestion: 0.15,
+            digest: 0.15,
             segments: 0.05,
             parts: 1.5,
         }
@@ -976,6 +982,45 @@ impl Default for FeedingConfig {
     }
 }
 
+/// Living inside another organism (docs/DESIGN.md §5, "Symbiosis").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SymbiosisConfig {
+    /// Most organisms one host can carry.
+    pub max_inclusions: usize,
+    /// An inclusion's radius may be at most this × its host's: to survive a swallowing (well
+    /// under `feeding.engulf_ratio`, what can be swallowed at all), to be handed down to a
+    /// host's offspring, and to grow inside.
+    pub max_radius: f32,
+    /// What it carries may weigh at most this × the host's mass in all.
+    pub room: f32,
+    /// Chance of surviving being swallowed at full resistance, by a host that doesn't digest.
+    pub survival: f32,
+    /// Energy drawn from the host per second at full Take, × the inclusion's own basal upkeep.
+    pub take_rate: f32,
+    /// Chance per second that a fully digesting host digests an inclusion with no resistance.
+    pub digest_rate: f32,
+    /// Nutrients an inclusion draws from its host's store per second, × its mass.
+    pub nutrient_rate: f32,
+    /// Bursting out: the host loses this × (mass that bursts out ÷ its own mass) of its HP.
+    pub burst_damage: f32,
+}
+
+impl Default for SymbiosisConfig {
+    fn default() -> Self {
+        Self {
+            max_inclusions: 4,
+            max_radius: 0.15,
+            room: 0.35,
+            survival: 0.15,
+            take_rate: 2.0,
+            digest_rate: 0.05,
+            nutrient_rate: 0.02,
+            burst_damage: 0.75,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PhysicsConfig {
@@ -1133,6 +1178,13 @@ pub struct SpeciesConfig {
     /// A newborn whose main diet differs from its founder's by at least this much (in the new
     /// diet's lead over the old) founds a new species and genus, however close its genes.
     pub diet_margin: f32,
+    /// A newborn with a kind of part its founder lacked founds a new species when that kind
+    /// makes up at least this share of its parts (by bulk: 0.2 + 0.8 × size per copy, with
+    /// the bare body counted as `new_part_body`).
+    pub new_part_share: f32,
+    /// What the bare body counts as when judging a new kind of part, in full-size parts: so a
+    /// tiny first organ on a bare body isn't a new species, but a full-size one is.
+    pub new_part_body: f32,
     /// Living members needed before a species is named and listed.
     pub established: u32,
 }
@@ -1147,6 +1199,8 @@ impl Default for SpeciesConfig {
             color_cap: 0.15,
             size_cap: 0.5,
             diet_margin: 0.1,
+            new_part_share: 0.3,
+            new_part_body: 1.0,
             established: 20,
         }
     }

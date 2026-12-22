@@ -39,6 +39,21 @@ pub struct Specimen {
     pub generation: u32,
     /// Its radius then (it may not have been fully grown).
     pub radius: f32,
+    /// What was living inside it.
+    #[serde(default)]
+    pub inside: Vec<Carried>,
+}
+
+/// Something living inside a recorded organism.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Carried {
+    pub organism: u64,
+    pub genome: Genome,
+    /// Its radius as a fraction of its host's.
+    pub size: f32,
+    /// How it was treating its host (`symbiosis::effect`: −1 harming .. 1 helping).
+    #[serde(default)]
+    pub effect: f32,
 }
 
 /// What recording an organism did.
@@ -124,6 +139,16 @@ impl World {
             time,
             generation: o.generation,
             radius: o.radius,
+            inside: o
+                .inclusions
+                .iter()
+                .map(|i| Carried {
+                    organism: i.id,
+                    genome: i.genome,
+                    size: i.radius / o.radius.max(1e-6),
+                    effect: crate::symbiosis::effect(o, i, &self.config),
+                })
+                .collect(),
         };
         if let Some(entry) = self.notebook.entries.iter_mut().find(|e| e.species == species) {
             if entry.specimens.len() >= MAX_SPECIMENS {

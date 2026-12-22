@@ -1,5 +1,6 @@
 //! Acts of God: the toolbar's lightning bolt. A panel of tools that act where the player
-//! points: move or kill organisms (one, or every one in a dragged box), strike with a plague,
+//! points: move or kill organisms (one, or every one in a dragged box), put one inside
+//! another, strike with a plague,
 //! an upwelling, a meteor or a rock wall, and pour substances into the water.
 //!
 //! While a tool is in hand the cursor turns into a crosshair, the area the act will reach is
@@ -22,6 +23,7 @@ use crate::sim::{Selection, SimState};
 pub enum Act {
     Move,
     Kill,
+    Implant,
     Plague,
     Upwelling,
     Meteor,
@@ -38,6 +40,7 @@ impl Act {
         match self {
             Act::Move => "Move",
             Act::Kill => "Kill",
+            Act::Implant => "Implant",
             Act::Plague => "Plague",
             Act::Upwelling => "Upwelling",
             Act::Meteor => "Meteor",
@@ -58,6 +61,10 @@ impl Act {
                  water to let go."
             }
             Act::Kill => "Click an organism to kill it, or drag a box to kill everything in it.",
+            Act::Implant => {
+                "Click an organism, then one at least about three times as wide to put it \
+                 inside. It lives on in there, as if it had survived being swallowed."
+            }
             Act::Plague => "Click an organism: its species falls sick.",
             Act::Upwelling => "Click where minerals and nutrients should well up to the surface.",
             Act::Meteor => "Click where the meteor strikes. Everything in the circle dies.",
@@ -100,6 +107,8 @@ pub struct ActsOfGod {
     sea_drop: f32,
     /// Organisms picked up with the Move tool (moved together).
     group: Vec<u64>,
+    /// The organism the Implant tool is about to put inside another.
+    guest: Option<u64>,
     drag: Option<Drag>,
     /// Where the left button went down (screen), to tell a click from a drag.
     press: Option<Vec2>,
@@ -116,6 +125,7 @@ impl Default for ActsOfGod {
             radius: SUBSTANCE_RADIUS,
             sea_drop: 400.0,
             group: Vec::new(),
+            guest: None,
             drag: None,
             press: None,
             cursor: egui::CursorIcon::Crosshair,
@@ -138,6 +148,7 @@ impl ActsOfGod {
     fn put_down(&mut self) {
         self.tool = None;
         self.group.clear();
+        self.guest = None;
         self.drag = None;
         self.press = None;
     }
@@ -376,6 +387,61 @@ pub(crate) fn acts_pointer(
                 ring(&mut gizmos, p, r, red);
             }
         }
+        Act::Implant => {
+            let green = Color::srgba(0.55, 1.0, 0.7, 0.9);
+            let gold = Color::srgba(1.0, 0.85, 0.4, 0.9);
+            // Only an organism living free can be put inside another.
+            let living_free = |world: &evo_core::World, id: u64| {
+                world.organisms.iter().any(|o| o.id == id && o.alive())
+            };
+            acts.guest = acts.guest.filter(|&id| living_free(world, id));
+            match acts.guest {
+                None => match hovered.filter(|h| living_free(world, h.0)) {
+                    Some((id, p, r, _)) => {
+                        ring(&mut gizmos, p, r, gold);
+                        acts.label = Some("Pick this one up".into());
+                        if clicked {
+                            acts.guest = Some(id);
+                        }
+                    }
+                    None => acts.label = Some("Point at an organism living free".into()),
+                },
+                Some(guest) => {
+                    if let Some(g) = world.find(guest) {
+                        ring(&mut gizmos, g.pos, g.radius, gold);
+                    }
+                    match hovered.filter(|h| h.0 != guest && living_free(world, h.0)) {
+                        Some((id, p, r, _)) => {
+                            use evo_core::symbiosis::{has_room, too_big};
+                            let (fits, big) = match (world.find(guest), world.find(id)) {
+                                (Some(g), Some(h)) => (
+                                    has_room(h, g.mass, &world.config),
+                                    too_big(h, g.mass, &world.config),
+                                ),
+                                _ => (false, false),
+                            };
+                            ring(&mut gizmos, p, r, if fits { green } else { Color::srgba(1.0, 0.35, 0.3, 0.9) });
+                            acts.label = Some(if fits {
+                                "Put it inside this one".into()
+                            } else if big {
+                                "Too big to live inside this one".into()
+                            } else {
+                                "No room inside this one".into()
+                            });
+                            if clicked && fits && world.implant(guest, id).is_ok() {
+                                acts.guest = None;
+                            }
+                        }
+                        None => {
+                            acts.label = Some("Now point at the one to put it inside".into());
+                            if clicked {
+                                acts.guest = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Act::Plague => {
             let sick = Color::srgba(1.0, 0.55, 0.25, 0.9);
             if let Some((_, p, r, species)) = hovered {
@@ -527,7 +593,7 @@ pub(super) fn acts_panel(
 
                 // Tools, two to a row.
                 section(ui, "Organisms");
-                tile_grid(ui, 2, TOOL_HEIGHT, &[Act::Move, Act::Kill], |ui, rect, &t| {
+                tile_grid(ui, 2, TOOL_HEIGHT, &[Act::Move, Act::Kill, Act::Implant], |ui, rect, &t| {
                     let r = tool_tile(ui, rect, t.label(), acts.tool == Some(t), |p, c, s, color| {
                         tool_icon(t, p, c, s, color)
                     });
@@ -742,6 +808,12 @@ fn tool_icon(t: Act, p: &egui::Painter, c: egui::Pos2, s: f32, color: egui::Colo
             p.circle_stroke(c, s, stroke);
             p.line_segment([pt(-0.5, -0.5), pt(0.5, 0.5)], stroke);
             p.line_segment([pt(-0.5, 0.5), pt(0.5, -0.5)], stroke);
+        }
+        Act::Implant => {
+            // A small cell inside a bigger one.
+            p.circle_stroke(c, s, stroke);
+            p.circle_filled(pt(0.25, 0.2), s * 0.32, color);
+            p.circle_stroke(pt(-0.35, -0.3), s * 0.18, egui::Stroke::new(1.2, color));
         }
         Act::Plague => {
             p.circle_stroke(c, s * 0.55, stroke);

@@ -141,58 +141,16 @@ record the father).
 
 ## 3. Endosymbiosis and parasitism
 
-**The goal.** Occasionally something swallowed whole survives inside its hunter. From there
-it can harm the host (a parasite), help it (a mutualist, as chloroplasts and mitochondria
-once did), or drift between the two, depending on genes and on how it spreads.
+Built: something swallowed whole can survive inside its hunter, share with it or take from
+it, be digested, be handed down when the host buds, or burst out. See
+[DESIGN.md](DESIGN.md) §5, "Symbiosis". Still to come:
 
-Small hunters that hold on to a big organism with tentacles and bite it are already a kind of
-external parasite; this is the internal version.
-
-**The inside of a host, kept simple.** No spatial model: a host holds up to a few
-*inclusions* (say 4), each a small record of genome, mass, energy and age. The inside is one
-well-mixed place:
-
-- **Light** is the light where the host is, dimmed by the host's body (a new "transparency"
-  aspect: pale, weakly pigmented hosts let more through).
-- **Oxygen, CO2, minerals** are the water's at the host's position.
-- **Food** is the host's own energy and nutrient store.
-
-**How it starts:** a gene for "resisting digestion" gives a small chance of surviving being
-engulfed. A matching host gene digests inclusions over time. Two sides of an arms race.
-
-**Living inside:** each inclusion runs its own diet on the host's interior:
-
-- Photosynthesizers make energy from the light that reaches them.
-- A **"share"** gene sets how much of what it makes goes to the host (a mutualist) versus
-  how much it keeps and grows on.
-- A **"take"** gene sets how fast it draws on the host's stores (a parasite).
-- It can shelter the host too: an inclusion with toxin could poison the host's attackers.
-
-**Reproduction and inheritance:** this is what decides mutualist versus parasite.
-
-- **Vertical:** when the host buds, inclusions are split between parent and bud. The
-  inclusion's success is tied to its host's, so selection favours helping.
-- **Horizontal:** an inclusion that grows big enough bursts out as free-living offspring,
-  damaging or killing the host. Selection favours taking.
-
-This is a real result from evolutionary biology (the "virulence trade-off"), and it could
-play out on screen: lineages that spread from host to host get nastier, lineages passed from
-parent to child get friendlier.
-
-**Eventually (stretch):** an inclusion lineage carried vertically for many generations could
-become an *organelle*: it stops being a separate organism, its benefit becomes a permanent
-trait of the host, and an event announces it.
-
-**Showing it:** small cells drawn inside the host's body in the inclusion's colour; the
-inspector lists them ("carries 2 green algae: +0.02 energy/s"); a chart for how many hosts
-carry which inclusion species.
-
-**Watch out for:**
-
-- **Bookkeeping:** inclusions still belong to their species (population counts, extinction,
-  the family tree).
-- **Death:** when a host dies, inclusions escape into its carcass or die with it.
-- **Cost:** a handful of cheap updates per host, only for hosts that have inclusions.
+- **Organelles.** An inclusion lineage carried down for many generations stops being a
+  separate organism: its benefit becomes a permanent trait of the host, and an event
+  announces it. Worth doing once long-lived symbionts actually show up in runs.
+- **Sheltering the host.** An inclusion with toxin could poison the host's attackers.
+- **Which way lineages are going.** An event when a symbiont lineage switches between
+  mostly handed down and mostly bursting out, and a chart of hosts by inclusion species.
 
 ---
 
@@ -623,10 +581,10 @@ settles, so a change in behaviour isn't mistaken for a tuning result.
 
 ## Cross-cutting notes
 
-- **The genome grows.** Today it is 60 bytes. Modulators (about 18 bytes), sex (about 4),
-  life cycle (about 4), symbiosis (about 4), part forms (8) and body shape (about 4) would
-  take it to about 100. It needs a genome
-  version bump and a new save format, and the genome display in the UI gets longer.
+- **The genome grows.** Today it is 72 bytes (part forms and symbiosis are in). Modulators
+  (about 18 bytes), sex (about 4), life cycle (about 4) and body shape (about 4) would take
+  it to about 100. New chromosomes go at the end, so older genomes load with them zero (as
+  the symbiosis chromosome did), and the genome display in the UI gets longer.
 - **Each feature starts at "off".** New genes should default to values that reproduce
   today's behaviour exactly, so existing balance survives and the feature has to be
   *evolved into*.
@@ -650,5 +608,4 @@ independent, but it changes the balance, so do it between tuning rounds, not dur
    exists. Gives the other features more room to play out.
 3. **Life stages and eggs (§5).** Needs the maturity input from §4; eggs help with §1.
 4. **Sexual reproduction (§2).** Uses §4 for gathering and §5 for zygote cysts.
-5. **Endosymbiosis and parasitism (§3).** The most new machinery. Parasites are also the
-   strongest reason for sex to pay off, so it works best after §2.
+5. **Organelles (§3).** Once symbionts have been seen to last.

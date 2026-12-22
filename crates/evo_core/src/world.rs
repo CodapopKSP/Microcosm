@@ -97,6 +97,8 @@ pub struct FxBody {
     pub hunter: Option<u64>,
     /// The swallower's radius (0 if none): bigger mouths make louder swallows.
     pub hunter_radius: f32,
+    /// It survived being swallowed and lives on inside (the viewer draws it there).
+    pub alive: bool,
 }
 
 impl FxKind {
@@ -187,8 +189,11 @@ struct Uptake {
 #[derive(Clone, Copy)]
 struct Strike {
     prey: u32,
+    hunter: u32,
     /// Swallowed whole (the roll succeeded), else a bite of `bite` mass.
     engulf: bool,
+    /// Swallowed, and it survived to live inside the hunter.
+    alive: bool,
     bite: f32,
     /// Spines facing the attack.
     spikes: f32,
@@ -201,7 +206,9 @@ impl Default for Strike {
     fn default() -> Self {
         Self {
             prey: NONE,
+            hunter: NONE,
             engulf: false,
+            alive: false,
             bite: 0.0,
             spikes: 0.0,
             hunter_pos: Vec2::ZERO,
@@ -458,6 +465,7 @@ fn strike(
     let protection = 1.0 - fc.armor_protection * armor;
     let mut st = Strike {
         prey: j as u32,
+        hunter: i as u32,
         spikes,
         hunter_pos: hunter.pos,
         ..Default::default()
@@ -469,6 +477,7 @@ fn strike(
             return Strike::default();
         }
         st.engulf = true;
+        st.alive = rng.chance(crate::symbiosis::survival(prey, hunter, config));
     } else {
         st.bite = fc.bite_rate * t.hunt * (0.2 + 1.8 * t.jaws) * r * r * dt * protection * contact;
         if st.bite <= 0.0 {
@@ -498,11 +507,17 @@ fn take_from_prey(
         ..Default::default()
     };
     if st.engulf {
+        prey.swallowed = Some((st.hunter, st.alive));
+        prey.dead = Some(DeathCause::Eaten);
+        if st.alive {
+            // It lives on inside the hunter (moved there with the dead, `remove_dead`).
+            got.toxin = 0.0;
+            return got;
+        }
         got.mass = prey.mass;
         got.energy = prey.body_value(config);
         got.nutrients = prey.body_nutrients(config);
         prey.nutrients = 0.0;
-        prey.dead = Some(DeathCause::Eaten);
         got.killed = true;
         return got;
     }
@@ -1062,36 +1077,8 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     }
     o.hp -= temperature_damage + suffocation + poison + starvation;
 
-    // Regeneration.
-    if o.hp < max_hp && o.energy > 0.0 {
-        let heal = (t.regen * max_hp * dt)
-            .min(max_hp - o.hp)
-            .min(o.energy / met.regen_cost);
-        o.hp += heal;
-        o.energy -= heal * met.regen_cost;
-        o.cost_rate += heal * met.regen_cost / dt;
-    }
-
-    // Growth toward adult size, limited by stored nutrients.
-    if o.mass < t.adult_mass {
-        let buffer = met.growth_buffer * o.max_energy();
-        if o.energy > buffer {
-            let build = met.build_cost * t.build_factor;
-            let invest = (o.energy - buffer)
-                .min(met.growth_rate * o.mass * dt * build)
-                .min((t.adult_mass - o.mass) * build)
-                .min(o.nutrients.max(0.0) / cc.nutrient_per_mass * build);
-            if invest > 0.0 {
-                o.energy -= invest;
-                let grown = invest / build;
-                o.nutrients -= grown * cc.nutrient_per_mass;
-                let old_max_hp = max_hp;
-                o.set_mass(o.mass + grown);
-                // Growing adds HP proportionally so a healthy juvenile stays healthy.
-                o.hp += o.max_hp() - old_max_hp;
-            }
-        }
-    }
+    regenerate(o, cfg);
+    grow(o, cfg, f32::INFINITY);
     o.energy = o.energy.min(o.max_energy());
     o.hp = o.hp.min(o.max_hp());
     // Nutrients beyond the store are excreted.
@@ -1119,6 +1106,171 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
                 .map(|c| c.1)
                 .unwrap_or(DeathCause::Starvation),
         );
+    }
+
+    // What lives inside it.
+    if !o.inclusions.is_empty() && o.dead.is_none() {
+        crate::symbiosis::carry(o, cfg, env);
+    }
+}
+
+/// Whether an organism is ready to bud: a healthy adult, rested, with reserves enough.
+pub(crate) fn ready_to_bud(o: &Organism) -> bool {
+    o.dead.is_none()
+        && o.is_adult()
+        && o.repro_cooldown <= 0.0
+        && o.energy >= o.traits.repro_threshold * o.max_energy()
+}
+
+/// What budding needs from the world besides the parent.
+pub(crate) struct Budding<'a> {
+    pub config: &'a Config,
+    pub species: &'a mut SpeciesRegistry,
+    pub stats: &'a mut Stats,
+    pub env: &'a mut Environment,
+    pub terrain: &'a Terrain,
+    pub next_id: &'a mut u64,
+    pub tick: u64,
+}
+
+/// Bud up to `max` offspring off `o` (fewer if it lacks the body, reserves or nutrients for
+/// more), each beside it where there's room, and return them.
+///
+/// The child's body comes out of the parent's, which then regrows. The parent keeps at least
+/// half its adult mass (fission-sized offspring: one child, two halves). Building the body is
+/// paid later, as the parent regrows.
+pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> {
+    let config = w.config;
+    let rc = &config.reproduction;
+    let cc = &config.chemistry;
+    let min_mass = config.genes.min_radius * config.genes.min_radius;
+    let t = o.traits;
+    let child_mass = (t.adult_mass * t.birth_fraction).max(min_mass);
+    let child_reserves = child_mass * t.reserve_factor * rc.newborn_reserves;
+    let child_store = 0.25 * child_mass * cc.nutrient_store;
+    let spare_mass = o.mass - 0.5 * t.adult_mass;
+    let count = max
+        .min(((spare_mass + 1e-3) / child_mass) as u32)
+        .min((o.energy / child_reserves.max(1e-6)) as u32)
+        .min((o.nutrients.max(0.0) / child_store.max(1e-6)) as u32);
+    if count == 0 {
+        return Vec::new();
+    }
+    let old_mass = o.mass;
+    let old_radius = o.radius;
+    let new_mass = old_mass - child_mass * count as f32;
+    o.hp *= new_mass / old_mass;
+    o.set_mass(new_mass);
+    o.energy -= child_reserves * count as f32;
+    o.nutrients -= child_store * count as f32;
+    // Reserves and nutrients the smaller parent can't hold go to the children.
+    let child_energy_room = child_mass * t.reserve_factor - child_reserves;
+    let spare_energy = (o.energy - o.max_energy()).max(0.0);
+    o.energy -= spare_energy;
+    let extra_energy = (spare_energy / count as f32).min(child_energy_room);
+    let child_store_room = child_mass * cc.nutrient_store - child_store;
+    let spare_nutrients = (o.nutrients - o.max_nutrients(config)).max(0.0);
+    o.nutrients -= spare_nutrients;
+    let extra_nutrients = (spare_nutrients / count as f32).min(child_store_room);
+    // Anything left over (rare) is released into the water.
+    let leftover_energy = spare_energy - extra_energy * count as f32;
+    let leftover_nutrients = spare_nutrients - extra_nutrients * count as f32;
+    if leftover_energy > 1e-6 {
+        w.env
+            .detritus
+            .add(o.pos, leftover_energy / w.env.detritus.cell_area());
+    }
+    if leftover_nutrients > 1e-6 {
+        w.env
+            .nutrients
+            .add(o.pos, leftover_nutrients / w.env.nutrients.cell_area());
+    }
+    o.budded_tick = w.tick;
+    o.bud_scale = old_radius / o.radius;
+    let mut children = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let mut rng = o.rng.fork();
+        let mut genome = o.genome;
+        let mutations = genome.mutate(&mut rng, &config.mutation);
+        let species = if mutations == 0 {
+            o.species
+        } else {
+            w.species.classify(o.species, &genome, w.tick, config)
+        };
+        let child_r = child_mass.sqrt();
+        let mut pos = o.pos;
+        for _ in 0..6 {
+            let p = o.pos + Vec2::from_angle(rng.angle()) * (o.radius + child_r + 0.5);
+            if w.terrain.is_free(p, child_r) {
+                pos = p;
+                break;
+            }
+        }
+        let id = *w.next_id;
+        *w.next_id += 1;
+        let mut child = Organism::new(
+            id,
+            o.id,
+            species,
+            o.generation + 1,
+            genome,
+            mutations,
+            config,
+            pos,
+            child_mass,
+            child_reserves + extra_energy,
+            rng,
+            w.tick,
+        );
+        child.vel = o.vel;
+        child.nutrients = child_store + extra_nutrients;
+        child.bud_offset = pos - o.pos;
+        w.species.on_birth(species, config, w.tick);
+        w.stats.record_birth();
+        children.push(child);
+    }
+    o.offspring += count;
+    o.repro_cooldown = rc.cooldown;
+    children
+}
+
+/// Heal toward full health, paying for it from reserves.
+pub(crate) fn regenerate(o: &mut Organism, cfg: &Config) {
+    let met = &cfg.metabolism;
+    let max_hp = o.max_hp();
+    if o.hp < max_hp && o.energy > 0.0 {
+        let heal = (o.traits.regen * max_hp * cfg.time.dt)
+            .min(max_hp - o.hp)
+            .min(o.energy / met.regen_cost);
+        o.hp += heal;
+        o.energy -= heal * met.regen_cost;
+        o.cost_rate += heal * met.regen_cost / cfg.time.dt;
+    }
+}
+
+/// Grow toward adult size (by at most `room` mass), limited by stored nutrients.
+pub(crate) fn grow(o: &mut Organism, cfg: &Config, room: f32) {
+    let met = &cfg.metabolism;
+    let cc = &cfg.chemistry;
+    let t = &o.traits;
+    if o.mass < t.adult_mass && room > 0.0 {
+        let buffer = met.growth_buffer * o.max_energy();
+        if o.energy > buffer {
+            let build = met.build_cost * t.build_factor;
+            let invest = (o.energy - buffer)
+                .min(met.growth_rate * o.mass * cfg.time.dt * build)
+                .min((t.adult_mass - o.mass).min(room) * build)
+                .min(o.nutrients.max(0.0) / cc.nutrient_per_mass * build);
+            if invest > 0.0 {
+                o.energy -= invest;
+                let grown = invest / build;
+                o.nutrients -= grown * cc.nutrient_per_mass;
+                let old_max_hp = o.max_hp();
+                o.set_mass(o.mass + grown);
+                // Growing adds HP proportionally so a healthy juvenile stays healthy.
+                o.hp += o.max_hp() - old_max_hp;
+            }
+        }
     }
 }
 
@@ -1395,6 +1547,9 @@ impl World {
     fn after_load(&mut self) {
         for o in &mut self.organisms {
             o.traits = crate::traits::Traits::decode(&o.genome, &self.config);
+            for i in &mut o.inclusions {
+                i.traits = crate::traits::Traits::decode(&i.genome, &self.config);
+            }
         }
         // The fields' masks were saved with the sea where it was; only the level itself isn't.
         self.env.sea_level = self.sea_level();
@@ -2262,7 +2417,7 @@ impl World {
         for &(prey, h) in &scratch.strikes {
             let u = &scratch.uptakes[h as usize];
             let got = taken[u.strike_slot as usize];
-            if got.energy <= 0.0 {
+            if got.energy <= 0.0 && !(u.strike.engulf && u.strike.alive) {
                 continue;
             }
             let (i, d_idx) = (u.idx as usize, u.d_idx as usize);
@@ -2285,6 +2440,7 @@ impl World {
                         seed: ((p.id.wrapping_mul(2_654_435_761) >> 8) % 1000) as f32 / 1000.0,
                         hunter: Some(hunter.id),
                         hunter_radius: hunter.radius,
+                        alive: u.strike.alive,
                     }),
                 });
             } else if let Some((pos, radius)) = u.strike.fx {
@@ -2492,11 +2648,7 @@ impl World {
     }
 
     fn reproduce(&mut self) {
-        let config = &self.config;
-        let rc = &config.reproduction;
-        let cc = &config.chemistry;
-        let min_mass = config.genes.min_radius * config.genes.min_radius;
-        let max_population = config.population.max_population as usize;
+        let max_population = self.config.population.max_population as usize;
         let tick = self.tick;
         let mut births: Vec<Organism> = Vec::new();
         let mut population = self.organisms.len();
@@ -2506,133 +2658,58 @@ impl World {
             .organisms
             .par_iter()
             .enumerate()
-            .filter(|(_, o)| {
-                o.dead.is_none()
-                    && o.is_adult()
-                    && o.repro_cooldown <= 0.0
-                    && o.energy >= o.traits.repro_threshold * o.max_energy()
-            })
+            .filter(|(_, o)| ready_to_bud(o))
             .map(|(i, _)| i as u32)
             .collect();
         for i in ready {
-            let i = i as usize;
-            let o = &mut self.organisms[i];
             if population >= max_population {
                 break;
             }
-            let t = o.traits;
-            // Budding: the child's body comes out of the parent's, which then regrows. The
-            // parent keeps at least half its adult mass (fission-sized offspring: one child,
-            // two halves). Building the body is paid later, as the parent regrows.
-            let child_mass = (t.adult_mass * t.birth_fraction).max(min_mass);
-            let child_reserves = child_mass * t.reserve_factor * rc.newborn_reserves;
-            let child_store = 0.25 * child_mass * cc.nutrient_store;
-            let spare_mass = o.mass - 0.5 * t.adult_mass;
-            let count = t
-                .brood
-                .min(((spare_mass + 1e-3) / child_mass) as u32)
-                .min((o.energy / child_reserves.max(1e-6)) as u32)
-                .min((o.nutrients.max(0.0) / child_store.max(1e-6)) as u32);
-            if count == 0 {
+            let mut budding = Budding {
+                config: &self.config,
+                species: &mut self.species,
+                stats: &mut self.stats,
+                env: &mut self.env,
+                terrain: &self.terrain,
+                next_id: &mut self.next_id,
+                tick,
+            };
+            let o = &mut self.organisms[i as usize];
+            let mut children = bud(o, o.traits.brood, &mut budding);
+            if children.is_empty() {
                 continue;
             }
-            let old_mass = o.mass;
-            let old_radius = o.radius;
-            let new_mass = old_mass - child_mass * count as f32;
-            o.hp *= new_mass / old_mass;
-            o.set_mass(new_mass);
-            o.energy -= child_reserves * count as f32;
-            o.nutrients -= child_store * count as f32;
-            // Reserves and nutrients the smaller parent can't hold go to the children.
-            let child_energy_room = child_mass * t.reserve_factor - child_reserves;
-            let spare_energy = (o.energy - o.max_energy()).max(0.0);
-            o.energy -= spare_energy;
-            let extra_energy = (spare_energy / count as f32).min(child_energy_room);
-            let child_store_room = child_mass * cc.nutrient_store - child_store;
-            let spare_nutrients = (o.nutrients - o.max_nutrients(config)).max(0.0);
-            o.nutrients -= spare_nutrients;
-            let extra_nutrients = (spare_nutrients / count as f32).min(child_store_room);
-            // Anything left over (rare) is released into the water.
-            let leftover_energy = spare_energy - extra_energy * count as f32;
-            let leftover_nutrients = spare_nutrients - extra_nutrients * count as f32;
-            if leftover_energy > 1e-6 {
-                self.env
-                    .detritus
-                    .add(o.pos, leftover_energy / self.env.detritus.cell_area());
-            }
-            if leftover_nutrients > 1e-6 {
-                self.env
-                    .nutrients
-                    .add(o.pos, leftover_nutrients / self.env.nutrients.cell_area());
-            }
-            o.budded_tick = tick;
-            o.bud_scale = old_radius / o.radius;
-            for _ in 0..count {
-                let mut rng = o.rng.fork();
-                let mut genome = o.genome;
-                let mutations = genome.mutate(&mut rng, &config.mutation);
-                let species = if mutations == 0 {
-                    o.species
-                } else {
-                    self.species.classify(o.species, &genome, tick, config)
-                };
-                let child_r = child_mass.sqrt();
-                let mut pos = o.pos;
-                for _ in 0..6 {
-                    let p = o.pos + Vec2::from_angle(rng.angle()) * (o.radius + child_r + 0.5);
-                    if self.terrain.is_free(p, child_r) {
-                        pos = p;
-                        break;
-                    }
-                }
-                let id = self.next_id;
-                self.next_id += 1;
-                let mut child = Organism::new(
-                    id,
-                    o.id,
-                    species,
-                    o.generation + 1,
-                    genome,
-                    mutations,
-                    config,
-                    pos,
-                    child_mass,
-                    child_reserves + extra_energy,
-                    rng,
-                    tick,
-                );
-                child.vel = o.vel;
-                child.nutrients = child_store + extra_nutrients;
-                child.bud_offset = pos - o.pos;
-                self.species.on_birth(species, config, tick);
-                self.stats.record_birth();
-                births.push(child);
-                population += 1;
-            }
-            o.offspring += count;
-            o.repro_cooldown = rc.cooldown;
+            self.stats.symbiosis.handed_down +=
+                crate::symbiosis::hand_down(o, &mut children, &self.config);
+            population += children.len();
+            births.extend(children);
         }
-
         self.organisms.extend(births);
+        self.breed_inclusions();
     }
 
     pub(crate) fn remove_dead(&mut self) {
-        let config = &self.config;
-        let body_energy = config.metabolism.body_energy;
-        let detritus = &mut self.env.detritus;
-        let snow = &mut self.env.snow_nutrients;
-        let area = detritus.cell_area();
-        let tick = self.tick;
-        let dead: Vec<u32> = self
+        let mut dead: Vec<u32> = self
             .organisms
             .par_iter()
             .enumerate()
             .filter(|(_, o)| o.dead.is_some())
             .map(|(i, _)| i as u32)
             .collect();
+        let freed = self.settle_inclusions(&mut dead);
+        let config = &self.config;
+        let body_energy = config.metabolism.body_energy;
+        let detritus = &mut self.env.detritus;
+        let snow = &mut self.env.snow_nutrients;
+        let area = detritus.cell_area();
+        let tick = self.tick;
         for &i in &dead {
             let o = &self.organisms[i as usize];
             let Some(cause) = o.dead else { continue };
+            if matches!(o.swallowed, Some((_, true))) {
+                // Not dead: it lives on inside its hunter.
+                continue;
+            }
             self.species.on_death(o.species, tick);
             self.stats.record_death(cause);
             if cause == DeathCause::Eaten {
@@ -2666,6 +2743,7 @@ impl World {
         for &i in dead.iter().rev() {
             self.organisms.swap_remove(i as usize);
         }
+        self.organisms.extend(freed);
     }
 
     fn sample_stats(&mut self) {
@@ -2700,6 +2778,10 @@ impl World {
                 }
             }
             sample.biomass += o.mass;
+            if !o.inclusions.is_empty() {
+                sample.hosts += 1;
+                sample.inside += o.inclusions.len() as u32;
+            }
             if o.traits.part_count > 0 {
                 sample.with_parts += 1;
             }
@@ -2753,21 +2835,33 @@ impl World {
     }
 
     /// Organism by id (linear scan; fine for UI use).
+    /// The living organism `id`, free or inside a host.
     pub fn find(&self, id: u64) -> Option<&Organism> {
-        self.organisms.iter().find(|o| o.id == id)
+        self.organisms.iter().find(|o| o.id == id).or_else(|| {
+            self.organisms
+                .iter()
+                .flat_map(|o| &o.inclusions)
+                .find(|o| o.id == id)
+        })
     }
 
     /// Organism under `pos`, preferring the smallest one that contains it.
+    /// What lives inside a host counts too, at the size it's drawn there.
     pub fn pick(&self, pos: Vec2, slack: f32) -> Option<u64> {
-        self.organisms
-            .iter()
-            .filter(|o| o.pos.distance(pos) <= o.radius + slack)
+        let free = self.organisms.iter().map(|o| (o.id, o.pos, o.radius + slack));
+        let inside = self.organisms.iter().flat_map(|h| {
+            h.inclusions
+                .iter()
+                .map(move |i| (i.id, i.pos, i.radius.min(0.4 * h.radius) + 0.3 * slack))
+        });
+        free.chain(inside)
+            .filter(|&(_, at, r)| at.distance(pos) <= r)
             .min_by(|a, b| {
-                let da = a.pos.distance(pos) / (a.radius + slack);
-                let db = b.pos.distance(pos) / (b.radius + slack);
+                let da = a.1.distance(pos) / a.2;
+                let db = b.1.distance(pos) / b.2;
                 da.partial_cmp(&db).unwrap()
             })
-            .map(|o| o.id)
+            .map(|(id, _, _)| id)
     }
 
     /// Total energy stored in organisms, carcasses, and fields (for conservation checks).
@@ -2776,6 +2870,7 @@ impl World {
         let orgs: f64 = self
             .organisms
             .iter()
+            .flat_map(|o| std::iter::once(o).chain(&o.inclusions))
             .map(|o| o.mass as f64 * body + o.energy as f64)
             .sum();
         let carcasses: f64 = self.carcasses.iter().map(|c| c.energy as f64).sum();

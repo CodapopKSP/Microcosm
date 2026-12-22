@@ -59,7 +59,7 @@ All the chemistry is described in §4.
 
 ## 2. The genome
 
-A genome is **68 bytes** in nine lettered chromosomes. **Every byte is one gene** and means one thing. Genes are written in hex, e.g. `B:20A050200000`.
+A genome is **72 bytes** in ten lettered chromosomes. **Every byte is one gene** and means one thing. Genes are written in hex, e.g. `B:20A050200000`.
 
 | Chr | Byte | Gene | Decoding (g = byte, f = g/255) | Upkeep* |
 |-----|------|------|---------------------------|---------|
@@ -92,6 +92,10 @@ A genome is **68 bytes** in nine lettered chromosomes. **Every byte is one gene*
 | | R2 | Patience | Reproduce when reserves ≥ (30 + 70 f)% full | — |
 | **T** Temperature | T0 | Preferred temp | 0–40 °C | — |
 | | T1 | Tolerance | ±1–15 °C | 0.4 f |
+| **S** Symbiosis | S0 | Resist digestion | Chance of surviving being swallowed whole, to live inside the hunter: 15% × f × (1 − the hunter's S3). See §5 | 0.15 f |
+| | S1 | Share | Living inside a host: the share of what it makes, and of the nitrogen it fixes, that it gives the host | — |
+| | S2 | Take | Living inside a host: draws up to 4 f × its own basal upkeep per second from the host's reserves | — |
+| | S3 | Digest | As a host: digests what lives inside it, a 5% × f × (1 − its S0) chance per second | 0.15 f |
 
 \* **Upkeep** terms add to a multiplier on basal metabolism: `U = 1 + Σ upkeep`. A do-nothing blob is cheap; every capability has a running cost.
 
@@ -121,7 +125,10 @@ N: 80 80 80 80 80 80 80 80 80 00   no drives, never wanders
 P: 000000 000000 000000 000000 000000 000000 000000 000000   no parts
 R: FF 00 B0            fission-like: one half-size offspring when ~75% full
 T: 80 A0               prefers ~20 °C, ±10 °C
+S: 00 00 00 00         digested whenever it's swallowed; nothing lives inside it
 ```
+
+Genomes written before the S chromosome existed (68 bytes, or text without `S:`) load with it all zero.
 
 Optionally (`population.vent_ancestor`), a second lineage can start at the vents; by default life has to find its way down on its own, via marine snow, shallow vents and mixed diets.
 
@@ -161,7 +168,7 @@ Symmetry and repetition multiply a part: a pair of legs on every segment of a 4-
 | Flagellum | Pushes the body away from the side it's on (a trailing flagellum pushes it forward) | Best for small bodies |
 | Cilia band | A little thrust across its axis, turning, filter feeding | Best for small bodies |
 | Tentacle | Grabs one thing (prey or a carcass) within its own length of its base and drags it to the mouth; it doesn't eat itself | Also filters and grips; a tentacle on a frond or stalk grabs from out there |
-| Frond | Catches light over a wider span, takes up nutrients | Makes large photosynthesizers viable |
+| Frond | Catches light over a wider span, takes up nutrients | Makes large photosynthesizers viable. Heavy drag (as much as a round body at full size): frond-bearers swim slowly and pay more to move, so a light-catcher can't also be a quick escaper |
 | Fin | Swimming across its axis (fins on the sides row forward) and turning | Best for larger bodies |
 | Tail fluke | Powerful swimming away from where it points | Best for larger bodies; points back to push forward |
 | Leg | Rowing through open water and walking on rock, both across its axis (legs pointing down move forward), like a copepod's; grip against currents | Walks faster than it rows; turns best while walking |
@@ -307,11 +314,26 @@ The viewer shows the child swelling out of the parent through a neck that pinche
 |-------|--------|
 | HP reaches 0 (starvation, predation, temperature, spikes, suffocation, poison) | Corpse |
 | Old age (past lifespan: 20% chance per second) | Corpse |
-| Engulfed | No lasting corpse — eaten whole. The viewer shows it slide into the hunter's mouth, pass inside and be digested there as a greying, shrinking food vacuole over 3 seconds (purely visual: it's already dead) |
+| Engulfed | No lasting corpse — eaten whole. The viewer shows it slide into the hunter's mouth, pass inside and be digested there as a greying, shrinking food vacuole over 3 seconds (purely visual: it's already dead). Unless it resists digestion and survives inside (below) |
 
 Every corpse becomes a **carcass**: its colours drain away and it becomes a grey, torn version of the organism (parts included) that sinks, can be eaten on contact (bites show), and decays into the **detritus field** (marine snow). Small carcasses decompose within about a minute; large ones last much longer, so a whale fall feeds a seafloor community.
 
 Scavengers live two ways: eating carcasses on contact ("Eating a carcass"), and filtering marine snow from the water and the sediment that piles up on the seafloor ("Eating marine snow").
+
+### Symbiosis
+
+Something swallowed whole can survive inside its hunter, and from there help it, harm it, or anything between. Nothing switches this on: every gene of chromosome S starts at zero, which is exactly the old behaviour (everything swallowed is digested).
+
+- **Getting in.** A swallowed prey survives with chance `0.15 × S0 × (1 − hunter's S3)`, if it's small enough and the hunter has room. Small enough means a radius at most **15%** of the hunter's (a quarter of the 60% that can be swallowed at all, so about 2% of its mass): bigger prey is always digested. Room means at most **4 inclusions**, weighing at most **35%** of the host's mass in all. The hunter gains nothing from it then. A survivor is an **inclusion**: a whole organism carried inside the host, out in the world no longer. It keeps its species, counts toward its population, and is drawn inside the host, faded as if seen through it. Around it the viewer shows how it's treating its host right now (energy, plus nutrients at their building cost, given less taken, against a tenth of the host's basal upkeep): one that helps glows warm gold, with motes drifting out of it into the host; one that harms bruises the host's tissue dark around it, reaching into it with crimson threads and drawing motes in. The stronger the effect, the stronger the sign, so a sharing alga dims at night. The field notebook sketches the same signs in pencil.
+- **Living inside.** The inside is one well-mixed place at the host's position. An inclusion photosynthesizes by the light where the host is, dimmed by the host's body (`1 − absorptance`: pale hosts with no pigment of their own let most light through, green ones little), and chemosynthesizes from the minerals in the water around it. It can't hunt, scavenge or move. Its gas and mineral exchange goes through the host's. It fixes nitrogen as it would living free (G3, slowed by oxygen in the water, at the usual energy cost), and draws whatever nutrients it still lacks from the host's store (up to `0.02 × its mass` per second). It pays its own basal upkeep (with temperature stress), heals, grows, ages and starves by the usual rules, except that it can't grow past 15% of its host's radius. One whose adult size is bigger than that never grows up inside, so it never breeds there: lineages that live inside have to stay small.
+- **Share and take.** It gives the host `S1` of what it makes, and `S1` of the nitrogen it fixes, and draws `2 × S2 × its basal upkeep` per second from the host's reserves (as far as they go). So a sharing alga feeds its host, a sharing nitrogen fixer feeds it nutrients (as cyanobacteria inside diatoms do), and a taker drains it; the inspector shows the flows each way. It fixes only what it and its host have room to store.
+- **Digestion.** A host digests each inclusion with chance `0.05 × S3 × (1 − S0)` per second, gaining its body's energy (80%) and nutrients. One that dies inside of anything else (starving, old age) is absorbed the same way.
+- **Handed down.** When a host buds, each inclusion goes with one of its offspring or stays, at random (every body equally likely). It only goes with an offspring it fits inside by the same rules; otherwise it stays. A lineage passed down this way does well exactly when its hosts do, so selection favours sharing.
+- **Breeding and bursting out.** An inclusion ready to divide buds inside the host while there's room. When there isn't, its offspring **burst out** into the water as free-living organisms, and the host loses `0.75 × (mass that burst out ÷ its own mass)` of its HP; it can die of it (counted as disease). Takers grow fast, fill their host and burst often; sharers grow slowly and mostly travel with their hosts. This is the virulence trade-off: lineages that spread from host to host should get nastier, lineages passed from parent to child friendlier.
+- **Escaping.** When a host dies, its inclusions get out into the water. If it was swallowed whole, each instead gets its own chance of surviving inside the hunter (else it's digested along with it).
+- **Costs.** Resisting digestion and digesting each cost 0.15 f upkeep, so neither is worth carrying until there's something to resist or digest. An inclusion's parts are useless inside, but still cost upkeep, so lineages that stay inside should lose them.
+
+The first time a named species breeds inside a host, the event log says so. Acts of God has an **Implant** tool that puts one organism inside another directly.
 
 ### Movement and physics
 
@@ -352,8 +374,8 @@ Examples of what the drives can produce: phototaxis (+Light), vent-seeking (+Min
 ## 7. Species
 
 - Every organism carries a **species ID** inherited from its parent.
-- Distance between genomes = weighted mean of per-gene differences. Color genes weigh 25%, part size and placement 30% (and only when both genomes have a part in that slot), everything else 100%. Each gene contributes at most 0.3 of its range (size up to 0.5; colour genes up to 0.15 after their weight), so one large jump can't make a species on its own: it takes changes in several genes. A different kind of part in a slot counts 0.5; a part partway to another kind counts that share of it, so the distance grows smoothly as the part changes.
-- If a newborn's distance from its species' **founder genome** exceeds the species threshold, it founds a **new species**. The new species records its parent species and founding time. So does a newborn that has a kind of part the founder lacked (a changing part counts as the kind it's closer to), or whose main diet clearly differs from the founder's (leading it by `diet_margin`); however close their genes, those are a different kind of organism.
+- Distance between genomes = weighted mean of per-gene differences. Color genes weigh 25%, part size and placement 30% (and only when both genomes have a part in that slot), everything else 100%. Each gene contributes at most 0.3 of its range (size up to 0.5; colour genes up to 0.15 after their weight), so one large jump can't make a species on its own: it takes changes in several genes. A different kind of part in a slot counts 0.5; a part partway to another kind counts that share of it, so the distance grows smoothly as the part changes. The symbiosis genes (S) add their differences without counting toward the mean's weight, so genomes that agree on them are exactly as far apart as they were before chromosome S existed.
+- If a newborn's distance from its species' **founder genome** exceeds the species threshold, it founds a **new species**. The new species records its parent species and founding time. So does a newborn that has grown a kind of part the founder lacked (a changing part counts as the kind it's closer to) big enough to matter: that kind makes up at least `new_part_share` (30%) of its parts by bulk (0.2 + 0.8 × size for every copy, a changing part by its share of each kind), with the bare body counted as `new_part_body` (one) full-size part. So a full-size flagellum on a bare body is a new species, but a tiny eye on it, or a full-size eye among three big parts of other kinds, isn't. The same goes for a newborn whose main diet clearly differs from the founder's (leading it by `diet_margin`); however close their genes, those are a different kind of organism.
 - A species is **established** (named, listed, charted) once it reaches 20 living members. Variants that die out before that are forgotten.
 - **Names** are generated pseudo-Latin binomials. The genus is inherited unless the distance from the genus founder exceeds a larger threshold or the main diet switches, so related species share a genus name (*Rubrovorax lentus*, *Rubrovorax magnus*). Names describe the organism:
   - **Genus** = prefix + diet root + size ending. The prefix is the body's most striking feature (*Acantho-* spines, *Cirro-* tentacles, *Ommato-* eyes, *Pyro-* heat-loving, *Macro-* large…), or its colour if nothing stands out. A new genus keeps its parent genus's diet root while it eats the same way, so related genera sound related (*Chlorothallus* → *Rhizothallella*).

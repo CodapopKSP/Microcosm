@@ -19,6 +19,7 @@ pub mod parts;
 pub mod rng;
 pub mod species;
 pub mod stats;
+pub mod symbiosis;
 pub mod terrain;
 pub mod traits;
 pub mod world;
