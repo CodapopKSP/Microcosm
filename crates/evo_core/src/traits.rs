@@ -104,13 +104,15 @@ pub struct Traits {
     /// Reserve fullness required to reproduce.
     pub repro_threshold: f32,
 
-    /// Eyes and antennae on the body (for descriptions; both just widen the sense).
+    /// Eyes and antennae on the body (for descriptions; see the two sense ranges).
     pub eye_count: u8,
     pub antenna_count: u8,
-    /// Sense range in body radii, the same in every direction: everything the organism
-    /// detects (light, temperature, minerals, oxygen, detritus, other bodies, carcasses) is
-    /// within this far. Eyes and antennae widen it.
-    pub sense_radii: f32,
+    /// How far it sees, in body radii, the same in every direction: light, other bodies and
+    /// carcasses. Eyes widen it.
+    pub sight_radii: f32,
+    /// How far it smells and feels the water, in body radii, the same in every direction:
+    /// minerals, oxygen, detritus and temperature. Antennae widen it.
+    pub smell_radii: f32,
 
     /// What each tentacle can grasp: a circle around its base. Each holds one thing at a time
     /// and pulls it toward the mouth with its own strength.
@@ -180,22 +182,15 @@ pub fn diet_capabilities(genes: [f32; 4], penalty: f32) -> [f32; 4] {
 /// same as `Traits::decode`, without decoding everything else).
 pub fn diet(genome: &Genome, config: &Config) -> [f32; 4] {
     let gc = &config.genes;
-    let f = |i: usize| genome.frac(i);
-    let [photo, chemo, scavenge, hunt_raw] = diet_capabilities(
-        [
-            f(gene::PHOTO),
-            f(gene::CHEMO),
-            f(gene::SCAVENGE),
-            f(gene::HUNT),
-        ],
-        gc.generalist_penalty,
-    );
-    // Photosynthesis and scavenging also get in each other's way.
-    let k = gc.photo_scavenge_penalty;
-    let (photo, scavenge) = (
-        photo * (1.0 - k * f(gene::SCAVENGE)).max(0.0),
-        scavenge * (1.0 - k * f(gene::PHOTO)).max(0.0),
-    );
+    let genes = [gene::PHOTO, gene::CHEMO, gene::SCAVENGE, gene::HUNT].map(|i| genome.frac(i));
+    let mut caps = diet_capabilities(genes, gc.generalist_penalty);
+    // Some pairs of diets also get in each other's way.
+    for (cap, penalties) in caps.iter_mut().zip(gc.diet_pair_penalties()) {
+        for (k, other) in penalties.into_iter().zip(genes) {
+            *cap *= (1.0 - k * other).max(0.0);
+        }
+    }
+    let [photo, chemo, scavenge, hunt_raw] = caps;
     // Trace hunting genes from drift don't bite.
     let hunt = if hunt_raw < config.feeding.min_hunt {
         0.0
@@ -319,7 +314,8 @@ struct PartSums {
     spines: [f32; 4],
     jaws: f32,
     shell: [f32; 4],
-    senses: f32,
+    sight: f32,
+    smell: f32,
     eye_count: u8,
     antenna_count: u8,
     lure: f32,
@@ -406,8 +402,9 @@ fn sum_parts(instances: &[Instance], radius: f32, config: &Config) -> PartSums {
                 }
                 PartKind::Holdfast => p.holdfast += s,
                 PartKind::Stalk => {}
-                // Eyes and antennae work the same: each widens the sense all round.
-                PartKind::Eye | PartKind::Antenna => p.senses += s * raised,
+                // Each widens its own sense all round.
+                PartKind::Eye => p.sight += s * raised,
+                PartKind::Antenna => p.smell += s * raised,
                 PartKind::Lure => p.lure += s * raised,
                 PartKind::Spine => {
                     for (k, v) in p.spines.iter_mut().enumerate() {
@@ -536,9 +533,11 @@ impl Traits {
         let anchor = saturating(2.0 * p.holdfast);
         let grip = saturating(p.grip + 2.0 * p.holdfast);
 
-        // Everyone senses what's around them; eyes and antennae reach further, in every
-        // direction.
-        let sense_radii = pc.base_sense + pc.sense_range * saturating(1.2 * p.senses);
+        // Everyone senses what's around them. Eyes see further and antennae smell further, by
+        // the same amounts and in every direction.
+        let sense = |organs: f32| pc.base_sense + pc.sense_range * saturating(1.2 * organs);
+        let sight_radii = sense(p.sight);
+        let smell_radii = sense(p.smell);
 
         let tolerance = f(gene::TEMP_TOL);
         let aerobic = f(gene::RESPIRATION);
@@ -625,7 +624,8 @@ impl Traits {
             repro_threshold,
             eye_count: p.eye_count,
             antenna_count: p.antenna_count,
-            sense_radii,
+            sight_radii,
+            smell_radii,
             grasps,
             grasp_count: grasp_count as u8,
             filter: p.filter,
@@ -1034,10 +1034,8 @@ mod tests {
         assert!((t.birth_fraction - 0.5).abs() < 1e-6);
         assert!(t.buoyancy > 0.0);
         assert_eq!(t.eye_count, 0);
-        assert_eq!(
-            t.sense_radii, config.parts.base_sense,
-            "it senses what's close"
-        );
+        assert_eq!(t.sight_radii, config.parts.base_sense, "it sees what's close");
+        assert_eq!(t.smell_radii, config.parts.base_sense, "and smells it");
         assert_eq!(t.part_count, 0);
         assert!(t.aerobic > 0.5 && t.oxygenic > 0.9);
         assert!(
@@ -1103,6 +1101,38 @@ mod tests {
         config.genes.photo_scavenge_penalty = 0.2;
         let b = Traits::decode(&g, &config);
         assert_eq!(a.photo, b.photo);
+    }
+
+    #[test]
+    fn every_pair_of_diets_has_its_own_penalty() {
+        type Knob = fn(&mut crate::config::GenesConfig) -> &mut f32;
+        let genes = [gene::PHOTO, gene::CHEMO, gene::SCAVENGE, gene::HUNT];
+        let knobs: [(usize, usize, Knob); 6] = [
+            (0, 1, |g| &mut g.photo_chemo_penalty),
+            (0, 2, |g| &mut g.photo_scavenge_penalty),
+            (0, 3, |g| &mut g.photo_hunt_penalty),
+            (1, 2, |g| &mut g.chemo_scavenge_penalty),
+            (1, 3, |g| &mut g.chemo_hunt_penalty),
+            (2, 3, |g| &mut g.scavenge_hunt_penalty),
+        ];
+        let (mut g, mut config) = ancestor();
+        for i in genes {
+            g.0[i] = 0x40;
+        }
+        for (_, _, knob) in knobs {
+            *knob(&mut config.genes) = 0.0;
+        }
+        let without = diet(&g, &config);
+        for (a, b, knob) in knobs {
+            let mut config = config.clone();
+            *knob(&mut config.genes) = 0.5;
+            let with = diet(&g, &config);
+            for i in 0..4 {
+                // Those two lose 0.5 × the other's gene; the rest nothing.
+                let left = if i == a || i == b { 1.0 - 0.5 * 64.0 / 255.0 } else { 1.0 };
+                assert!((with[i] - without[i] * left).abs() < 1e-6, "pair {a}-{b}, diet {i}");
+            }
+        }
     }
 
     #[test]
@@ -1173,17 +1203,19 @@ mod tests {
             "fluke {fluke} flagellum {flagellum}"
         );
 
-        // Eyes and antennae widen the sense all round, exactly alike.
+        // Eyes widen sight and antennae smell, by the same amount, and not each other's.
         let (g, config) = with_part(PartKind::Eye, 1, 0xC0, 3);
         let eyes = Traits::decode(&g, &config);
         assert_eq!(eyes.eye_count, 2);
         let base = config.parts.base_sense;
-        assert!(eyes.sense_radii > base + 0.5 * config.parts.sense_range);
-        assert!(eyes.sense_radii < base + config.parts.sense_range + 1e-3);
+        assert!(eyes.sight_radii > base + 0.5 * config.parts.sense_range);
+        assert!(eyes.sight_radii < base + config.parts.sense_range + 1e-3);
+        assert_eq!(eyes.smell_radii, base);
         let (g, config) = with_part(PartKind::Antenna, 1, 0xC0, 3);
         let antennae = Traits::decode(&g, &config);
         assert_eq!(antennae.antenna_count, 2);
-        assert_eq!(antennae.sense_radii, eyes.sense_radii);
+        assert_eq!(antennae.smell_radii, eyes.sight_radii);
+        assert_eq!(antennae.sight_radii, base);
 
         // Legs walk, holdfasts anchor, fronds widen the light catch.
         let (g, config) = with_part(PartKind::Leg, 1, 0xC0, 6 << 5 | 8);

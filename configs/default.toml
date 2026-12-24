@@ -81,20 +81,25 @@ regen_min = 0.002              # Healing per second at regeneration gene 00, as 
 regen_max = 0.05               # Healing per second at regeneration gene FF, as a fraction of max HP
 turn_min = 0.3                 # Turning speed (radians/s) with the weakest turning parts, before body shape
 turn_max = 6.0                 # Turning speed (radians/s) with full turning parts, before body shape
-sense_cap = 1200.0             # Largest sense range any organism can have (units)
+sense_cap = 1200.0             # Farthest any organism can see, or smell (units)
 temp_max = 40.0                # Preferred temperature at temperature gene FF (°C): preferred = gene / 255 × temp_max
 tolerance_min = 1.0            # Temperature tolerance at tolerance gene 00 (± °C), before shell plates
 tolerance_max = 15.0           # Temperature tolerance at tolerance gene FF (± °C), before shell plates
 segment_cost = 0.1             # Extra building cost per body segment beyond the first, as a fraction
 generalist_penalty = 0.4       # Each diet gene's effect loses this × the sum of the other diet genes
+photo_chemo_penalty = 0.0      # Photosynthesis and chemosynthesis each also lose this × the other's gene
 photo_scavenge_penalty = 0.2   # Photosynthesis and scavenging each also lose this × the other's gene
+photo_hunt_penalty = 0.0       # Photosynthesis and hunting each also lose this × the other's gene
+chemo_scavenge_penalty = 0.0   # Chemosynthesis and scavenging each also lose this × the other's gene
+chemo_hunt_penalty = 0.0       # Chemosynthesis and hunting each also lose this × the other's gene
+scavenge_hunt_penalty = 0.0    # Scavenging and hunting each also lose this × the other's gene
 
 # Body parts (P chromosome). Per-kind numbers live in parts.rs; these are the shared knobs.
 [parts]
 small_swimmer_radius = 8.0     # Body radius above which flagella and cilia lose most of their push (units)
 large_swimmer_radius = 6.0     # Body radius around which fins and flukes reach full efficiency (units)
 crawl_speed = 12.0             # Walking speed on rock at full leg strength (× √radius), units/s
-sense_range = 16.0             # Sense range eyes and antennae add, in body radii, on top of base_sense
+sense_range = 16.0             # Range eyes add to sight, and antennae to smell, in body radii, on top of base_sense
 tentacle_reach = 1.0           # A tentacle grasps within this fraction of its length from its base
 frond_span = 0.45              # Extra light-catching width per unit of frond length (body radii)
 frond_uptake = 0.3             # Extra nutrient-uptake surface per unit of frond length
@@ -103,7 +108,7 @@ lure_brightness = 0.3          # Light of a full-strength lure, as a fraction of
 lure_radius = 160.0            # Glow radius of a full-strength lure (units)
 contact_margin = 2.0           # Distance from rock, beyond the body, that counts as touching it (units)
 shell_insulation = 1.0         # Temperature tolerance each full-size shell plate adds (± °C; smaller plates add less)
-base_sense = 4.0               # Sense range every organism has without eyes or antennae, in body radii
+base_sense = 4.0               # Range of both sight and smell without eyes or antennae, in body radii
 form_penalty = 0.15            # How much worse a part halfway between two kinds does each job (less nearer either end)
 
 # Running cost of each capability at full strength, as a fraction of basal metabolism.

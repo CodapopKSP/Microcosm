@@ -739,15 +739,21 @@ fn abilities(world: &World, o: &Organism) -> Vec<String> {
         out.push(format!("Grips rock ({:.0}%)", t.grip * 100.0));
     }
     let cap = world.config.genes.sense_cap;
-    let organs = t.eye_count + t.antenna_count;
+    let widened = |n: u8, one: &str, many: &str| match n {
+        0 => String::new(),
+        1 => format!(", widened by 1 {one}"),
+        n => format!(", widened by {n} {many}"),
+    };
+    // (The rings are drawn by `draw_overlays` in render/mod.rs.)
     out.push(format!(
-        "Senses light, water, bodies and carcasses {:.0} u around{}",
-        (t.sense_radii * o.radius).min(cap),
-        match organs {
-            0 => String::new(),
-            1 => " (widened by 1 sense organ)".into(),
-            n => format!(" (widened by {n} sense organs)"),
-        }
+        "Sees light, creatures and carcasses {:.0} u around (blue ring){}",
+        (t.sight_radii * o.radius).min(cap),
+        widened(t.eye_count, "eye", "eyes"),
+    ));
+    out.push(format!(
+        "Smells chemicals and feels temperature {:.0} u around (dashed orange ring){}",
+        (t.smell_radii * o.radius).min(cap),
+        widened(t.antenna_count, "antenna", "antennae"),
     ));
     if t.grasp_count > 0 {
         let reach = t.grasps[..t.grasp_count as usize]

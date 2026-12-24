@@ -109,7 +109,7 @@ With `x_i` the four diet genes as fractions, each diet is weakened by the invest
 c_i = x_i × (1 − 0.4 × Σ_{j≠i} x_j)
 ```
 
-With the default penalty of 0.4, a specialist (one gene only) gets `c = x`. Taking up a second diet is gradual: a small second gene works linearly and costs the main diet a little. But true generalists lose overall: two full diets give 0.6 each (1.2 total, where two specialists would have 2). **Photosynthesis and scavenging also get in each other's way** (chloroplasts and feeding surfaces compete for the cell's surface): each loses a further 0.2 × the other's gene, so the easy, passive 50/50 mix of the two (0.8 total) drops to about 0.72. Mixes with hunting or chemosynthesis aren't affected. Upkeep is charged on **capability**, not on the raw gene, so a weak unused diet gene is cheap. It drifts as cryptic variation until the environment makes it useful — one of the main routes to **exaptation**.
+With the default penalty of 0.4, a specialist (one gene only) gets `c = x`. Taking up a second diet is gradual: a small second gene works linearly and costs the main diet a little. But true generalists lose overall: two full diets give 0.6 each (1.2 total, where two specialists would have 2). **Each pair of diets can also have a penalty of its own** (`photo_chemo_penalty`, `photo_scavenge_penalty`, `photo_hunt_penalty`, `chemo_scavenge_penalty`, `chemo_hunt_penalty`, `scavenge_hunt_penalty`): each of the two is multiplied by a further 1 − penalty × the other's gene. By default only photosynthesis with scavenging has one, 0.2 (chloroplasts and feeding surfaces compete for the cell's surface), so the easy, passive 50/50 mix of the two (0.8 total) drops to about 0.72. The other five are 0. Upkeep is charged on **capability**, not on the raw gene, so a weak unused diet gene is cheap. It drifts as cryptic variation until the environment makes it useful — one of the main routes to **exaptation**.
 
 ### Example: the ancestor
 
@@ -173,9 +173,9 @@ Symmetry and repetition multiply a part: a pair of legs on every segment of a 4-
 | Tail fluke | Powerful swimming away from where it points | Best for larger bodies; points back to push forward |
 | Leg | Rowing through open water and walking on rock, both across its axis (legs pointing down move forward), like a copepod's; grip against currents | Walks faster than it rows; turns best while walking |
 | Holdfast | Anchors to rock on contact; draws extra nutrients there | Anchored organisms can't be moved by currents |
-| Stalk | Raises whatever is attached to its tip | Parts on a stalk work 30% better |
-| Eye | Widens the sense all round (exactly like an antenna) | Bigger = farther; costs the same as an antenna |
-| Antenna | Widens the sense all round (exactly like an eye) | Bigger = farther |
+| Stalk | Raises whatever is attached to its tip | Parts on a stalk work 30% better. Almost free: next to no upkeep, drag or mass |
+| Eye | Widens sight all round: light, other organisms, carcasses | Bigger = farther; costs the same as an antenna |
+| Antenna | Widens smell all round: minerals, oxygen, marine snow, temperature | Bigger = farther, by as much as an eye does for sight |
 | Lure | Glows; anything drawn to light swims toward it | The anglerfish trick |
 | Spine | Hurts attackers | |
 | Jaw | Bite strength | Works best facing forward |
@@ -187,23 +187,23 @@ Symmetry and repetition multiply a part: a pair of legs on every segment of a 4-
 |------|------------|
 | Flagellum | tentacle, cilia band |
 | Cilia band | flagellum, fin |
-| Tentacle | flagellum, antenna |
+| Tentacle | flagellum, antenna, holdfast |
 | Antenna | tentacle, stalk, eye |
-| Stalk | antenna |
+| Stalk | antenna, spine |
 | Fin | frond, leg, cilia band, tail fluke |
-| Tail fluke | fin |
-| Frond | fin |
+| Tail fluke | fin, frond |
+| Frond | fin, tail fluke |
 | Leg | fin, holdfast |
-| Holdfast | leg |
+| Holdfast | leg, tentacle, spine |
 | Eye | lure, antenna |
 | Lure | eye |
-| Spine | jaw, shell plate |
+| Spine | jaw, shell plate, holdfast, stalk |
 | Jaw | spine |
 | Shell plate | spine |
 
 Each kind has four path settings; each link is one setting at both of its ends, and the rest lead nowhere. So a kind with few relatives is as hard to leave as it is to reach, and by drift alone every kind would end up equally common, however many ways lead to it (a fin isn't favoured just because four kinds can become one).
 
-A part partway along does both kinds' jobs, by its share of each (a part 40% of the way from flagellum to tentacle gives 60% of the whip's thrust and 40% of the arm's grip), less a penalty for being in between: `form_penalty` (15%) halfway, less nearer either end, none at the ends. Its length, width, mass, upkeep and drag blend the same way. Each pair of related kinds has its own in-between art, in the game and in the notebook, drawn continuously in how far along the part is: features grow, shrink, split, fuse and bend from one kind's into the other's rather than fading (a whip's hairs draw in as it thickens, rings and suckers grow; hairs fan out and web over into a fin; a leaf's veins swing round into rays; an eye rises on a stalk and light spreads from its pupil into a lure). It counts as the kind it's closer to (for eyes and antennae counted, drawing in front of the body, and species, §7).
+A part partway along does both kinds' jobs, by its share of each (a part 40% of the way from flagellum to tentacle gives 60% of the whip's thrust and 40% of the arm's grip), less a penalty for being in between: `form_penalty` (15%) halfway, less nearer either end, none at the ends. Its length, width, mass, upkeep and drag blend the same way. Each pair of related kinds has its own in-between art, in the game and in the notebook, drawn continuously in how far along the part is: features grow, shrink, split, fuse and bend from one kind's into the other's rather than fading (a whip's hairs draw in as it thickens, rings and suckers grow; hairs fan out and web over into a fin; a leaf's veins swing round into rays; an eye rises on a stalk and light spreads from its pupil into a lure; an arm's tip splits into roots; a holdfast's roots fuse into a point). It counts as the kind it's closer to (for eyes and antennae counted, drawing in front of the body, and species, §7).
 
 **What parts add up to.** At birth the parts are laid out on the body and summed into plain numbers, so the per-tick simulation never looks at parts again:
 
@@ -211,7 +211,7 @@ A part partway along does both kinds' jobs, by its share of each (a part 40% of 
 - **Moving and facing.** Each tick an organism moves in whichever direction its organs allow that gets it closest to where it wants to go, and turns so that its best direction points there. Forward swimmers face their target; a body that swims best sideways travels sideways.
 - **Turning** needs an organ to turn with: fins, cilia, flagella, flukes and tentacles, or legs while walking on rock. A body without one keeps its orientation forever. Long and segmented bodies turn more slowly.
 - **Walking** speed from legs, **grip** from legs, tentacles and holdfasts, **anchoring** from holdfasts. Only organisms with such parts check whether they touch rock.
-- **Sense**: one radius, the same in every direction. Eyes and antennae add to it alike.
+- **Senses**: two radii, each the same in every direction. Eyes add to sight, antennae to smell.
 - **Grasps**: one circle around each tentacle's base (up to 8), each with its own pull strength; **light span** and nutrient-uptake surface from fronds; **filtering** from cilia and tentacles; **glow** from lures.
 - **Armor** from shell plates and **spikes** from spines, **per side** (front, left, back, right): a plate or spine mostly guards the side it faces, so a shell on the back protects against chasers but not a head-on attack. **Jaws** from jaws, strongest facing forward. All with diminishing returns (1 − e^(−x)).
 - Every part costs **upkeep** and has **mass**: building a body with parts costs more, and heavy parts sink it.
@@ -351,19 +351,19 @@ Motile organisms (anything that can swim or walk) steer by a weighted sum of **d
 
 | Gene | Drive | Stimulus |
 |------|-------|----------|
-| N0 | Light | Light, sensed |
-| N1 | Warmth | Temperature, sensed |
-| N2 | Minerals | Minerals, sensed |
-| N3 | Carrion | Detritus and carcasses, sensed |
+| N0 | Light | Light, seen |
+| N1 | Warmth | Temperature, felt (smell radius) |
+| N2 | Minerals | Minerals, smelled |
+| N3 | Carrion | Detritus, smelled, and carcasses, seen |
 | N4 | Smaller | Seen organisms of other species under 80% of own radius |
 | N5 | Larger | Seen organisms of other species over 125% of own radius |
 | N6 | Kin | Seen members of its own species (schooling or spacing) |
 | N7 | Crowding | Bodies packed within 3 body radii, felt by touch: toward them (clumping) or away (spacing out) |
-| N8 | Oxygen | Oxygen, sensed |
+| N8 | Oxygen | Oxygen, smelled |
 
 - Food-related drives (light, minerals, carrion, smaller) are scaled by **hunger**, so fed organisms relax.
 - When nothing is sensed, restlessness (N9) sets a cruising throttle and random turning.
-- **Sense** is the only sense, and it has no direction: everything an organism detects (light, temperature, minerals, oxygen, detritus, other organisms, carcasses) is within its sense radius, all round. Everyone senses 4 body radii around, without organs. Eyes and antennae work exactly alike: each widens the radius by its size (a stalk raises it 30%), up to +16 radii (`parts.sense_range`; a pair of full-size ones gives most of it). Fields (light, water chemistry, temperature) are compared across the radius to find which way is better; bodies and carcasses are noticed anywhere inside it. Only individuals at least ~1/8 of the organism's own size are picked out — a whale doesn't track single bacteria; it swims toward dense food fields instead.
+- There are two **senses**, and neither has a direction: what an organism detects is within that sense's radius, all round. **Sight** covers light (lures included), other organisms and carcasses, and is widened by eyes. **Smell** covers minerals, oxygen, detritus and temperature, and is widened by antennae. Everyone sees and smells 4 body radii around, without organs. Each eye or antenna widens its own radius, never the other, by its size (a stalk raises it 30%), up to +16 radii (`parts.sense_range`; a pair of full-size ones gives most of it). A part partway from eye to antenna adds to both, by its share of each. (Crowding is touch: 3 body radii, whatever the organs.) Fields (light, water chemistry, temperature) are compared across their sense's radius to find which way is better; bodies and carcasses are noticed anywhere in sight. Only individuals at least ~1/8 of the organism's own size are picked out — a whale doesn't track single bacteria; it swims toward dense food fields instead.
 - **Lures** count as light: anything with a positive light drive swims toward them.
 - **Kin** = the same species. Hunters spare their own species unless they're hungry (below half-full reserves they turn cannibal); a look-alike of another species is prey.
 

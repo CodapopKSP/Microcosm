@@ -272,7 +272,7 @@ Every new world begins with 2,000 copies of this genome, placed in the chosen st
 | G | `E0 FF 80 00 00 00` | Breathes oxygen for 88% of its needs. All its photosynthesis releases oxygen. Takes up nutrients at half rate. No fixation, no toxin, no resistance. |
 | H | `20 30` | Heals 0.8% of max HP per second. 0.62 HP per unit of mass (fragile). |
 | N | `80 80 80 80 80 80 80 80 80 00` | No drives. Never wanders. |
-| P | all `00` | No parts: it cannot swim, turn or grip, and senses only 4 body radii around it. |
+| P | all `00` | No parts: it cannot swim, turn or grip, and sees and smells only 4 body radii around it. |
 | R | `FF 00 B0` | Splits in two (one half-size offspring) once reserves are 78% full |
 | T | `80 A0` | Prefers 20 °C, tolerates ±9.8 °C |
 | S | `00 00 00 00` | Always digested when swallowed. Never digests anything. |
@@ -322,7 +322,7 @@ Each kind is related to one to four others:
 
 The form byte's path bits pick one of four paths. Each line in the diagram is one path setting at both of its ends, and a kind's unused settings lead nowhere. So a kind with few relatives is as hard to leave as it is to reach. Left to chance alone, every kind would end up equally common, however many kinds can turn into it.
 
-A part partway along does both kinds' jobs, by its share of each, a little worse than that: 15% worse halfway, less nearer either end, and not at all at the ends (`form_penalty`). A part 40% of the way from flagellum to tentacle pushes with 60% of a flagellum's strength and grips with 40% of a tentacle's, each a little weaker. Its length, width, mass, upkeep and drag are in between too. Every pair of related kinds has its own in-between look: a flagellum's hairs draw in as it thickens and grows rings and suckers, cilia fan out and grow a web into a fin, a leaf's veins swing round into a fin's rays, an eye rises on a stalk as light spreads from its pupil, a spine flattens and curves into a shell plate.
+A part partway along does both kinds' jobs, by its share of each, a little worse than that: 15% worse halfway, less nearer either end, and not at all at the ends (`form_penalty`). A part 40% of the way from flagellum to tentacle pushes with 60% of a flagellum's strength and grips with 40% of a tentacle's, each a little weaker. Its length, width, mass, upkeep and drag are in between too. Every pair of related kinds has its own in-between look: a flagellum's hairs draw in as it thickens and grows rings and suckers, cilia fan out and grow a web into a fin, a leaf's veins swing round into a fin's rays, an eye rises on a stalk as light spreads from its pupil, a spine flattens and curves into a shell plate, an arm's tip splits into a holdfast's roots, and those roots fuse into a spine.
 
 A part counts as the kind it's closer to: for drawing it in front of or behind the body, counting eyes and antennae, and species (see *Species*).
 
@@ -340,9 +340,9 @@ Fifteen kinds of part. *Length* is in body radii, from size `00` to size `FF`. *
 | 6 Tail fluke | Powerful swimming away from where it points. Best on large bodies. | 0.35–1.15 | 0.10 | 0.15 | 0.03 |
 | 7 Leg | Walks on rock and rows through water, both across its axis; grips against currents | 0.5–1.8 | 0.08 | 0.12 | 0.10 |
 | 8 Holdfast | Anchors to rock; triples nutrient uptake while anchored | 0.3–1.3 | 0.06 | 0.05 | 0.15 |
-| 9 Stalk | Raises what grows on its tip: those parts work 30% better | 0.4–2.0 | 0.03 | 0.03 | 0.04 |
-| A Eye | Widens the sense radius all round | 0.16–0.6 | 0.02 | 0.08 | 0.01 |
-| B Antenna | Widens the sense radius all round, exactly like an eye | 0.5–2.7 | 0.02 | 0.08 | 0.03 |
+| 9 Stalk | Raises what grows on its tip: those parts work 30% better. Almost free. | 0.4–2.0 | 0.01 | 0.002 | 0.005 |
+| A Eye | Widens sight all round: light, organisms, carcasses | 0.16–0.6 | 0.02 | 0.08 | 0.01 |
+| B Antenna | Widens smell all round: chemicals, temperature | 0.5–2.7 | 0.02 | 0.08 | 0.03 |
 | C Lure | Glows. Organisms drawn to light swim toward it. | 0.5–2.1 | 0.03 | 0.12 | 0.05 |
 | D Spine | Hurts attackers on the side it faces | 0.2–1.0 | 0.04 | 0.06 | 0.08 |
 | E Jaw | Bite strength. Works best facing forward. | 0.25–0.85 | 0.06 | 0.10 | 0.04 |
@@ -354,7 +354,7 @@ Part upkeep is multiplied by 1.5 before it is added to U. For example, a pair of
 
 ## What parts add up to
 
-When an organism is born, its parts are laid out on its body and summed into a few numbers. These do not change during its life. Most of them (armor, spikes, jaws, lure brightness, grip and the sense bonus) grow with diminishing returns, 1 − e^(−x): the first part helps most.
+When an organism is born, its parts are laid out on its body and summed into a few numbers. These do not change during its life. Most of them (armor, spikes, jaws, lure brightness, grip and the two sense bonuses) grow with diminishing returns, 1 − e^(−x): the first part helps most.
 
 ### Swimming
 
@@ -397,7 +397,16 @@ Only organisms with legs, tentacles or holdfasts check whether they touch rock (
 
 ### Sensing
 
-An organism senses everything within one radius around it, the same in every direction: light, temperature, chemicals, other organisms and carcasses. Every organism senses 4 body radii around it. Eyes and antennae add to that alike, up to +16 body radii; a pair of full-size eyes gives most of it. Parts on a stalk count 30% more. The sense radius is capped at 1,200 units.
+An organism has two senses. Each reaches the same distance in every direction.
+
+| Sense | Detects | Widened by |
+|---|---|---|
+| Sight | Light (including lures), other organisms, carcasses | Eyes |
+| Smell | Minerals, oxygen, marine snow, temperature | Antennae |
+
+Without any organs, both reach 4 body radii. Each eye adds to sight only, and each antenna to smell only, up to +16 body radii; a pair of full-size ones gives most of it. Parts on a stalk count 30% more. Each radius is capped at 1,200 units.
+
+Selecting an organism draws both around it: sight as a blue ring, smell as a dashed orange one. Bodies packed right around an organism are felt by touch, within 3 body radii, whatever its organs (see *Drives*).
 
 ### Armor, spines and jaws
 
@@ -482,7 +491,7 @@ capability_i = x_i × (1 − 0.4 × the sum of the other three diet genes)
 
 A specialist with one gene gets its full value. A small second diet works almost linearly and costs the main diet little. Full generalists lose overall: two full diets give 0.6 each, 1.2 in total, where two specialists would have 2.
 
-Photosynthesis and scavenging also get in each other's way: each loses a further 0.2 × the other's gene.
+Each pair of diets can also have an extra penalty of its own, set in the rules (`photo_hunt_penalty` and so on): each of the two loses a further penalty × the other's gene. Normally only photosynthesis with scavenging has one, 0.2, because they get in each other's way. The other five pairs are at 0.
 
 Upkeep is charged on capability, not on the raw gene, so a weak unused diet gene is cheap. Such genes drift at random, unnoticed, until conditions make them useful.
 
@@ -563,8 +572,8 @@ Anything beyond the store is excreted into the water.
 
 Organisms that can swim or walk steer by their **drives**, the signed genes N0–N8. Every 2 ticks, each drive turns what the organism senses into a pull toward or away from something. The pulls add up to a heading and a throttle.
 
-- **Fields** (light, warmth, minerals, carrion, oxygen): the organism compares the field across its sense radius and pulls toward the better side, or away from it if the drive is negative.
-- **Organisms** (smaller, larger, kin): smaller organisms of other species pull toward the nearest one; larger organisms of other species and members of its own species pull by how close they are. An organism picks out individuals only if they are at least 1/8 of its own size, so a giant ignores single microbes and follows dense food fields instead.
+- **Fields** (light, warmth, minerals, carrion, oxygen): the organism compares the field across its sight radius (light) or smell radius (the others) and pulls toward the better side, or away from it if the drive is negative.
+- **Organisms** (smaller, larger, kin): smaller organisms of other species pull toward the nearest one; larger organisms of other species and members of its own species pull by how close they are. Organisms and carcasses are noticed within its sight radius. An organism picks out individuals only if they are at least 1/8 of its own size, so a giant ignores single microbes and follows dense food fields instead.
 - **Crowding**: bodies within 3 body radii, felt by touch, pull toward them (clumping) or push away (spacing out).
 - **Hunger**: the food drives (light, minerals, carrion, smaller) are scaled by hunger, from 0.3× when reserves are full to 1.7× when empty.
 - **Restlessness**: when no pull is strong enough, an organism with Restlessness (N9) cruises at up to 60% throttle and turns at random now and then.
@@ -746,7 +755,7 @@ Heat waves, cold snaps, storms and sea-level changes only happen as Acts of God.
 
 ## Changing the rules
 
-Almost every number the world runs on is a *rule*: how much light there is and how deep it reaches, how much energy photosynthesis gives, how much oxygen breathing needs, the air a world starts with, what each ability costs, how often genes mutate, how far a lineage must drift to become a species, how often disasters strike. There are about 240 of them. Only the map, the seed and the starting life are chosen separately, on the New world screen.
+Almost every number the world runs on is a *rule*: how much light there is and how deep it reaches, how much energy photosynthesis gives, how much oxygen breathing needs, the air a world starts with, what each ability costs, how often genes mutate, how far a lineage must drift to become a species, how often disasters strike. There are about 250 of them. Only the map, the seed and the starting life are chosen separately, on the New world screen.
 
 **Before a world starts**, the *Rules* row on the New world screen picks a set of rules: the standard ones, or any you have saved. *Edit rules* opens every rule, grouped as in this guide (light, temperature, chemistry, feeding, mutation and so on), each with a note on what it does. Changed rules are highlighted, with a *reset* beside them, and the list can be searched or narrowed to the changed rules.
 

@@ -904,6 +904,38 @@ fn fin_to_fluke(p: PartIn, t: f32) -> vec4<f32> {
     return vec4<f32>(mix(fin, fluke, t), alpha);
 }
 
+// A holdfast's roots (or, on a small one, its sucker disc), growing from `p0`: `reach` is how far
+// out they have grown, `spread` how far apart they stand and `thick` how thick they are (all 1 for
+// a whole holdfast).
+fn holdfast_end(p: PartIn, q: vec2<f32>, p0: vec2<f32>, reach: f32, spread: f32, thick: f32) -> f32 {
+    let w = p.w;
+    let aa = p.aa;
+    let n = 2 + i32(floor(p.s * 5.0));
+    var roots = 0.0;
+    for (var k = 0; k < 7; k++) {
+        if k >= n {
+            break;
+        }
+        let r = ((f32(k) + 0.5) / f32(n) * 2.0 - 1.0) * spread;
+        let wiggle = 0.05 * sin(f32(k) * 2.3 + p.seed * 9.0) * spread;
+        let tip = p0 + (vec2<f32>(0.97, r * w * 0.95) - p0) * reach;
+        let mid = p0 + (vec2<f32>(0.68, r * w * 0.45 + wiggle) - p0) * reach;
+        let h1 = seg(q, p0, mid);
+        let h2 = seg(q, mid, tip);
+        let at = select(0.5 + 0.5 * h2.y, 0.5 * h1.y, h1.x < h2.x);
+        roots = max(roots, fill(min(h1.x, h2.x), w * 0.2 * (1.0 - 0.6 * at) * thick + aa * 0.3, aa));
+    }
+    let size = min(reach, spread);
+    roots *= smoothstep(0.2, 0.35, p.s) * step(0.001, size);
+    let disc = fill(length(vec2<f32>((p.a - 0.85) / 0.15, q.y / max(w * 0.7 * size, 1e-3))), 1.0, aa * 6.0)
+        * (1.0 - smoothstep(0.3, 0.5, p.s)) * step(0.001, size);
+    return max(roots, disc);
+}
+
+fn root_color(p: PartIn, q: vec2<f32>) -> vec3<f32> {
+    return mix(p.base, vec3<f32>(0.32, 0.22, 0.1), 0.55) * (0.85 + 0.15 * hash21(floor(q * 20.0) + p.seed));
+}
+
 // Leg → holdfast: the limb straightens and shortens into a stem, its knobs and claw shrink, and
 // roots grow out from its end (or, on a small one, a sucker disc).
 fn leg_to_holdfast(p: PartIn, t: f32) -> vec4<f32> {
@@ -949,30 +981,14 @@ fn leg_to_holdfast(p: PartIn, t: f32) -> vec4<f32> {
     dist = min(dist, mix(1e3, joints, knob));
     let limb = 1.0 - smoothstep(-aa, aa, dist);
     // Roots, growing out from the end of the limb to where a holdfast's reach.
-    let n = 2 + i32(floor(s * 5.0));
-    var roots = 0.0;
-    for (var k = 0; k < 7; k++) {
-        if k >= n {
-            break;
-        }
-        let r = (f32(k) + 0.5) / f32(n) * 2.0 - 1.0;
-        let tip = p0 + (vec2<f32>(0.97, r * w * 0.95) - p0) * t;
-        let mid = p0 + (vec2<f32>(0.68, r * w * 0.45 + 0.05 * sin(f32(k) * 2.3 + p.seed * 9.0)) - p0) * t;
-        let h1 = seg(q, p0, mid);
-        let h2 = seg(q, mid, tip);
-        let at = select(0.5 + 0.5 * h2.y, 0.5 * h1.y, h1.x < h2.x);
-        roots = max(roots, fill(min(h1.x, h2.x), w * 0.2 * (1.0 - 0.6 * at) * min(1.0, t * 3.0) + aa * 0.3, aa));
-    }
-    roots *= smoothstep(0.2, 0.35, s) * step(0.001, t);
-    let disc = fill(length(vec2<f32>((p.a - 0.85) / 0.15, p.c / max(w * 0.7 * t, 1e-3))), 1.0, aa * 6.0)
-        * (1.0 - smoothstep(0.3, 0.5, s)) * step(0.001, t);
+    let roots = holdfast_end(p, q, p0, t, 1.0, min(1.0, t * 3.0));
     let chitin = mix(p.base, vec3<f32>(0.35, 0.25, 0.15), 0.35);
     let leg_col = chitin * mix(1.1, 0.7, clamp(-dist / max(w, 1e-3), 0.0, 1.0));
-    let root_col = mix(p.base, vec3<f32>(0.32, 0.22, 0.1), 0.55) * (0.85 + 0.15 * hash21(floor(q * 20.0) + p.seed));
+    let root_col = root_color(p, q);
     var col = mix(leg_col, root_col, t);
     col = mix(col, chitin * 0.5, (1.0 - smoothstep(-aa, aa * 2.0, joints)) * knob * 0.6);
-    col = mix(col, root_col, max(roots, disc) * (1.0 - limb));
-    return vec4<f32>(col, max(limb, max(roots, disc)));
+    col = mix(col, root_col, roots * (1.0 - limb));
+    return vec4<f32>(col, max(limb, roots));
 }
 
 // The feathery plume of a large antenna, its hairs `reach` long.
@@ -1153,6 +1169,111 @@ fn spine_to_shell(p: PartIn, t: f32) -> vec4<f32> {
     return vec4<f32>(col, alpha);
 }
 
+// A spine's half width at `a` along it, with `barbs` (0 none, 1 full) down its sides.
+fn thorn_width(a: f32, w: f32, barbs: f32) -> f32 {
+    let barb = barbs * max(0.0, 1.0 - fract(a * 5.0) * 3.0) * step(0.25, a);
+    return w * (1.0 - clamp(a, 0.0, 1.0)) * (1.0 + 0.5 * barb);
+}
+
+// A spine's colour, its bands `marks` strong.
+fn thorn_color(p: PartIn, marks: f32) -> vec3<f32> {
+    let band = 1.0 - smoothstep(0.15, 0.25, abs(fract(p.a * 6.0) - 0.5));
+    return mix(p.base * 0.4, vec3<f32>(0.9, 0.85, 0.72), 0.55 + 0.3 * p.a)
+        * (1.0 - 0.3 * band * smoothstep(0.4, 0.55, p.s) * p.detail * marks);
+}
+
+// Tentacle → holdfast: the arm stops swaying and shortens into a stem. Its rings, suckers and club
+// fade as its tip splits into roots that spread to grip the rock (or a sucker disc, on a small one).
+fn tentacle_to_holdfast(p: PartIn, t: f32) -> vec4<f32> {
+    let w = p.w;
+    let s = p.s;
+    let aa = p.aa;
+    let q = vec2<f32>(p.a, p.c - kind_sway(3u, p.a, p.sway) * (1.0 - t));
+    let end = mix(1.0, 0.45, t);
+    let u = p.a / end;
+    let ring = 1.0 - smoothstep(0.08, 0.2, abs(fract(u * 14.0) - 0.5));
+    let ringed = smoothstep(0.3, 0.45, s) * p.detail * (1.0 - t);
+    let club = w * 0.6 * smoothstep(0.78, 0.92, u) * (1.0 - smoothstep(0.94, 1.0, u))
+        * smoothstep(0.75, 0.95, s) * (1.0 - t);
+    let hw = w * mix(1.0 - 0.65 * clamp(u, 0.0, 1.0), 0.28, t) * (1.0 - 0.12 * ring * ringed) + club;
+    let dist = abs(q.y);
+    let arm = fill(dist, hw + aa * 0.4, aa) * step(0.0, p.a) * (1.0 - smoothstep(end - aa, end + aa, p.a));
+    let arm_col = p.base * mix(1.1, 0.7, dist / max(hw, 1e-3)) * (1.0 - 0.3 * ring * ringed);
+    let root_col = root_color(p, q);
+    var col = mix(arm_col, root_col, t);
+    if s > 0.55 {
+        let ui = (floor(u * 12.0) + 0.5) / 12.0;
+        let sucker = fill(length(vec2<f32>((u - ui) * end, q.y + hw * 0.45)), hw * 0.32 * (1.0 - t), aa)
+            * step(0.1, u);
+        col = mix(col, vec3<f32>(0.95, 0.8, 0.75), sucker * smoothstep(0.55, 0.7, s) * p.detail * arm);
+    }
+    let roots = holdfast_end(p, q, vec2<f32>(end, 0.0), t, 1.0, min(1.0, t * 3.0));
+    col = mix(col, root_col, roots * (1.0 - arm));
+    return vec4<f32>(col, max(arm, roots));
+}
+
+// Holdfast → spine: the roots draw together and fuse as the stem widens at its base and pushes out
+// between them into a hard point, which gains bands and barbs.
+fn holdfast_to_spine(p: PartIn, t: f32) -> vec4<f32> {
+    let w = p.w;
+    let aa = p.aa;
+    let q = vec2<f32>(p.a, p.c - kind_sway(13u, p.a, p.sway) * t);
+    let end = mix(0.5, 1.0, t);
+    // The point tapers to wherever the stem has got to.
+    let u = p.a / end;
+    let hw = mix(w * 0.28, thorn_width(u, w, smoothstep(0.75, 0.9, p.s) * t), t);
+    let stem = fill(abs(q.y), hw + aa * 0.3, aa) * step(0.0, p.a) * step(p.a, end);
+    let roots = holdfast_end(p, q, vec2<f32>(0.4, 0.0), 1.0, 1.0 - t, 1.0 - t);
+    let root_col = root_color(p, q);
+    let col = mix(root_col, thorn_color(p, t), t * max(stem, t));
+    return vec4<f32>(col, max(stem, roots));
+}
+
+// Frond → tail fluke: the leaf's base draws in to a stalk and its blade broadens; its serrated edge
+// smooths, its veins swing round into rays, the gas bladder shrinks and a notch forks its tip.
+fn frond_to_fluke(p: PartIn, t: f32) -> vec4<f32> {
+    let a = p.a;
+    let s = p.s;
+    let aa = p.aa;
+    let w = p.w;
+    let c = p.c - mix(kind_sway(4u, a, p.sway), kind_sway(6u, a, p.sway), t);
+    var hw = mix(kind_width(4u, a, w, s), kind_width(6u, a, w, s), t);
+    hw *= 1.0 - 0.15 * smoothstep(0.65, 0.85, s) * abs(sin(a * 45.0)) * (1.0 - t);
+    let dist = abs(c);
+    var alpha = fill(dist, hw + aa * 0.3, aa) * step(0.0, a) * step(a, 1.0);
+    let cc = c / max(w, 1e-3);
+    let fork = smoothstep(0.3, 0.8, s);
+    let notch = length(vec2<f32>((a - 1.08 - 0.4 * (1.0 - t)) / (0.12 + 0.35 * fork), cc / (0.2 + 0.45 * fork)));
+    alpha *= smoothstep(1.0 - aa * 3.0, 1.0 + aa * 3.0, notch);
+    let vein = a * 9.0 - dist / max(w, 1e-3) * 1.2;
+    let line = lines_at(mix(vein, cc * 3.0, t), mix(0.08, 0.12, t))
+        * mix(smoothstep(0.35, 0.5, s), fork * step(0.5, a), t) * p.detail;
+    var leaf = leaf_pigment(p) * mix(1.15, 0.8, dist / max(hw, 1e-3));
+    leaf = mix(leaf, leaf * 0.6, fill(dist, (0.015 + aa * 0.5) * (1.0 - t), aa) * smoothstep(0.2, 0.35, s));
+    let fluke = p.base * mix(1.1, 0.75, min(abs(cc), 1.0));
+    var col = mix(leaf, fluke, t) * (1.0 - mix(0.25, 0.2, t) * line);
+    let bladder = fill(length(vec2<f32>(a - 0.14, c)), w * 0.55 * (1.0 - t), aa) * smoothstep(0.8, 0.92, s);
+    col = mix(col, vec3<f32>(0.75, 0.65, 0.3), bladder);
+    return vec4<f32>(col, max(alpha, bladder));
+}
+
+// Stalk → spine: the stem stiffens, widens at its base and narrows to a point; its rings spread
+// into bands and barbs grow down its sides.
+fn stalk_to_spine(p: PartIn, t: f32) -> vec4<f32> {
+    let a = p.a;
+    let w = p.w;
+    let s = p.s;
+    let aa = p.aa;
+    let y = mix(kind_sway(9u, a, p.sway), kind_sway(13u, a, p.sway), t);
+    let hw = mix(kind_width(9u, a, w, s), thorn_width(a, w, smoothstep(0.75, 0.9, s) * t), t);
+    let dist = abs(p.c - y);
+    let alpha = fill(dist, hw + aa * 0.3, aa) * step(0.0, a) * step(a, 1.0);
+    let ring = 1.0 - smoothstep(0.1, 0.2, abs(fract(a * 10.0) - 0.5));
+    let stem = p.base * mix(0.95, 0.65, dist / max(hw, 1e-3))
+        * (1.0 - 0.25 * ring * smoothstep(0.45, 0.6, s) * p.detail * (1.0 - t));
+    return vec4<f32>(mix(stem, thorn_color(p, t), t), alpha);
+}
+
 // The art for a part `t` of the way from kind `lo` to the related kind `hi` (lo < hi).
 fn link_look(p: PartIn, lo: u32, hi: u32, t: f32) -> vec4<f32> {
     if lo == 1u && hi == 3u {
@@ -1181,6 +1302,14 @@ fn link_look(p: PartIn, lo: u32, hi: u32, t: f32) -> vec4<f32> {
         return spine_to_jaw(p, t);
     } else if lo == 13u && hi == 15u {
         return spine_to_shell(p, t);
+    } else if lo == 3u && hi == 8u {
+        return tentacle_to_holdfast(p, t);
+    } else if lo == 8u && hi == 13u {
+        return holdfast_to_spine(p, t);
+    } else if lo == 4u && hi == 6u {
+        return frond_to_fluke(p, t);
+    } else if lo == 9u && hi == 13u {
+        return stalk_to_spine(p, t);
     }
     // Not a link (the paths in parts.rs and these must match).
     return vec4<f32>(1.0, 0.0, 1.0, 1.0);

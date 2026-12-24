@@ -31,11 +31,11 @@ FIGURES = HERE / "figures"
 SPACING, TOP, LEFT, HEIGHT = 48.0, 180.0, 1000.0, 6000.0
 ZOOM = 0.08  # world units per pixel: 12.5 pixels per unit
 SHOT_COLUMNS = (1, 4, 7)  # each capture shows its column and the two beside it
-GALLERY_ROWS = 43
+GALLERY_ROWS = 47
 # Rows of parts partway to a related kind (gallery.rs `form_rows`), after the animation rows.
-FORM_ROWS = range(29, 42)
+FORM_ROWS = range(29, 46)
 # Hosts carrying others inside (gallery.rs `symbiosis_row`), after the form rows.
-SYMBIOSIS_ROW = 42
+SYMBIOSIS_ROW = 46
 
 
 def capture(out, game_args, delay=5.5, hide_ui=False):

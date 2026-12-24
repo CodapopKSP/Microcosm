@@ -6,8 +6,24 @@ exists, and what to watch out for. The goal for all of them is the one in
 [VISION.md](VISION.md): new ways of living should **evolve** from genes and selection, never
 be switched on by hand.
 
-Suggested order is at the end. Before the new ideas, a record of changes that were built on an
-earlier branch and set aside.
+Suggested order is at the end. Before the new ideas: known issues, and a record of changes
+that were built on an earlier branch and set aside.
+
+---
+
+## Known issues
+
+Problems found and not yet fixed. Remove an entry when it's fixed.
+
+- **`events.sea_level_drop` does nothing** (found in v0.6.1). The Acts of God panel starts its
+  sea-level drop at a hard-coded 400 (`sea_drop: 400.0` in `ActsOfGod::default`,
+  `crates/evo_app/src/ui/acts.rs`) and never reads the rule. Its description in
+  `configs/default.toml` says "not used" until this is fixed. Fix: start the panel's drop from
+  `config.events.sea_level_drop`, or remove the rule.
+- **Dragging a file onto the window hasn't been tried with a real drag** (v0.6.1). Dropping a
+  `.toml` rules file or a `.map` file is covered by tests that send Bevy's drop messages, and
+  importing by typed path works in the game, but an actual drag from a file manager (X11,
+  Wayland, Windows, macOS) is untested.
 
 ---
 

@@ -706,30 +706,32 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     let env = ctx.env;
     let cap = cfg.genes.sense_cap;
 
-    // Sense: everything it detects (the water, light, other bodies, carcasses) is within one
-    // radius all round, widened by eyes and antennae.
-    let sense_d = (t.sense_radii * r).min(cap);
-    let sense = |field: &crate::field::Field| field.gradient(pos, sense_d.max(field.cell));
+    // Two senses, each reaching the same distance all round. Sight (widened by eyes): light,
+    // other bodies, carcasses. Smell (widened by antennae): what's in the water (minerals,
+    // detritus, oxygen) and its temperature.
+    let sight = (t.sight_radii * r).min(cap);
+    let smell_d = (t.smell_radii * r).min(cap);
+    let smell = |field: &crate::field::Field| field.gradient(pos, smell_d.max(field.cell));
     let mut foraging = Vec2::ZERO;
     if d[drive::MINERALS].abs() > MIN_DRIVE {
         let here = env.minerals.sample(pos);
-        let g = sense(&env.minerals) / (here + 1e-3);
+        let g = smell(&env.minerals) / (here + 1e-3);
         foraging += d[drive::MINERALS] * food * gradient_drive(g, 30.0);
     }
     let mut carrion = Vec2::ZERO;
     if d[drive::CARRION].abs() > MIN_DRIVE {
         let here = env.detritus.sample(pos);
-        let g = sense(&env.detritus) / (here + 1e-3);
+        let g = smell(&env.detritus) / (here + 1e-3);
         carrion += gradient_drive(g, 30.0);
     }
     let mut steer = Vec2::ZERO;
     if d[drive::WARMTH].abs() > MIN_DRIVE {
-        let g = sense(&env.temperature);
+        let g = smell(&env.temperature);
         steer += d[drive::WARMTH] * gradient_drive(g, 20.0);
     }
     if d[drive::OXYGEN].abs() > MIN_DRIVE {
         let here = env.oxygen.sample(pos);
-        let g = sense(&env.oxygen) / (here + 0.05);
+        let g = smell(&env.oxygen) / (here + 0.05);
         steer += d[drive::OXYGEN] * gradient_drive(g, 30.0);
     }
     // Crowding (touch): which way the bodies packed right around it are.
@@ -762,7 +764,7 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
                 }
         };
         let here = level(pos).max(1e-4);
-        let dist = sense_d.clamp(env.light.cell, 400.0);
+        let dist = sight.clamp(env.light.cell, 400.0);
         let (dx, dy) = (Vec2::X * dist, Vec2::Y * dist);
         let g = Vec2::new(
             level(pos + dx) - level(pos - dx),
@@ -775,7 +777,7 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     let mut hunting = Vec2::ZERO;
     let mut fleeing = Vec2::ZERO;
     let mut schooling = Vec2::ZERO;
-    let range = sense_d;
+    let range = sight;
     if range > r {
         let mut nearest_smaller = f32::MAX;
         let mut seen = 0u32;
@@ -3409,7 +3411,7 @@ mod tests {
     }
 
     #[test]
-    fn eyes_and_antennae_widen_the_sense() {
+    fn antennae_smell_further_but_eyes_dont() {
         let run = |part: Option<PartKind>| {
             let mut world = empty_world();
             let h = world.config.world.height;
@@ -3433,8 +3435,8 @@ mod tests {
             world.step();
             world.organisms[i].activity
         };
-        assert_eq!(run(Some(PartKind::Eye)), Activity::Foraging, "an eye senses it");
-        assert_eq!(run(Some(PartKind::Antenna)), Activity::Foraging, "so does an antenna");
+        assert_eq!(run(Some(PartKind::Antenna)), Activity::Foraging, "an antenna smells it");
+        assert_ne!(run(Some(PartKind::Eye)), Activity::Foraging, "an eye can't");
         assert_ne!(run(None), Activity::Foraging, "too far without either");
     }
 
@@ -3472,11 +3474,11 @@ mod tests {
     }
 
     #[test]
-    fn bodies_are_sensed_in_every_direction() {
-        let run = |eye_angle: u8| {
+    fn eyes_see_bodies_in_every_direction_but_antennae_dont() {
+        let run = |organ: PartKind, angle: u8| {
             let mut world = empty_world();
             let h = world.config.world.height;
-            let mut hunter = with_part(world.ancestor, 0, PartKind::Eye, 0, 0xFF, eye_angle);
+            let mut hunter = with_part(world.ancestor, 0, organ, 0, 0xFF, angle);
             hunter = with_part(hunter, 1, PartKind::Flagellum, 0, 0xFF, 16);
             hunter.0[gene::SIZE] = 0x60;
             hunter.0[gene::PHOTO] = 0;
@@ -3493,8 +3495,9 @@ mod tests {
             world.step();
             world.organisms[i].activity
         };
-        assert_eq!(run(0), Activity::Hunting, "an eye facing the prey senses it");
-        assert_eq!(run(16), Activity::Hunting, "so does one facing away");
+        assert_eq!(run(PartKind::Eye, 0), Activity::Hunting, "an eye facing the prey sees it");
+        assert_eq!(run(PartKind::Eye, 16), Activity::Hunting, "so does one facing away");
+        assert_ne!(run(PartKind::Antenna, 0), Activity::Hunting, "an antenna can't");
     }
 
     #[test]

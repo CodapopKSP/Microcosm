@@ -596,15 +596,16 @@ def part_paths():
     motion, fins, armor = ("#dedaf3", "#4a3aa7"), ("#c9eedd", "#127a55"), ("#fbe8b8", "#8a5e00")
     nodes = {
         "Lure": (70, 50, motion), "Eye": (190, 50, motion), "Antenna": (310, 50, motion),
-        "Stalk": (430, 50, motion), "Tentacle": (310, 140, motion), "Flagellum": (430, 140, motion),
-        "Cilia band": (430, 230, fins), "Fin": (310, 230, fins), "Frond": (190, 230, fins),
-        "Tail fluke": (310, 320, fins), "Leg": (190, 320, fins), "Holdfast": (70, 320, fins),
+        "Stalk": (430, 50, motion), "Tentacle": (310, 140, motion), "Flagellum": (190, 140, motion),
+        "Cilia band": (190, 230, fins), "Fin": (190, 320, fins), "Frond": (70, 230, fins),
+        "Tail fluke": (70, 320, fins), "Leg": (310, 320, fins), "Holdfast": (430, 230, fins),
         "Jaw": (580, 50, armor), "Spine": (580, 140, armor), "Shell plate": (580, 230, armor),
     }
     links = [("Lure", "Eye"), ("Eye", "Antenna"), ("Antenna", "Stalk"), ("Antenna", "Tentacle"),
              ("Tentacle", "Flagellum"), ("Flagellum", "Cilia band"), ("Cilia band", "Fin"),
              ("Fin", "Frond"), ("Fin", "Tail fluke"), ("Fin", "Leg"), ("Leg", "Holdfast"),
-             ("Jaw", "Spine"), ("Spine", "Shell plate")]
+             ("Jaw", "Spine"), ("Spine", "Shell plate"), ("Holdfast", "Tentacle"),
+             ("Holdfast", "Spine"), ("Frond", "Tail fluke"), ("Stalk", "Spine")]
     body = []
     for a, b in links:
         (x1, y1, _), (x2, y2, _) = nodes[a], nodes[b]

@@ -236,7 +236,15 @@ fn main() {
         rules::RulesPlugin,
     ))
     .add_systems(Update, (screenshot_and_exit, toggle_fullscreen, set_window_icon))
+    .add_observer(unlink_monitor)
     .run();
+}
+
+/// Keep the window when its monitor goes away. Bevy links each window to the monitor it's on and
+/// despawns it with that monitor, so turning a monitor off (which disconnects many of them) would
+/// close the game. Nothing here or in Bevy needs the link, so it's removed whenever it's made.
+fn unlink_monitor(link: On<Insert, bevy::window::OnMonitor>, mut commands: Commands) {
+    commands.entity(link.entity).remove::<bevy::window::OnMonitor>();
 }
 
 /// The app icon (256 px, raw RGBA; made by `packaging/icon/make_icon.py`).
@@ -370,4 +378,35 @@ fn screenshot_and_exit(
 fn fail(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::window::{Monitor, OnMonitor};
+
+    use super::*;
+
+    #[test]
+    fn the_window_outlives_its_monitor() {
+        let mut app = App::new();
+        app.add_observer(unlink_monitor);
+        let world = app.world_mut();
+        let monitor = world
+            .spawn(Monitor {
+                name: None,
+                physical_height: 1080,
+                physical_width: 1920,
+                physical_position: IVec2::ZERO,
+                refresh_rate_millihertz: None,
+                scale_factor: 1.0,
+                video_modes: Vec::new(),
+            })
+            .id();
+        let window = world.spawn(Window::default()).id();
+        world.entity_mut(window).insert(OnMonitor(monitor));
+        world.flush();
+        world.despawn(monitor);
+        world.flush();
+        assert!(world.get::<Window>(window).is_some());
+    }
 }

@@ -168,6 +168,22 @@ pub fn form_rows() -> Vec<(&'static str, Setter)> {
             set_part(g, 0, PartKind::Spine, 4, 0xC0, 0, 0);
             set_form(g, 0, PartKind::Shell, v);
         }),
+        ("Tentacle → holdfast", |g, v| {
+            set_part(g, 0, PartKind::Tentacle, 1, 0xC0, 0, 4);
+            set_form(g, 0, PartKind::Holdfast, v);
+        }),
+        ("Holdfast → spine", |g, v| {
+            set_part(g, 0, PartKind::Holdfast, 1, 0xE0, 0, 4);
+            set_form(g, 0, PartKind::Spine, v);
+        }),
+        ("Frond → tail fluke", |g, v| {
+            set_part(g, 0, PartKind::Frond, 1, 0xC0, 0, 7);
+            set_form(g, 0, PartKind::Fluke, v);
+        }),
+        ("Stalk → spine", |g, v| {
+            set_part(g, 0, PartKind::Stalk, 1, 0xE0, 0, 4);
+            set_form(g, 0, PartKind::Spine, v);
+        }),
     ]
 }
 

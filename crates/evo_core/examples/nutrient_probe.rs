@@ -38,7 +38,7 @@ fn main() {
         let p = o.pos;
         let c = f.sample(p);
         here.push(c);
-        let d = (o.traits.sense_radii * o.radius).max(f.cell);
+        let d = (o.traits.smell_radii * o.radius).max(f.cell);
         let g = f.gradient(p, d) / (c + 1e-3);
         pull.push((g.length() * 30.0).min(1.0));
         let cap = o.max_nutrients(&w.config);

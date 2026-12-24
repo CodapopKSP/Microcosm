@@ -566,7 +566,7 @@ pub struct GenesConfig {
     pub regen_max: f32,
     pub turn_min: f32,
     pub turn_max: f32,
-    /// Absolute cap on sense range.
+    /// Absolute cap on the range of each sense (sight and smell).
     pub sense_cap: f32,
     pub temp_max: f32,
     pub tolerance_min: f32,
@@ -576,9 +576,15 @@ pub struct GenesConfig {
     /// Diet generalist penalty: each diet loses this × the investment in the others
     /// (0.6 ⇒ two full diets give 40% each).
     pub generalist_penalty: f32,
-    /// Photosynthesis and scavenging get in each other's way (chloroplasts and feeding
-    /// surfaces compete for the cell's surface): each also loses this × the other's gene.
+    /// Extra penalties for each pair of diets, on top of the generalist penalty: each of the two
+    /// also loses this × the other's gene. Only photosynthesis with scavenging has one by default
+    /// (chloroplasts and feeding surfaces compete for the cell's surface).
+    pub photo_chemo_penalty: f32,
     pub photo_scavenge_penalty: f32,
+    pub photo_hunt_penalty: f32,
+    pub chemo_scavenge_penalty: f32,
+    pub chemo_hunt_penalty: f32,
+    pub scavenge_hunt_penalty: f32,
 }
 
 impl Default for GenesConfig {
@@ -603,8 +609,25 @@ impl Default for GenesConfig {
             tolerance_max: 15.0,
             segment_cost: 0.1,
             generalist_penalty: 0.4,
+            photo_chemo_penalty: 0.0,
             photo_scavenge_penalty: 0.2,
+            photo_hunt_penalty: 0.0,
+            chemo_scavenge_penalty: 0.0,
+            chemo_hunt_penalty: 0.0,
+            scavenge_hunt_penalty: 0.0,
         }
+    }
+}
+
+impl GenesConfig {
+    /// The extra penalty between each two diets, both ways round, in the order
+    /// `[photo, chemo, scavenge, hunt]`.
+    pub fn diet_pair_penalties(&self) -> [[f32; 4]; 4] {
+        let (pc, ps, ph) =
+            (self.photo_chemo_penalty, self.photo_scavenge_penalty, self.photo_hunt_penalty);
+        let (cs, ch) = (self.chemo_scavenge_penalty, self.chemo_hunt_penalty);
+        let sh = self.scavenge_hunt_penalty;
+        [[0.0, pc, ps, ph], [pc, 0.0, cs, ch], [ps, cs, 0.0, sh], [ph, ch, sh, 0.0]]
     }
 }
 
@@ -618,8 +641,8 @@ pub struct PartsConfig {
     pub large_swimmer_radius: f32,
     /// Walking speed at full leg strength (× √radius), on rock or seafloor.
     pub crawl_speed: f32,
-    /// Sense range that eyes and antennae add all round, in body radii (on top of
-    /// `base_sense`; a pair of full-size ones gives most of it).
+    /// Range that eyes add to sight, and antennae to smell, all round, in body radii (on top
+    /// of `base_sense`; a pair of full-size ones gives most of it).
     pub sense_range: f32,
     /// A tentacle grasps anything within this fraction of its length of its base (it bends).
     pub tentacle_reach: f32,
@@ -635,8 +658,8 @@ pub struct PartsConfig {
     pub lure_radius: f32,
     /// Distance from rock (beyond the body) that still counts as touching it.
     pub contact_margin: f32,
-    /// Every organism senses everything this far around it (in body radii), even without
-    /// eyes or antennae: light, temperature, minerals, oxygen, detritus, bodies, carcasses.
+    /// Every organism sees (light, bodies, carcasses) and smells (minerals, oxygen, detritus,
+    /// temperature) this far around it, in body radii, even without eyes or antennae.
     #[serde(alias = "base_smell")]
     pub base_sense: f32,
     /// Temperature tolerance (± °C) each full-size shell plate adds; smaller plates add less.
@@ -644,7 +667,7 @@ pub struct PartsConfig {
     /// A part halfway from one kind to another does each job this much worse than its share
     /// alone would (less nearer either end, none at the ends), so pure forms stay worth having.
     pub form_penalty: f32,
-    /// No longer used (eyes and antennae became one sense); still read from older saves.
+    /// No longer used (sight and smell share `sense_range` and `base_sense`); still read from older saves.
     #[serde(skip_serializing, rename = "eye_range")]
     pub legacy_eye_range: Option<f32>,
     #[serde(skip_serializing, rename = "smell_range")]

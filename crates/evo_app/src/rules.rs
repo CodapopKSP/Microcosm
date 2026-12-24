@@ -695,7 +695,9 @@ fn value_widget(ui: &mut egui::Ui, rules: &mut Ruleset, path: &str) -> bool {
         Value::Float(f) => {
             let mut v = f;
             let reference = standard.and_then(Value::as_float).unwrap_or(f);
-            let speed = (v.abs().max(reference.abs()) * 0.005).max(1e-4);
+            // (A rule that's normally 0 has no scale of its own: drag it as if it were around 1.)
+            let scale = if reference == 0.0 { 1.0 } else { reference.abs() };
+            let speed = (v.abs().max(scale) * 0.005).max(1e-4);
             // Temperatures can go below zero; nothing else should.
             let low = if path.starts_with("temperature.") { -100.0 } else { 0.0 };
             let r = ui.add_sized(

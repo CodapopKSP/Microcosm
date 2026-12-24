@@ -1008,13 +1008,16 @@ mod tests {
                 let (was, now) = (PartKind::from_code(kind).unwrap(), PartKind::from_code(g.0[at]).unwrap());
                 assert_eq!(was.path(before >> 6), Some(now));
                 assert_eq!(g.0[form], now.path_to(was).unwrap() << 6);
-                became.insert(now);
+                if was == PartKind::Flagellum {
+                    became.insert(now);
+                }
             } else if before % parts::FORM_STEPS != 0 {
                 assert_eq!(g.0[form] >> 6, before >> 6, "a part partway along keeps its path");
             }
         }
-        assert!(became.contains(&PartKind::Tentacle) && became.contains(&PartKind::Cilia));
-        assert!(!became.contains(&PartKind::Spine), "never to an unrelated kind");
+        // Straight from a flagellum, only to its own relatives (others take several changes).
+        let related = std::collections::HashSet::from([PartKind::Tentacle, PartKind::Cilia]);
+        assert_eq!(became, related);
     }
 
     #[test]

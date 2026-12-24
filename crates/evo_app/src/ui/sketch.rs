@@ -1264,6 +1264,60 @@ fn draw_eye(
     }
 }
 
+/// A spine's half width at `a` along it, its barbs `barbs` (0..1) grown.
+fn thorn_width(a: f32, w: f32, s: f32, barbs: f32) -> f32 {
+    let barb = if a >= 0.25 {
+        smoothstep(0.75, 0.9, s) * barbs * (1.0 - (a * 5.0).fract() * 3.0).max(0.0)
+    } else {
+        0.0
+    };
+    w * (1.0 - a) * (1.0 + 0.5 * barb)
+}
+
+/// A holdfast's roots (or, on a small one, its sucker disc), growing from `end` along the midline
+/// `y`. `grown`: how far out they have grown, how far apart they stand and how thick they are (all
+/// 1 for a whole holdfast). As `holdfast_end` in `organism.wgsl`.
+fn draw_roots(
+    pen: &mut Pencil,
+    f: &Frame,
+    y: &dyn Fn(f32) -> f32,
+    end: Vec2,
+    grown: [f32; 3],
+    w_line: f32,
+    seed: f32,
+) {
+    let (w, s) = (f.w, f.s);
+    let [reach, spread, thick] = grown;
+    let at = |p: Vec2| f.at(p.x, p.y + y(p.x));
+    if s > 0.2 {
+        let roots = 2 + (s * 5.0).floor() as usize;
+        for k in 0..roots {
+            let r = ((k as f32 + 0.5) / roots as f32 * 2.0 - 1.0) * spread;
+            let wiggle = 0.05 * (k as f32 * 2.3 + seed * 9.0).sin() * spread;
+            let mid = vec2(0.68, r * w * 0.45 + wiggle);
+            let tip = vec2(0.97, r * w * 0.95);
+            pen.limb(
+                &[
+                    (at(end), w * 0.2 * thick * f.len),
+                    (at(mixv(end, mid, reach)), w * 0.14 * thick * f.len),
+                    (at(mixv(end, tip, reach)), w * 0.06 * thick * f.len),
+                ],
+                w_line * 0.8,
+                0.8,
+            );
+        }
+    }
+    if s < 0.5 {
+        let size = reach.min(spread);
+        let disc: Vec<Vec2> = samples(20)
+            .map(|u| u * TAU)
+            .map(|th| at(vec2(0.85 + 0.15 * size * th.cos(), w * 0.7 * size * th.sin())))
+            .collect();
+        pen.fill(&disc);
+        pen.closed(&disc, w_line, 0.85);
+    }
+}
+
 /// A part `t` of the way from kind `lo` to the related kind `hi` (lo's code is the lower). Each
 /// pair has its own drawing, matching the game's: features grow, shrink, split, fuse and bend
 /// from one kind's into the other's.
@@ -1506,31 +1560,144 @@ fn draw_link(
             }
             if !to_leg && t > 0.05 {
                 pen.tint = Some(part_color(Holdfast, traits));
-                if s > 0.2 {
-                    let roots = 2 + (s * 5.0).floor() as usize;
-                    for k in 0..roots {
-                        let r = (k as f32 + 0.5) / roots as f32 * 2.0 - 1.0;
-                        let mid = vec2(0.68, r * w * 0.45 + 0.05 * (k as f32 * 2.3 + seed * 9.0).sin());
-                        let tip = vec2(0.97, r * w * 0.95);
-                        let grow = (t * 3.0).min(1.0);
-                        pen.limb(
-                            &[
-                                (f.at_v(end), w * 0.2 * grow * f.len),
-                                (f.at_v(mixv(end, mid, t)), w * 0.14 * grow * f.len),
-                                (f.at_v(mixv(end, tip, t)), w * 0.06 * grow * f.len),
-                            ],
-                            w_line * 0.8,
-                            0.8,
+                draw_roots(pen, &f, &|_| 0.0, end, [t, 1.0, (t * 3.0).min(1.0)], w_line, seed);
+            }
+        }
+        (Tentacle, Holdfast) => {
+            // The arm stops swaying and shortens into a stem: its rings, suckers and club fade as
+            // its tip splits into roots.
+            let y = |a: f32| sw(Tentacle, a) * (1.0 - t);
+            let end = lerp(1.0, 0.45, t);
+            let club = |u: f32| {
+                w * 0.6
+                    * smoothstep(0.78, 0.92, u)
+                    * (1.0 - smoothstep(0.94, 1.0, u))
+                    * smoothstep(0.75, 0.95, s)
+                    * (1.0 - t)
+            };
+            let hw = |a: f32| {
+                let u = a / end;
+                w * lerp(1.0 - 0.65 * u, 0.28, t) + club(u)
+            };
+            pen.limb(&f.strand(&y, &hw, 0.0, end), w_line, 0.85);
+            if s > 0.3 && t < 0.95 {
+                for k in 1..14 {
+                    let a = k as f32 / 14.0 * end;
+                    let h = hw(a) * (1.0 - t);
+                    pen.path(&[f.at(a, y(a) - h), f.at(a, y(a) + h)], w_line * 0.4, 0.35);
+                }
+            }
+            if s > 0.55 && t < 0.95 {
+                for k in 1..12 {
+                    let a = (k as f32 + 0.5) / 12.0 * end;
+                    let c = f.at(a, y(a) - hw(a) * 0.45);
+                    pen.circle(c, hw(a) * 0.32 * (1.0 - t) * f.len, w_line * 0.5, 0.55);
+                }
+            }
+            if t > 0.05 {
+                pen.tint = Some(part_color(Holdfast, traits));
+                let grown = [t, 1.0, (t * 3.0).min(1.0)];
+                draw_roots(pen, &f, &y, vec2(end, 0.0), grown, w_line, seed);
+            }
+        }
+        (Holdfast, Spine) => {
+            // The roots draw together and fuse as the stem pushes out between them into a hard
+            // point, which gains bands and barbs.
+            let y = |a: f32| sw(Spine, a) * t;
+            if t < 0.95 {
+                pen.tint = Some(part_color(Holdfast, traits));
+                let grown = [1.0, 1.0 - t, 1.0 - t];
+                draw_roots(pen, &f, &y, vec2(0.4, 0.0), grown, w_line, seed);
+            }
+            let end = lerp(0.5, 1.0, t);
+            let hw = |u: f32| lerp(w * 0.28, thorn_width(u, w, s, t), t);
+            let outline: Vec<Vec2> = samples(36)
+                .map(|u| (u, 1.0))
+                .chain(samples(36).map(|u| (1.0 - u, -1.0)))
+                .map(|(u, side)| f.at(u * end, y(u * end) + side * hw(u)))
+                .collect();
+            pen.tint = Some(mix_color(part_color(lo, traits), part_color(hi, traits), t));
+            pen.fill(&outline);
+            pen.closed(&outline, w_line, 0.9);
+            if s > 0.4 && t > 0.05 {
+                for k in 1..6 {
+                    let u = (k as f32 + 0.5) / 6.0;
+                    let (a, h) = (u * end, hw(u) * t);
+                    pen.path(&[f.at(a, y(a) - h), f.at(a, y(a) + h)], w_line * 0.5, 0.5);
+                }
+            }
+        }
+        (Frond, Fluke) => {
+            // The leaf's base draws in to a stalk and its blade broadens: its edge smooths, its
+            // veins swing round into rays, the bladder shrinks and a notch forks its tip.
+            let y = |a: f32| lerp(sw(Frond, a), sw(Fluke, a), t);
+            let hw = |a: f32| {
+                lerp(kind_width(Frond, a, w, s), kind_width(Fluke, a, w, s), t)
+                    * (1.0 - 0.15 * smoothstep(0.65, 0.85, s) * (a * 45.0).sin().abs() * (1.0 - t))
+            };
+            let fork = smoothstep(0.3, 0.8, s);
+            let notch_c = vec2(1.08 + 0.4 * (1.0 - t), 0.0);
+            let notch_r = vec2(0.12 + 0.35 * fork, (0.2 + 0.45 * fork) * w);
+            let outline: Vec<Vec2> = samples(36)
+                .map(|a| (a, 1.0))
+                .chain(samples(36).map(|u| (1.0 - u, -1.0)))
+                .map(|(a, side)| {
+                    let mut p = vec2(a, side * hw(a));
+                    let rel = (p - notch_c) / notch_r;
+                    if rel.length() < 1.0 {
+                        p = notch_c + rel.normalized() * notch_r;
+                    }
+                    f.at(p.x, p.y + y(p.x))
+                })
+                .collect();
+            pen.fill(&outline);
+            pen.closed(&outline, w_line, 0.88);
+            if s > 0.2 && t < 0.9 {
+                let rib: Vec<Vec2> = samples(10)
+                    .map(|u| u * 0.95 * (1.0 - t))
+                    .map(|a| f.at(a, y(a)))
+                    .collect();
+                pen.path(&rib, w_line * 0.6, 0.6);
+            }
+            if s > 0.35 {
+                for k in 1..8 {
+                    let a = k as f32 / 9.0;
+                    for sign in [1.0f32, -1.0] {
+                        let across = sign * k as f32 / 8.0 * 0.8;
+                        let vein = vec2(a + 0.08, sign * hw(a + 0.08) * 0.85);
+                        let start = mixv(vec2(a, 0.0), vec2(0.55, across * 0.5 * w), t);
+                        // Rays end short of the notch between the two lobes.
+                        let tip = mixv(vein, vec2(0.62 + 0.18 * across.abs(), across * 0.9 * w), t);
+                        pen.path(
+                            &[f.at(start.x, start.y + y(start.x)), f.at(tip.x, tip.y + y(tip.x))],
+                            w_line * 0.45,
+                            0.5,
                         );
                     }
                 }
-                if s < 0.5 {
-                    let disc: Vec<Vec2> = samples(20)
-                        .map(|u| u * TAU)
-                        .map(|th| f.at(0.85 + 0.15 * t * th.cos(), w * 0.7 * t * th.sin()))
-                        .collect();
-                    pen.fill(&disc);
-                    pen.closed(&disc, w_line, 0.85);
+            }
+            if s > 0.8 && t < 0.95 {
+                let c = f.at(0.14, y(0.14));
+                let r = w * 0.55 * (1.0 - t) * f.len;
+                let ring: Vec<Vec2> = (0..16).map(|j| c + polar(j as f32 / 16.0 * TAU) * r).collect();
+                pen.wash_polygon(&ring, srgb(Vec3::new(0.75, 0.65, 0.3)), 0.9);
+                pen.circle(c, r, w_line * 0.7, 0.75);
+            }
+        }
+        (Stalk, Spine) => {
+            // The stem stiffens and narrows to a point; its rings spread into bands and barbs
+            // grow down its sides.
+            let y = |a: f32| lerp(sw(Stalk, a), sw(Spine, a), t);
+            let hw = |a: f32| lerp(kind_width(Stalk, a, w, s), thorn_width(a, w, s, t), t);
+            let outline = f.blade(&y, &hw);
+            pen.fill(&outline);
+            pen.closed(&outline, w_line, 0.88);
+            if s > 0.42 {
+                let count = lerp(10.0, 6.0, t).round() as usize;
+                for k in 1..count {
+                    let a = k as f32 / count as f32;
+                    let h = hw(a);
+                    pen.path(&[f.at(a, y(a) - h), f.at(a, y(a) + h)], w_line * 0.45, 0.42);
                 }
             }
         }

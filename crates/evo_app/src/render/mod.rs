@@ -1615,7 +1615,7 @@ fn update_organisms(
     }
 }
 
-/// Sense range of the selected organism and the inspected water tile, drawn with gizmos.
+/// Sense ranges of the selected organism and the inspected water tile, drawn with gizmos.
 fn draw_overlays(
     mut gizmos: Gizmos,
     state: Res<SimState>,
@@ -1676,10 +1676,29 @@ fn draw_overlays(
     let cap = state.world.config.genes.sense_cap;
     let p = o.prev_pos.lerp(o.pos, state.alpha);
     let center = Vec2::new(p.x, p.y);
-    let color = Color::srgba(0.6, 0.9, 1.0, 0.25);
-    // Sense: a circle all round.
-    let sense = (t.sense_radii * o.radius).min(cap);
-    gizmos.circle_2d(Isometry2d::from_translation(center), sense, color);
+    // Sight (eyes): a blue ring. Smell (antennae): a dashed orange one, so both show when they
+    // reach equally far.
+    let sight = (t.sight_radii * o.radius).min(cap);
+    let smell = (t.smell_radii * o.radius).min(cap);
+    gizmos
+        .circle_2d(
+            Isometry2d::from_translation(center),
+            sight,
+            Color::srgba(0.6, 0.9, 1.0, 0.45),
+        )
+        .resolution(128);
+    const DASHES: u32 = 36;
+    let step = std::f32::consts::TAU / DASHES as f32;
+    for i in 0..DASHES {
+        gizmos
+            .arc_2d(
+                Isometry2d::new(center, Rot2::radians(i as f32 * step)),
+                step * 0.5,
+                smell,
+                Color::srgba(1.0, 0.6, 0.2, 0.7),
+            )
+            .resolution(4);
+    }
     // What each tentacle can grasp (around its base).
     let rot = Vec2::from_angle(o.heading);
     let place = |x: f32, y: f32| center + rot.rotate(Vec2::new(x, y)) * o.radius;
