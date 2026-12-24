@@ -46,6 +46,29 @@ pub struct StatSample {
     /// Organisms carrying each kind of body part (in `PartKind::ALL` order).
     #[serde(default)]
     pub part_carriers: [u32; 15],
+    /// Organisms carrying others inside them, and how many they carry in all.
+    #[serde(default)]
+    pub hosts: u32,
+    #[serde(default)]
+    pub inside: u32,
+}
+
+/// How organisms got into and out of hosts, over the whole run (`symbiosis.rs`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SymbiosisTally {
+    /// Swallowed whole and survived inside.
+    pub survived: u64,
+    /// Went with a host's offspring when it budded.
+    pub handed_down: u64,
+    /// Born inside a host.
+    pub born_inside: u64,
+    /// Born bursting out of a host.
+    pub burst_out: u64,
+    /// Digested by their host.
+    pub digested: u64,
+    /// Got out when their host died.
+    pub escaped: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -55,6 +78,7 @@ pub struct Stats {
     pub total_births: u64,
     pub total_deaths: u64,
     pub deaths_by_cause: [u64; 10],
+    pub symbiosis: SymbiosisTally,
     pub births_since_sample: u32,
     pub deaths_since_sample: u32,
     /// Deaths since the last sample by cause.

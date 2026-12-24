@@ -598,6 +598,7 @@ fn entry_page(
             &Subject {
                 genome: &s.genome,
                 traits: &st,
+                inside: &s.inside,
             },
             s.organism,
             if newest { 1.0 } else { 0.8 },
@@ -655,7 +656,7 @@ fn entry_page(
         GRAPHITE,
         notes.width(),
     );
-    for line in observations(&t).into_iter().take(5) {
+    for line in observations(&t, &latest.inside, world).into_iter().take(5) {
         if y > notes.bottom() - 14.0 {
             break;
         }
@@ -769,8 +770,12 @@ fn diet_text(t: &Traits) -> String {
     }
 }
 
-/// Plain notes on what stands out about it, most notable first.
-fn observations(t: &Traits) -> Vec<String> {
+/// Plain notes on what stands out about it (and what it carried inside), most notable first.
+fn observations(
+    t: &Traits,
+    inside: &[evo_core::notebook::Carried],
+    world: &evo_core::World,
+) -> Vec<String> {
     let d = &t.drives;
     let mut notes: Vec<(f32, String)> = Vec::new();
     let mut add = |score: f32, text: String| {
@@ -778,6 +783,22 @@ fn observations(t: &Traits) -> Vec<String> {
             notes.push((score, text));
         }
     };
+    if !inside.is_empty() {
+        let n = inside.len();
+        add(
+            0.95,
+            if n == 1 {
+                "carries another organism inside".to_string()
+            } else {
+                format!("carries {n} others inside")
+            },
+        );
+    }
+    add(
+        world.config.symbiosis.survival * t.resist_digestion * 2.0 - 0.1,
+        "survives being swallowed".into(),
+    );
+    add(t.digest * 1.2 - 0.1, "digests what lives inside it".into());
     if t.swim > 0.3 {
         add(0.9, "swims fast".into());
     } else if t.swim > 0.03 {

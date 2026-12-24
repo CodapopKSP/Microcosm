@@ -139,9 +139,11 @@ fn main() {
         ticks as f64 * dt / elapsed
     );
     summary(&world);
+    symbiosis(&world);
     if args.diag {
         mean_genome(&world);
         ecology(&world);
+        diet_budgets(&world);
     }
     println!("\nms per tick by phase:");
     for (name, ms) in world.timings.per_tick_ms() {
@@ -251,6 +253,72 @@ fn summary(world: &World) {
     println!("\nrecent events:");
     for e in world.events.entries.iter().rev().take(15).rev() {
         println!("  [{:>8}] {}", format_duration(e.time as f32), e.text);
+    }
+}
+
+/// Who lives inside whom, how they spread, and how much they help or harm their hosts.
+fn symbiosis(world: &World) {
+    let t = &world.stats.symbiosis;
+    let hosts = world.organisms.iter().filter(|o| !o.inclusions.is_empty()).count();
+    let inside: Vec<&evo_core::Organism> =
+        world.organisms.iter().flat_map(|o| &o.inclusions).collect();
+    println!(
+        "\nsymbiosis: {hosts} hosts carrying {}  (so far: {} survived a swallowing, {} handed down, \
+         {} born inside, {} burst out, {} digested, {} escaped a dying host)",
+        inside.len(),
+        t.survived,
+        t.handed_down,
+        t.born_inside,
+        t.burst_out,
+        t.digested,
+        t.escaped
+    );
+    let mean = |f: &dyn Fn(&evo_core::Organism) -> f32, of: &[&evo_core::Organism]| {
+        of.iter().map(|o| f(o)).sum::<f32>() / of.len().max(1) as f32
+    };
+    let free: Vec<&evo_core::Organism> = world.organisms.iter().collect();
+    println!(
+        "  resist digestion: free {:.3}, inside {:.3}   share: inside {:.3}   take: inside {:.3}   digest: free {:.3}",
+        mean(&|o| o.traits.resist_digestion, &free),
+        mean(&|o| o.traits.resist_digestion, &inside),
+        mean(&|o| o.traits.share, &inside),
+        mean(&|o| o.traits.take, &inside),
+        mean(&|o| o.traits.digest, &free),
+    );
+    if inside.is_empty() {
+        return;
+    }
+    let flow = mean(&|o| o.host_flow, &inside);
+    let nutrients = mean(&|o| o.host_nutrient_flow, &inside);
+    let fixers = inside.iter().filter(|o| o.traits.fixation > 0.05).count();
+    println!(
+        "  nutrients to host per inclusion: {nutrients:+.5}/s   ({fixers} of them fix nitrogen)"
+    );
+    let most = world.organisms.iter().max_by_key(|o| o.inclusions.len());
+    if let Some(h) = most {
+        println!(
+            "  energy to host per inclusion: {flow:+.4}/s   (fullest host: #{} at {:.0}, {:.0})",
+            h.id, h.pos.x, h.pos.y
+        );
+    }
+    // The commonest pairs: (inside, host).
+    let mut pairs: std::collections::BTreeMap<(u32, u32), (u32, f32)> = Default::default();
+    for h in &world.organisms {
+        for i in &h.inclusions {
+            let e = pairs.entry((i.species, h.species)).or_default();
+            e.0 += 1;
+            e.1 += i.host_flow;
+        }
+    }
+    let mut pairs: Vec<_> = pairs.into_iter().collect();
+    pairs.sort_by_key(|(_, (c, _))| std::cmp::Reverse(*c));
+    for ((a, b), (c, flow)) in pairs.iter().take(6) {
+        println!(
+            "  {c:>5}  {} inside {}  ({:+.4}/s each)",
+            world.species.name(*a),
+            world.species.name(*b),
+            flow / *c as f32
+        );
     }
 }
 
@@ -409,6 +477,64 @@ fn mean_genome(world: &World) {
             );
         }
         println!("{line}");
+    }
+}
+
+/// Energy budget by main diet: how well each way of life is paying right now. Gains are the
+/// last tick's, so a hunter's meals show up as the share of hunters eating at that moment.
+fn diet_budgets(world: &World) {
+    const NAMES: [&str; 4] = ["photo", "chemo", "scav", "hunt"];
+    #[derive(Default)]
+    struct Sum {
+        n: u32,
+        radius: f32,
+        gain: f32,
+        cost: f32,
+        reserves: f32,
+        hungry: u32,
+        kills: u32,
+        hosts: u32,
+    }
+    let mut sums: [Sum; 4] = Default::default();
+    for o in &world.organisms {
+        let s = &mut sums[o.traits.main_diet()];
+        s.n += 1;
+        s.radius += o.radius;
+        s.gain += o.gain_rate;
+        s.cost += o.cost_rate;
+        let fill = o.energy / o.max_energy().max(1e-6);
+        s.reserves += fill;
+        s.hungry += (fill < 0.2) as u32;
+        s.kills += o.kills;
+        s.hosts += !o.inclusions.is_empty() as u32;
+    }
+    println!("\nenergy by main diet (per organism, energy/s):");
+    println!(
+        "  {:<6} {:>6} {:>6} {:>8} {:>8} {:>8} {:>8} {:>7} {:>7} {:>6}",
+        "diet", "pop", "meanR", "gain", "cost", "net", "net/R²", "stores", "<20%", "kills"
+    );
+    for (name, s) in NAMES.iter().zip(&sums) {
+        if s.n == 0 {
+            println!("  {name:<6} {:>6}", 0);
+            continue;
+        }
+        let n = s.n as f32;
+        let r = s.radius / n;
+        let net = (s.gain - s.cost) / n;
+        println!(
+            "  {:<6} {:>6} {:>6.1} {:>8.4} {:>8.4} {:>+8.4} {:>+8.4} {:>6.0}% {:>6.0}% {:>6.1}{}",
+            name,
+            s.n,
+            r,
+            s.gain / n,
+            s.cost / n,
+            net,
+            net / (r * r).max(1e-6),
+            100.0 * s.reserves / n,
+            100.0 * s.hungry as f32 / n,
+            s.kills as f32 / n,
+            if s.hosts > 0 { format!("  ({} hosts)", s.hosts) } else { String::new() }
+        );
     }
 }
 

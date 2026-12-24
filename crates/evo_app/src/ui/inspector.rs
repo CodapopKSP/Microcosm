@@ -279,7 +279,7 @@ pub fn show(
                     .show(ui, |ui| {
                         ui.set_width(inner_w - 10.0);
                         match tab {
-                            Tab::Overview => overview(ui, world, o),
+                            Tab::Overview => overview(ui, world, o, selection),
                             Tab::Body => body(ui, world, o),
                             Tab::Chemistry => chemistry(ui, world, o),
                             Tab::Genome => genome(ui, world, o),
@@ -316,15 +316,7 @@ fn header(
 ) -> Option<Action> {
     let t = &o.traits;
     let species = world.species.get(o.species);
-    let named = species.map(|s| s.established).unwrap_or(false);
-    let title = if named {
-        world.species.name(o.species).to_string()
-    } else {
-        match world.species.established_ancestor(o.species) {
-            Some(a) => format!("Variant of {}", world.species.name(a)),
-            None => "Unnamed variant".into(),
-        }
-    };
+    let title = species_title(world, o.species);
     let mut action = None;
     ui.horizontal(|ui| {
         // The body colour, as a cell.
@@ -421,7 +413,150 @@ fn header(
     action
 }
 
-fn overview(ui: &mut egui::Ui, world: &World, o: &Organism) {
+/// A species' name, or what it's a variant of.
+fn species_title(world: &World, species: u32) -> String {
+    let named = world.species.get(species).map(|s| s.established).unwrap_or(false);
+    if named {
+        world.species.name(species).to_string()
+    } else {
+        match world.species.established_ancestor(species) {
+            Some(a) => format!("Variant of {}", world.species.name(a)),
+            None => "Unnamed variant".into(),
+        }
+    }
+}
+
+/// An energy rate, with more decimals when it's small.
+fn rate(x: f32) -> String {
+    if x.abs() >= 0.01 {
+        format!("{x:.3}")
+    } else {
+        format!("{x:.4}")
+    }
+}
+
+/// Energy one inclusion gives its host (or takes from it), in words.
+fn host_flow(flow: f32) -> String {
+    if flow >= 0.00005 {
+        format!("gives +{}/s", rate(flow))
+    } else if flow <= -0.00005 {
+        format!("takes {}/s", rate(-flow))
+    } else {
+        "neither gives nor takes".into()
+    }
+}
+
+/// Nutrients one inclusion gives its host (or draws from it), in words, if any.
+fn host_nutrient_flow(flow: f32) -> Option<String> {
+    if flow >= 0.00005 {
+        Some(format!("nutrients: gives +{}/s", rate(flow)))
+    } else if flow <= -0.00005 {
+        Some(format!("nutrients: takes {}/s", rate(-flow)))
+    } else {
+        None
+    }
+}
+
+/// A clickable row naming an organism: its colour, `text`, and `detail` at the right, with an
+/// optional `note` in small print under the name.
+fn organism_row(
+    ui: &mut egui::Ui,
+    color: [f32; 3],
+    text: &str,
+    detail: &str,
+    note: Option<String>,
+) -> egui::Response {
+    let w = ui.available_width();
+    let height = if note.is_some() { 36.0 } else { 22.0 };
+    let (full, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
+    let r = Rect::from_min_size(full.min, vec2(w, 22.0));
+    crate::ui_sfx::hover_sound(&resp);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(full, 6.0, Color32::from_rgba_unmultiplied(255, 255, 255, 12));
+    }
+    if let Some(note) = &note {
+        p.text(
+            Pos2::new(r.right() - 4.0, r.bottom() + 5.0),
+            egui::Align2::RIGHT_CENTER,
+            note,
+            FontId::proportional(11.5),
+            MUTED,
+        );
+    }
+    let c = Pos2::new(r.left() + 9.0, r.center().y);
+    p.circle_filled(c, 5.0, color32(color));
+    p.circle_stroke(c, 7.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.4)));
+    let detail_w = p
+        .layout_no_wrap(detail.to_string(), FontId::proportional(12.0), MUTED)
+        .size()
+        .x;
+    let room = r.width() - 26.0 - detail_w - 12.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_string(),
+        FontId::proportional(12.5),
+        if resp.hovered() { ACCENT } else { TEXT },
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(20.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    p.galley(
+        Pos2::new(r.left() + 22.0, r.center().y - galley.size().y * 0.5),
+        galley,
+        TEXT,
+    );
+    p.text(
+        Pos2::new(r.right() - 4.0, r.center().y),
+        egui::Align2::RIGHT_CENTER,
+        detail,
+        FontId::proportional(12.0),
+        MUTED,
+    );
+    resp.on_hover_text("Select it")
+}
+
+/// Whose inside it lives, or what lives inside it, with clickable rows to go to them.
+fn symbiosis(ui: &mut egui::Ui, world: &World, o: &Organism, selection: &mut Selection) {
+    if let Some(host) = world.host_of(o.id) {
+        section(ui, "Living inside");
+        let name = format!("{} #{}", species_title(world, host.species), host.id);
+        let note = host_nutrient_flow(o.host_nutrient_flow);
+        if organism_row(ui, host.traits.color, &name, &host_flow(o.host_flow), note).clicked() {
+            selection.organism = Some(host.id);
+        }
+    }
+    if !o.inclusions.is_empty() {
+        section(ui, "Living inside it");
+        for inc in &o.inclusions {
+            let name = format!("{} #{}", species_title(world, inc.species), inc.id);
+            let note = host_nutrient_flow(inc.host_nutrient_flow);
+            if organism_row(ui, inc.traits.color, &name, &host_flow(inc.host_flow), note)
+                .clicked()
+            {
+                selection.organism = Some(inc.id);
+            }
+        }
+        if o.inclusions.len() > 1 {
+            let total: f32 = o.inclusions.iter().map(|i| i.host_flow).sum();
+            let mut text = if total >= 0.00005 {
+                format!("In all, they give it +{} energy/s", rate(total))
+            } else if total <= -0.00005 {
+                format!("In all, they take {} energy/s from it", rate(-total))
+            } else {
+                "In all, they neither give it energy nor take any".into()
+            };
+            let nutrients: f32 = o.inclusions.iter().map(|i| i.host_nutrient_flow).sum();
+            if nutrients >= 0.00005 {
+                text += &format!(", and give it +{} nutrients/s", rate(nutrients));
+            } else if nutrients <= -0.00005 {
+                text += &format!(", and take {} nutrients/s", rate(-nutrients));
+            }
+            text += ".";
+            ui.label(RichText::new(text).size(12.0).color(MUTED));
+        }
+    }
+}
+
+fn overview(ui: &mut egui::Ui, world: &World, o: &Organism, selection: &mut Selection) {
     let t = &o.traits;
     let tc = &world.config.time;
     section(ui, "Vitals");
@@ -487,6 +622,7 @@ fn overview(ui: &mut egui::Ui, world: &World, o: &Organism) {
             ("Kills", o.kills.to_string()),
         ],
     );
+    symbiosis(ui, world, o, selection);
 
     section(ui, "Diet");
     let caps = [t.photo, t.chemo, t.scavenge, t.hunt];
@@ -661,6 +797,16 @@ fn abilities(world: &World, o: &Organism) -> Vec<String> {
     }
     if t.lure > 0.01 {
         out.push(format!("Glowing lure ({:.0}%)", t.lure * 100.0));
+    }
+    let survive = world.config.symbiosis.survival * t.resist_digestion;
+    if survive >= 0.01 {
+        out.push(format!(
+            "Survives {:.0}% of swallowings, to live inside the hunter",
+            survive * 100.0
+        ));
+    }
+    if t.digest > 0.02 {
+        out.push(format!("Digests what lives inside it ({:.0}%)", t.digest * 100.0));
     }
     out
 }

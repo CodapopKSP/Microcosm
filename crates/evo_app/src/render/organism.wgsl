@@ -88,6 +88,11 @@ fn dot_at(p: vec2<f32>, c: vec2<f32>, r: f32, aa: f32) -> f32 {
     return 1.0 - smoothstep(r - aa, r + aa, length(p - c));
 }
 
+/// An angle wrapped into −π..π.
+fn wrap_angle(a: f32) -> f32 {
+    return a - TAU * floor(a / TAU + 0.5);
+}
+
 const FLAG_SELECTED: u32 = 1u;
 const FLAG_HIGHLIGHT: u32 = 2u;
 const FLAG_DEAD: u32 = 4u;
@@ -1626,6 +1631,61 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         col = mix(col, vec3<f32>(0.35, 0.08, 0.06), fresh_wound * 0.6);
         alpha *= 1.0 - torn_away;
         alpha *= 0.92 * (1.0 - in.motion.x);
+        // Living inside a host (chem.x set): how it's treating its host, shown around it in the
+        // host's body. chem.y is the effect (0.5 none): helping, a warm glow and motes drifting
+        // out of it into the host; harming, a bruise in the host's tissue, dark threads reaching
+        // into it and motes drawn in. Strength grows with the effect.
+        if in.chem.x > 0.5 {
+            let e = (in.chem.y - 0.5) * 2.0;
+            let s = sqrt(abs(e)) * smoothstep(0.02, 0.06, abs(e));
+            if s > 0.0 {
+                let t = params.x; // it's alive (the dead flag froze `time`)
+                let out = smoothstep(0.95, 1.05, dq);
+                let halo = exp(-max(dq - 1.0, 0.0) * 3.0) * out * (1.0 - smoothstep(1.6, 2.0, dq));
+                var ind_col = vec3<f32>(0.0);
+                var ind_a = 0.0;
+                var motes = 0.0;
+                for (var k = 0; k < 7; k++) {
+                    let h = hash21(vec2<f32>(seed * 9.0, f32(k)));
+                    let phase = fract(t * 0.3 + h);
+                    // Outward when helping, inward when harming.
+                    let r = select(1.85 - phase * 0.9, 0.95 + phase * 0.9, e > 0.0);
+                    let ang = seed * TAU + f32(k) * 0.8976 + 0.3 * sin(t * 0.7 + f32(k));
+                    let c = vec2<f32>(cos(ang), sin(ang)) * r;
+                    let fade = smoothstep(0.0, 0.15, phase) * (1.0 - smoothstep(0.7, 1.0, phase));
+                    motes = max(motes, dot_at(q, c, 0.07 + aa * 0.5, aa) * fade);
+                }
+                if e > 0.0 {
+                    let gold = vec3<f32>(1.25, 0.95, 0.4);
+                    let pulse = 0.85 + 0.15 * sin(t * 2.0 + seed * 20.0);
+                    ind_col = gold;
+                    ind_a = max(halo * 0.45 * pulse, motes * 0.9) * s;
+                    col += gold * 0.12 * s * (1.0 - out);
+                } else {
+                    let bruise = vec3<f32>(0.22, 0.02, 0.1);
+                    let crimson = vec3<f32>(0.75, 0.08, 0.16);
+                    // Threads: wavy lines out from its edge, reaching further the more it takes.
+                    var threads = 0.0;
+                    let reach = 1.0 + 0.75 * s;
+                    for (var k = 0; k < 5; k++) {
+                        let base_ang = seed * 17.0 + f32(k) * 1.2566;
+                        let wave = 0.22 * sin(dq * 7.0 - t * 1.6 + f32(k) * 2.0) * (dq - 0.95);
+                        let off = abs(wrap_angle(angle - base_ang - wave)) * dq;
+                        let w = 0.035 * (reach + 0.1 - dq) + aa;
+                        threads = max(threads, (1.0 - smoothstep(w * 0.5, w, off)) * out * (1.0 - smoothstep(reach - 0.1, reach, dq)));
+                    }
+                    ind_col = mix(bruise, crimson, max(threads, motes));
+                    let bruise_a = (1.0 - smoothstep(1.0, 1.75, dq)) * out;
+                    ind_a = max(bruise_a * 0.8, max(threads * 0.9, motes * 0.9)) * s;
+                    col = mix(col, crimson, 0.2 * s * (1.0 - out));
+                }
+                // The body over its glow or bruise.
+                let under = ind_a * (1.0 - alpha);
+                let total = alpha + under;
+                col = (col * alpha + ind_col * under) / max(total, 1e-4);
+                alpha = total;
+            }
+        }
     } else {
         // Feeding: specks of food swirling in (no glow).
         if eating > 0.01 {

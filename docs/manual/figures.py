@@ -268,16 +268,19 @@ CHROMOSOMES = [
     ("P", "Parts", 32, "#dedaf3", "#4a3aa7"),
     ("R", "Reproduction", 3, "#f8d1d1", "#a83232"),
     ("T", "Temperature", 2, "#e4e3df", "#52514e"),
+    ("S", "Symbiosis", 4, "#d2eef2", "#16707e"),
 ]
 ANCESTOR = CFG["population"]["ancestor"]
 
 
 def genome_map():
-    """The 68 bytes of the ancestor's genome, grouped into chromosomes."""
+    """The 72 bytes of the ancestor's genome, grouped into chromosomes."""
     hexes = "".join(c for part in ANCESTOR.split() for c in part.split(":")[-1])
     values = [hexes[i:i + 2] for i in range(0, len(hexes), 2)]
+    # A genome written without S (as the config's is) has none: all zero.
+    values += ["00"] * (sum(c[2] for c in CHROMOSOMES) - len(values))
     cell, gap, left, top = 22, 10, 10, 40
-    # Two rows: B C D G H N | P R T
+    # Two rows: B C D G H N | P R T S
     rows = [CHROMOSOMES[:6], CHROMOSOMES[6:]]
     body, index = [], 0
     width = 0

@@ -1,4 +1,4 @@
-//! The genome: 68 bytes in nine lettered chromosomes, one byte per gene.
+//! The genome: 72 bytes in ten lettered chromosomes, one byte per gene.
 //!
 //! See docs/DESIGN.md §2 for what each gene does, and `parts.rs` for the P chromosome.
 
@@ -8,9 +8,11 @@ use crate::config::{MutationConfig, SpeciesConfig};
 use crate::parts::{self, PartKind};
 use crate::rng::Rng;
 
-pub const GENOME_LEN: usize = 68;
+pub const GENOME_LEN: usize = 72;
 /// Genomes were 60 bytes before part slots gained their form byte; those still load.
 pub const OLD_GENOME_LEN: usize = 60;
+/// And 68 before the symbiosis chromosome was added at the end; those load with it all zero.
+pub const PRE_SYMBIOSIS_LEN: usize = 68;
 
 /// A set of genes (bit `i` = gene `i`), such as the ones a mutation changed.
 pub type GeneMask = u128;
@@ -48,6 +50,11 @@ pub mod gene {
     pub const PATIENCE: usize = 65;
     pub const TEMP_PREF: usize = 66;
     pub const TEMP_TOL: usize = 67;
+    /// Symbiosis (S chromosome): surviving being swallowed, and living inside a host.
+    pub const RESIST_DIGESTION: usize = 68;
+    pub const SHARE: usize = 69;
+    pub const TAKE: usize = 70;
+    pub const DIGEST: usize = 71;
 }
 
 /// Indices into the drive array (genes N0..N8).
@@ -151,7 +158,7 @@ const fn pf(name: &'static str) -> GeneInfo {
     }
 }
 
-pub static CHROMOSOMES: [Chromosome; 9] = [
+pub static CHROMOSOMES: [Chromosome; 10] = [
     Chromosome {
         letter: 'B',
         name: "Body",
@@ -268,6 +275,12 @@ pub static CHROMOSOMES: [Chromosome; 9] = [
         name: "Temperature",
         start: 66,
         genes: &[g("Preferred"), g("Tolerance")],
+    },
+    Chromosome {
+        letter: 'S',
+        name: "Symbiosis",
+        start: 68,
+        genes: &[g("Resist digestion"), g("Share"), g("Take"), g("Digest")],
     },
 ];
 
@@ -386,11 +399,17 @@ impl std::fmt::Display for Genome {
 }
 
 impl Genome {
-    /// A genome from its raw bytes: the current length, or an old 60-byte genome, whose part
-    /// slots get a form byte of zero (each part wholly its own kind).
+    /// A genome from its raw bytes: the current length; a 68-byte genome from before the
+    /// symbiosis genes (they're zero: none of it); or an old 60-byte genome, whose part slots
+    /// get a form byte of zero too (each part wholly its own kind).
     pub fn from_bytes(bytes: &[u8]) -> Option<Genome> {
         if let Ok(bytes) = <[u8; GENOME_LEN]>::try_from(bytes) {
             return Some(Genome(bytes));
+        }
+        if bytes.len() == PRE_SYMBIOSIS_LEN {
+            let mut g = Genome::default();
+            g.0[..PRE_SYMBIOSIS_LEN].copy_from_slice(bytes);
+            return Some(g);
         }
         if bytes.len() != OLD_GENOME_LEN {
             return None;
@@ -402,9 +421,10 @@ impl Genome {
         Some(g)
     }
 
-    /// Parse chromosome notation: `B:20A050200000 C:55C000 …`. Every chromosome must appear once;
-    /// spaces anywhere are ignored. An old P chromosome (three bytes per part slot) is read
-    /// with each part wholly its own kind.
+    /// Parse chromosome notation: `B:20A050200000 C:55C000 …`. Every chromosome must appear once,
+    /// except S (genomes written before it have no symbiosis: all zero); spaces anywhere are
+    /// ignored. An old P chromosome (three bytes per part slot) is read with each part wholly
+    /// its own kind.
     pub fn parse(text: &str) -> Result<Genome, String> {
         let mut bytes = [0u8; GENOME_LEN];
         let mut seen = [false; CHROMOSOMES.len()];
@@ -478,7 +498,11 @@ impl Genome {
             i += 1;
         }
         finish(&mut current, &mut bytes, &mut pending_nibble)?;
-        if let Some(missing) = seen.iter().position(|s| !s) {
+        if let Some(missing) = seen
+            .iter()
+            .zip(&CHROMOSOMES)
+            .position(|(s, c)| !s && c.letter != 'S')
+        {
             return Err(format!(
                 "chromosome {} is missing",
                 CHROMOSOMES[missing].letter
@@ -733,6 +757,12 @@ impl Genome {
                     weight_total += 1.0;
                     continue;
                 }
+                // The symbiosis genes add to the distance without diluting the others' (so
+                // genomes that agree on them are exactly as far apart as before they existed).
+                _ if i >= gene::RESIST_DIGESTION => {
+                    sum += byte_diff(self.0[i], other.0[i]).min(sc.gene_cap);
+                    continue;
+                }
                 _ => (1.0, byte_diff(self.0[i], other.0[i])),
             };
             sum += w * d.min(sc.gene_cap);
@@ -924,6 +954,40 @@ mod tests {
         }
         assert_eq!(Genome::from_bytes(&bytes), Some(g));
         assert_eq!(Genome::from_bytes(&bytes[..59]), None);
+    }
+
+    #[test]
+    fn symbiosis_genes_dont_dilute_the_distance() {
+        let sc = SpeciesConfig::default();
+        let a = Genome::parse(ANCESTOR).unwrap();
+        let mut b = a;
+        b.0[gene::HUNT] = 0xFF;
+        let mut c = b;
+        c.0[gene::SHARE] = 0x40;
+        // As far apart as with 68 genes: one gene at its cap, over the 68 genes' weights.
+        let d = a.distance(&b, &sc);
+        let mut weights = 0.0;
+        for i in 0..PRE_SYMBIOSIS_LEN {
+            weights += match gene_info(i).kind {
+                GeneKind::PartForm => 0.0,
+                GeneKind::PartSize | GeneKind::PartPlace => 0.3,
+                _ if (gene::HUE..=gene::PATTERN).contains(&i) => sc.color_weight,
+                _ => 1.0,
+            };
+        }
+        assert!((d - sc.gene_cap / weights).abs() < 1e-6, "{d}");
+        assert!(a.distance(&c, &sc) > d);
+    }
+
+    #[test]
+    fn genomes_from_before_symbiosis_have_none() {
+        let mut g = Genome::parse(ANCESTOR).unwrap();
+        g.0[gene::TEMP_TOL] = 0xA0;
+        let text = g.to_string();
+        let without = text.split(" S:").next().unwrap();
+        assert_eq!(Genome::parse(without), Ok(g));
+        assert_eq!(Genome::from_bytes(&g.0[..PRE_SYMBIOSIS_LEN]), Some(g));
+        assert!(g.0[gene::RESIST_DIGESTION..].iter().all(|&b| b == 0));
     }
 
     #[test]

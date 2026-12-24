@@ -447,6 +447,8 @@ fn hash(a: f32, b: f32) -> f32 {
 pub struct Subject<'g> {
     pub genome: &'g Genome,
     pub traits: &'g Traits,
+    /// What lives inside it.
+    pub inside: &'g [evo_core::notebook::Carried],
 }
 
 /// The body as the game shapes it, with the membrane's five-lobed wobble.
@@ -660,6 +662,9 @@ pub fn draw_specimen(
     );
     nucleus(&mut pen, &body, organism_seed, line_w);
     mouth(&mut pen, &body, t, line_w);
+    for (k, c) in subject.inside.iter().enumerate() {
+        inclusion(&mut pen, c, k, line_w);
+    }
     // Membrane: the outline, and a faint inner line just inside it.
     for o in &outlines {
         pen.closed(o, line_w * 1.2, 0.95);
@@ -772,6 +777,74 @@ fn organelles(pen: &mut Pencil, body: &Body, t: &Traits, seed: f32, bounds: Rect
                 (0.6 - 0.12 * k as f32) * t.chemo.min(1.0) + 0.15,
                 cyan,
             );
+        }
+    }
+}
+
+/// Something living inside the body, where the game shows it resting: a small cell in its
+/// own colour, its outline lighter (seen through the host's membrane). How it was treating its
+/// host is drawn around it, as in the game: short ochre strokes radiating from one that
+/// helped, dark red threads reaching out from one that harmed.
+fn inclusion(pen: &mut Pencil, c: &evo_core::notebook::Carried, index: usize, line_w: f32) {
+    let shape = BodyShape::from_genome(&c.genome);
+    let body = Body { shape, phase: 0.0 };
+    let size = c.size.min(0.4);
+    let seed = evo_core::symbiosis::seed(c.organism);
+    let at = evo_core::symbiosis::rest_offset(index, 0.0, 1.0);
+    let center = vec2(at.x, at.y);
+    let turn = Vec2::angled(std::f32::consts::PI * (seed - 0.5));
+    let place = |p: Vec2| center + vec2(p.x * turn.x - p.y * turn.y, p.x * turn.y + p.y * turn.x) * size;
+    let local = |p: Vec2| {
+        let d = (p - center) / size;
+        vec2(d.x * turn.x + d.y * turn.y, -d.x * turn.y + d.y * turn.x)
+    };
+    let outlines: Vec<Vec<Vec2>> = body
+        .outlines()
+        .iter()
+        .map(|o| o.iter().map(|&p| place(p)).collect())
+        .collect();
+    let reach = size * shape.half_length.max(shape.half_width) * 1.3;
+    let bounds = Rect::from_two_pos(
+        pen.to_screen(center - Vec2::splat(reach)),
+        pen.to_screen(center + Vec2::splat(reach)),
+    );
+    let traits = Traits::decode(&c.genome, &evo_core::Config::default());
+    let tint = super::color32(traits.color);
+    pen.wash(bounds, tint, 0.6, &|p| if body.inside(local(p)) { 1.0 } else { 0.0 });
+    for o in &outlines {
+        pen.closed(o, line_w * 0.8, 0.55);
+    }
+    // Its nucleus, a small dark dot.
+    let n: Vec<Vec2> = (0..10)
+        .map(|i| place(Vec2::angled(i as f32 / 10.0 * TAU) * 0.22 + vec2(-0.15, 0.0)))
+        .collect();
+    pen.closed(&n, line_w * 0.6, 0.45);
+
+    let strength = c.effect.abs().sqrt() * smoothstep(0.02, 0.06, c.effect.abs());
+    if strength <= 0.0 {
+        return;
+    }
+    let edge = shape.half_length.max(shape.half_width);
+    if c.effect > 0.0 {
+        let ochre = Color32::from_rgb(185, 135, 35);
+        for k in 0..9 {
+            let a = Vec2::angled(seed * TAU + k as f32 / 9.0 * TAU);
+            let stroke = [place(a * edge * 1.2), place(a * edge * (1.2 + 0.35 * strength))];
+            pen.path_colored(&stroke, line_w * 0.7, 0.75 * strength, ochre);
+        }
+    } else {
+        let red = Color32::from_rgb(165, 20, 35);
+        for k in 0..5 {
+            let base = seed * 17.0 + k as f32 / 5.0 * TAU;
+            let reach = 1.0 + 0.8 * strength;
+            let thread: Vec<Vec2> = (0..8)
+                .map(|i| {
+                    let r = 1.0 + (reach - 1.0) * i as f32 / 7.0;
+                    let wave = 0.25 * (r * 7.0 + k as f32 * 2.0).sin() * (r - 1.0);
+                    place(Vec2::angled(base + wave) * edge * r)
+                })
+                .collect();
+            pen.path_colored(&thread, line_w * 0.8, strength, red);
         }
     }
 }

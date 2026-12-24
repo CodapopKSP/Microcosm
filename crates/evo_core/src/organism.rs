@@ -24,6 +24,8 @@ pub enum Activity {
     Grazing,
     /// Absorbing vent minerals.
     Absorbing,
+    /// Living inside a host.
+    Inside,
 }
 
 impl Activity {
@@ -39,6 +41,7 @@ impl Activity {
             Activity::Scavenging => "Eating a carcass",
             Activity::Grazing => "Eating marine snow",
             Activity::Absorbing => "Absorbing minerals",
+            Activity::Inside => "Living inside a host",
         }
     }
 }
@@ -219,6 +222,25 @@ pub struct Organism {
     #[serde(skip)]
     pub water: Vec2,
     pub dead: Option<DeathCause>,
+    /// What lives inside it (`symbiosis.rs`): whole organisms, carried along, that live on the
+    /// light and water where it is and on its stores.
+    #[serde(default)]
+    pub inclusions: Vec<Organism>,
+    /// Living inside a host: the tick it was swallowed into it (0 if it got there another way,
+    /// or lives free).
+    #[serde(default)]
+    pub inside_since: u64,
+    /// Living inside a host: the energy it gives the host per second (less what it takes).
+    #[serde(default)]
+    pub host_flow: f32,
+    /// Living inside a host: the nutrients it gives the host per second, of those it fixes
+    /// (less what it draws from the host's store).
+    #[serde(default)]
+    pub host_nutrient_flow: f32,
+    /// Swallowed whole this tick: by the organism at this index, and whether it survived
+    /// (to live inside it) or was digested.
+    #[serde(skip)]
+    pub swallowed: Option<(u32, bool)>,
 }
 
 impl Organism {
@@ -280,6 +302,11 @@ impl Organism {
             chem: Chem::default(),
             water: Vec2::ZERO,
             dead: None,
+            inclusions: Vec::new(),
+            inside_since: 0,
+            host_flow: 0.0,
+            host_nutrient_flow: 0.0,
+            swallowed: None,
         };
         o.heading = o.rng.angle();
         o.steer_heading = o.heading;

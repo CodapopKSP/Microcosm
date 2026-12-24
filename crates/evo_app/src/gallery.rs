@@ -218,7 +218,87 @@ pub fn build() -> World {
         }
     }
     animation_rows(&mut world, genes, &mut id);
+    symbiosis_row(&mut world, genes + ANIMATION_ROWS + self::form_rows().len(), &mut id);
     world
+}
+
+/// Rows after the form rows (the symbiosis row).
+const SYMBIOSIS_ROWS: usize = 1;
+
+/// A row of pale hosts carrying others inside: none, then one to four algae, a parasite, a
+/// mix, a small swimmer (its parts tucked in), and a green host whose pigment hides them. The
+/// world is paused, so nothing flows between them: each is given how it's treating its host
+/// (as `symbiosis::effect` measures it), to show that too. The lone alga helps a little, the
+/// other algae more, the parasite harms, and the swimmer does neither.
+fn symbiosis_row(world: &mut World, row: usize, id: &mut u64) {
+    let config = world.config.clone();
+    let y = config.world.height - TOP - row as f32 * SPACING;
+    let mut host_g = world.ancestor;
+    host_g.0[gene::SIZE] = 0x60;
+    host_g.0[gene::SATURATION] = 0x20;
+    host_g.0[gene::HUE] = 0xA0;
+    host_g.0[gene::PHOTO] = 0;
+    host_g.0[gene::HUNT] = 0xFF;
+    let alga = world.ancestor;
+    let mut parasite = world.ancestor;
+    parasite.0[gene::HUE] = 0x00;
+    parasite.0[gene::PHOTO] = 0;
+    parasite.0[gene::TAKE] = 0xFF;
+    let mut swimmer = world.ancestor;
+    swimmer.0[gene::HUE] = 0x30;
+    set_part(&mut swimmer, 0, PartKind::Flagellum, 0, 0xA0, 0, 16);
+    let mut green_host = host_g;
+    green_host.0[gene::HUE] = 0x55;
+    green_host.0[gene::SATURATION] = 0xC0;
+    green_host.0[gene::PHOTO] = 0xFF;
+    green_host.0[gene::HUNT] = 0;
+    let (helps, harms) = ((alga, 0.6), (parasite, -0.8));
+    let columns: [(Genome, Vec<(Genome, f32)>); COLUMNS] = [
+        (host_g, vec![]),
+        (host_g, vec![(alga, 0.15)]),
+        (host_g, vec![helps; 2]),
+        (host_g, vec![helps; 3]),
+        (host_g, vec![helps; 4]),
+        (host_g, vec![harms]),
+        (host_g, vec![helps, harms, helps]),
+        (host_g, vec![(swimmer, 0.0)]),
+        (green_host, vec![helps; 2]),
+    ];
+    let make = |genome: Genome, id: u64, pos: glam::Vec2| {
+        let traits = evo_core::Traits::decode(&genome, &config);
+        Organism::new(
+            id,
+            0,
+            0,
+            0,
+            genome,
+            0,
+            &config,
+            pos,
+            traits.adult_mass,
+            traits.adult_mass,
+            Rng::new(id),
+            0,
+        )
+    };
+    for (col, (host, inside)) in columns.into_iter().enumerate() {
+        let pos = glam::Vec2::new(LEFT + col as f32 * SPACING, y);
+        let mut o = make(host, *id, pos);
+        *id += 1;
+        o.heading = 0.0;
+        o.steer_heading = 0.0;
+        let met = &config.metabolism;
+        let basal = met.basal * o.mass.powf(0.75) * o.traits.upkeep;
+        for (k, (g, effect)) in inside.into_iter().enumerate() {
+            let mut i = make(g, *id, pos);
+            *id += 1;
+            i.host_flow = effect * 0.1 * basal;
+            i.pos = pos + evo_core::symbiosis::rest_offset(k, 0.0, o.radius);
+            i.activity = evo_core::organism::Activity::Inside;
+            o.inclusions.push(i);
+        }
+        world.organisms.push(o);
+    }
 }
 
 /// Rows below the gene rows showing the budding, dying, swallowing, bitten and grasping
@@ -348,6 +428,7 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
                 seed: col as f32 * 0.13,
                 hunter: Some(o.id),
                 hunter_radius: o.radius,
+                alive: false,
             }),
         });
         world.organisms.push(o);
@@ -475,7 +556,7 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
 
 /// The gallery's view centre depends on the world height, so compute it at runtime.
 pub fn view_for(config: &Config) -> (f32, f32, f32) {
-    let rows = (rows().len() + ANIMATION_ROWS + form_rows().len()) as f32;
+    let rows = (rows().len() + ANIMATION_ROWS + form_rows().len() + SYMBIOSIS_ROWS) as f32;
     (
         VIEW.0,
         config.world.height - TOP - (rows - 1.0) * SPACING * 0.5,

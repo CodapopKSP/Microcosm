@@ -31,9 +31,11 @@ FIGURES = HERE / "figures"
 SPACING, TOP, LEFT, HEIGHT = 48.0, 180.0, 1000.0, 6000.0
 ZOOM = 0.08  # world units per pixel: 12.5 pixels per unit
 SHOT_COLUMNS = (1, 4, 7)  # each capture shows its column and the two beside it
-GALLERY_ROWS = 42
+GALLERY_ROWS = 43
 # Rows of parts partway to a related kind (gallery.rs `form_rows`), after the animation rows.
 FORM_ROWS = range(29, 42)
+# Hosts carrying others inside (gallery.rs `symbiosis_row`), after the form rows.
+SYMBIOSIS_ROW = 42
 
 
 def capture(out, game_args, delay=5.5, hide_ui=False):
@@ -162,6 +164,7 @@ def strips():
          "strip-swallow.png")
 
     form_strip()
+    symbiosis_strip()
 
 
 def form_strip():
@@ -172,6 +175,14 @@ def form_strip():
     tiles = [(tile(r, c, (300, 220)), f"{(c * 255 // 8) // 4 * 100 // 64}%")
              for r in rows for c in (0, 2, 4, 6, 8)]
     save(grid(tiles, 5), "strip-forms.png")
+
+
+def symbiosis_strip():
+    """Pale hosts carrying others inside, and a green host whose pigment hides them."""
+    columns = [(1, "An alga"), (4, "Four algae"), (5, "A parasite"), (6, "Algae, parasite"),
+               (8, "In a green host")]
+    tiles = [(tile(SYMBIOSIS_ROW, c, (250, 250)), name) for c, name in columns]
+    save(grid(tiles, 5), "strip-symbiosis.png")
 
 
 def main():

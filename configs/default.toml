@@ -122,6 +122,8 @@ uptake = 0.2                   # Upkeep multiplier + this × nutrient-uptake gen
 fixation = 0.2                 # Upkeep multiplier + this × nutrient-fixation gene (0-1); basal metabolism × upkeep
 toxin = 0.3                    # Upkeep multiplier + this × toxin gene (0-1); basal metabolism × upkeep
 resistance = 0.3               # Upkeep multiplier + this × toxin-resistance gene (0-1); basal metabolism × upkeep
+resist_digestion = 0.15        # Upkeep multiplier + this × resist-digestion gene (0-1); basal metabolism × upkeep
+digest = 0.15                  # Upkeep multiplier + this × digest gene (0-1); basal metabolism × upkeep
 segments = 0.05                # Upkeep multiplier + this per body segment beyond the first
 parts = 1.5                    # Upkeep multiplier + this × the summed upkeep of the body parts (each kind's own, in parts.rs)
 
@@ -203,6 +205,17 @@ spike_damage = 0.6             # Damage to an attacker per unit of prey mass tak
 hunger_min = 0.3               # Food drive when fully fed: drive = hunger_min + (hunger_max - hunger_min) × hunger
 hunger_max = 1.7               # Food drive when starving (see hunger_min)
 
+# Living inside another organism: something swallowed whole that resists digestion.
+[symbiosis]
+max_inclusions = 4             # Most organisms one host can carry inside it
+max_radius = 0.15              # Largest radius an organism inside can have, × its host's radius (anything bigger is digested)
+room = 0.35                    # Most that everything inside a host can weigh, × the host's mass
+survival = 0.15                # Chance of surviving being swallowed, at full resist-digestion gene in a host that doesn't digest
+take_rate = 2.0                # Energy drawn from the host per second at full take gene, × the organism's own basal upkeep
+digest_rate = 0.05             # Chance per second that a host at full digest gene digests an organism inside with no resistance
+nutrient_rate = 0.02           # Nutrients drawn from the host's store per second, × the mass of the organism inside
+burst_damage = 0.75            # Bursting out costs the host this × (mass bursting out / its own mass) of its HP
+
 [physics]
 buoyancy_speed = 3.0           # Vertical drift at full buoyancy (× √radius), units/s
 brownian = 8.0                 # Random jitter speed at radius 1, units/s; scales as 1 / radius
@@ -250,7 +263,8 @@ gene_cap = 0.3                 # Most one gene can add to genetic distance, as a
 color_cap = 0.15               # Most one color gene can add to genetic distance, after color_weight
 size_cap = 0.5                 # Most the size gene can add to genetic distance (instead of gene_cap)
 diet_margin = 0.1              # A newborn whose new main diet leads its founder's by at least this founds a new species and genus
-# (so does growing a kind of part the species' founder didn't have)
+new_part_share = 0.3           # A kind of part the founder lacked founds a new species when it's at least this share of the parts
+new_part_body = 1.0            # The bare body counts as this many full-size parts when judging that share
 established = 20               # Living members a species needs before it's named and listed
 
 [population]
