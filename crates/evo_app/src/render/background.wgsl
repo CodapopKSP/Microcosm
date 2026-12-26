@@ -657,7 +657,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let wet = select(1.0, 0.0, in_air);
 
     // Soften the simulated shadows horizontally with depth (light scatters in water).
-    let spread = clamp(depth * 0.12, 0.0, 260.0) / size.x;
+    // (In the air a fallen sea has left, just enough to round off the shadows' edges.)
+    let spread = select(clamp(depth * 0.12, 0.0, 260.0), 14.0, in_air) / size.x;
     var light = textureSample(light_tex, light_sampler, uv).r * 0.28;
     light += textureSample(light_tex, light_sampler, uv + vec2<f32>(spread, 0.0)).r * 0.2;
     light += textureSample(light_tex, light_sampler, uv - vec2<f32>(spread, 0.0)).r * 0.2;
@@ -684,7 +685,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Gentle darkening with depth even where light is similar, for a sense of scale.
     water *= mix(1.0, 0.6, clamp(depth / size.y, 0.0, 1.0));
     if in_air {
-        water = sky_color(wp, sea, px, time);
+        // Rock above shades the air under it, as it does the water.
+        let lit = clamp(lin / max(bg.sun.x, 1e-3), 0.0, 1.0);
+        water = sky_color(wp, sea, px, time) * mix(0.35, 1.0, lit);
     }
 
     // Caves (painted maps): the back wall of a hollow in the rock, the same stone as the

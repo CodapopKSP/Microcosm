@@ -171,6 +171,9 @@ pub struct Organism {
     /// Held in place by a holdfast.
     #[serde(default)]
     pub anchored: bool,
+    /// The bigger organism its holdfast is latched onto, if any (it's `anchored` too).
+    #[serde(default)]
+    pub latch: Option<Latch>,
     /// Touching rock or the seafloor (only tracked for organisms with legs or holdfasts).
     #[serde(default)]
     pub touching: bool,
@@ -279,6 +282,7 @@ impl Organism {
             hp: 0.0,
             nutrients: 0.0,
             anchored: false,
+            latch: None,
             touching: false,
             age: 0.0,
             repro_cooldown: 0.0,
@@ -356,6 +360,21 @@ impl Organism {
         self.mass = mass.max(1e-4);
         self.radius = self.mass.sqrt();
     }
+}
+
+/// Held onto the outside of a bigger organism by a holdfast, carried along with it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Latch {
+    /// The organism it's on, and where that is in the world's list now (checked every tick).
+    pub host: u64,
+    #[serde(skip)]
+    pub index: u32,
+    /// Where on the host's outline: an angle around its body, stretched to a circle.
+    pub at: f32,
+    /// Its center (host radii from the host's center) and heading, in the host's frame. They
+    /// ease to rest against the outline with the holdfast on it.
+    pub offset: Vec2,
+    pub turn: f32,
 }
 
 /// A dead body: sinks, can be eaten on contact, and decays into detritus.

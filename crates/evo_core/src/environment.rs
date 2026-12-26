@@ -23,6 +23,24 @@ pub struct LightField {
     /// Σ (covered width fraction × absorptance) of bodies in each cell, this tick.
     pub weight: Vec<f32>,
     pub opaque: Vec<bool>,
+    /// Columns with rock in the air above the world's top (land on painted maps, overhangs and
+    /// floating rocks included): no sunlight comes in there. Not saved.
+    #[serde(skip)]
+    pub roofed: Vec<bool>,
+}
+
+/// The light columns with rock in the air above them (empty if there's none).
+fn roofed_columns(nx: usize, cell: f32, terrain: &Terrain) -> Vec<bool> {
+    let land = &terrain.land;
+    if land.iter().all(|&l| l <= 0.0) {
+        return Vec::new();
+    }
+    (0..nx)
+        .map(|x| {
+            let i = ((x as f32 + 0.5) * cell / terrain.sdf.cell) as usize;
+            land[i.min(land.len() - 1)] > 0.0
+        })
+        .collect()
 }
 
 impl LightField {
@@ -46,7 +64,13 @@ impl LightField {
             share: vec![0.0; nx * ny],
             weight: vec![0.0; nx * ny],
             opaque,
+            roofed: roofed_columns(nx, cell, terrain),
         }
+    }
+
+    /// Rebuild what isn't saved.
+    pub fn after_load(&mut self, terrain: &Terrain) {
+        self.roofed = roofed_columns(self.nx, self.cell, terrain);
     }
 
     #[inline]
@@ -91,13 +115,17 @@ impl LightField {
         let ny = self.ny;
         let cell = self.cell;
         let water = (-(std::f32::consts::LN_2) * cell / half_depth.max(1.0)).exp();
+        let roofed = &self.roofed;
         self.level
             .par_chunks_mut(ny)
             .zip(self.share.par_chunks_mut(ny))
             .zip(self.weight.par_chunks(ny))
             .zip(self.opaque.par_chunks(ny))
-            .for_each(|(((level, share), weight), opaque)| {
-                let mut light = surface;
+            .enumerate()
+            .for_each(|(x, (((level, share), weight), opaque))| {
+                // Rock standing in the air shades the water under it, as rock in the water does.
+                let shaded = roofed.get(x).copied().unwrap_or(false);
+                let mut light = if shaded { 0.0 } else { surface };
                 for y in (0..ny).rev() {
                     level[y] = light;
                     if opaque[y] {
@@ -291,6 +319,10 @@ pub struct Environment {
     /// Detritus cells in caves, with the share of each that's cave (built on first use).
     #[serde(skip)]
     cave_cells: Option<Vec<(u32, f32)>>,
+    /// The chemistry cell each detritus cell rots into, where the two grids differ (built on
+    /// first use).
+    #[serde(skip)]
+    rots_into: Option<Vec<u32>>,
     /// How much heat waves and cold snaps warm (or cool) the surface now (°C). Refreshed from
     /// the world's events every tick.
     #[serde(skip)]
@@ -343,6 +375,19 @@ fn cave_cells(field: &Field, terrain: &Terrain) -> Vec<(u32, f32)> {
         }
     }
     out
+}
+
+/// The cell of `chem` that each cell of `detritus` rots into: the one it's in, or water next to
+/// it where that one is rock (so nothing's lost along the seafloor).
+fn rots_into(detritus: &Field, chem: &Field) -> Vec<u32> {
+    let cell = detritus.cell;
+    (0..detritus.data.len())
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = (i % detritus.nx, i / detritus.nx);
+            chem.water_index_at(Vec2::new((x as f32 + 0.5) * cell, (y as f32 + 0.5) * cell)) as u32
+        })
+        .collect()
 }
 
 impl Environment {
@@ -405,6 +450,7 @@ impl Environment {
             rng: Rng::new(config.world.seed ^ 0xE4E4_0001),
             since_temperature_update: f32::INFINITY,
             cave_cells: None,
+            rots_into: None,
             temperature_shift: 0.0,
             storm: 0.0,
             sea_level: config.world.height,
@@ -676,7 +722,50 @@ impl Environment {
                     }
                 });
         } else {
-            self.detritus.decay(1.0 - rate);
+            // A grid of its own: each cell rots with the oxygen of the chemistry cell it's in,
+            // and what it uses and gives off goes there (by area).
+            let ratio = self.detritus.cell_area() / self.minerals.cell_area();
+            let oxygen_use = cc.oxygen_per_energy * cc.decomposition_oxygen;
+            let into = self
+                .rots_into
+                .get_or_insert_with(|| rots_into(&self.detritus, &self.minerals));
+            let oxygen = &self.oxygen.data;
+            // Per detritus cell: rotted with oxygen, and without.
+            let rotted: Vec<[f32; 2]> = self
+                .detritus
+                .data
+                .par_iter_mut()
+                .zip(into.par_iter())
+                .map(|(d, &i)| {
+                    if *d <= 0.0 {
+                        return [0.0; 2];
+                    }
+                    let o2 = oxygen[i as usize];
+                    let aerobic = (o2 / cc.oxygen_half).clamp(0.0, 1.0);
+                    let lost = *d * rate * (aerobic + (1.0 - aerobic) * cc.anoxic_decay);
+                    // (Even if every cell in the chemistry cell does the same, there's enough.)
+                    let enough = o2 / (oxygen_use * ratio.max(1.0)).max(1e-6);
+                    let breathed = (lost * aerobic).min(enough);
+                    *d -= lost;
+                    [breathed, lost - breathed]
+                })
+                .collect();
+            let give = |field: &mut Field, per: &(dyn Fn(&[f32; 2]) -> f32 + Sync)| {
+                for (r, &i) in rotted.iter().zip(into.iter()) {
+                    if r[0] + r[1] > 0.0 {
+                        let v = &mut field.data[i as usize];
+                        *v = (*v + per(r) * ratio).max(0.0);
+                    }
+                }
+            };
+            let (oxygen, co2, minerals) = (&mut self.oxygen, &mut self.co2, &mut self.minerals);
+            rayon::scope(|sc| {
+                sc.spawn(|_| give(oxygen, &|r| -r[0] * oxygen_use));
+                sc.spawn(|_| give(co2, &|r| (r[0] + r[1]) * cc.co2_per_energy));
+                sc.spawn(|_| {
+                    give(minerals, &|r| r[0] * dc.to_minerals + r[1] * cc.anoxic_minerals)
+                });
+            });
         }
 
         // Nutrients in the marine snow sink and spread with it, and are released into the water
@@ -726,18 +815,29 @@ impl Environment {
                     }
                 });
         } else {
-            // Different grids: release each cell's share where it is.
+            // Different grids: release each cell's share into the chemistry cell it's in.
             let ratio = self.snow_nutrients.cell_area() / self.nutrients.cell_area();
-            for y in 0..self.snow_nutrients.ny {
-                for x in 0..self.snow_nutrients.nx {
-                    let i = self.snow_nutrients.index(x, y);
-                    let snow = self.snow_nutrients.data[i];
-                    if snow > 0.0 {
-                        let p = Vec2::new((x as f32 + 0.5) * cell, (y as f32 + 0.5) * cell);
-                        let released = release(snow, self.oxygen.sample(p));
-                        self.snow_nutrients.data[i] -= released;
-                        self.nutrients.add(p, released * ratio);
+            let into = self
+                .rots_into
+                .get_or_insert_with(|| rots_into(&self.detritus, &self.minerals));
+            let oxygen = &self.oxygen.data;
+            let released: Vec<f32> = self
+                .snow_nutrients
+                .data
+                .par_iter_mut()
+                .zip(into.par_iter())
+                .map(|(snow, &i)| {
+                    if *snow <= 0.0 {
+                        return 0.0;
                     }
+                    let released = release(*snow, oxygen[i as usize]);
+                    *snow -= released;
+                    released
+                })
+                .collect();
+            for (&r, &i) in released.iter().zip(into.iter()) {
+                if r > 0.0 {
+                    self.nutrients.data[i as usize] += r * ratio;
                 }
             }
         }
@@ -1041,6 +1141,7 @@ impl Environment {
         }
         self.water_cells = 0;
         self.cave_cells = None;
+        self.rots_into = None;
         let light = &mut self.light;
         let g = light.geometry();
         for x in g.column(x_min)..=g.column(x_max) {
@@ -1092,6 +1193,7 @@ impl Environment {
             }
         }
         self.water_cells = 0;
+        self.rots_into = None;
     }
 
     /// Mineral field total + detritus total (for diagnostics).
@@ -1279,6 +1381,90 @@ mod tests {
         let absorbed = light.share[i] * 3.0;
         let transmitted = (-3.0f32).exp() * light.cell;
         assert!((absorbed + transmitted - light.cell).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rock_in_the_air_shades_the_water_below() {
+        // A rock floating above the water on a painted map, clear of the surface.
+        let mut config = Config::default();
+        let mut map = crate::map::PaintedMap::flat(2000.0, 1600.0, 1000.0, 100.0);
+        for x in 100..150 {
+            for y in 160..170 {
+                map.set(x, y, true);
+            }
+        }
+        config.world.width = map.width;
+        config.world.height = map.water_level;
+        config.terrain.generator = crate::config::TerrainGenerator::Painted;
+        config.terrain.painted = Some(map.into());
+        let terrain = Terrain::generate(&config);
+        let check = |light: &mut LightField| {
+            light.propagate(1.0, 400.0, f32::INFINITY);
+            assert_eq!(light.level_at(Vec2::new(1000.0, 900.0)), 0.0, "in its shadow");
+            assert!(light.level_at(Vec2::new(600.0, 900.0)) > 0.0, "beside it");
+        };
+        let mut light = LightField::new(&config, &terrain);
+        check(&mut light);
+        // Not saved, so rebuilt on loading.
+        light.roofed.clear();
+        light.after_load(&terrain);
+        check(&mut light);
+    }
+
+    #[test]
+    fn detritus_rots_alike_on_any_grid() {
+        // The same detritus on the chemistry's own grid and on finer and coarser ones: what rots,
+        // the oxygen it takes and what it gives off match.
+        let run = |cell: f32, amount: f32| {
+            let mut config = Config::default();
+            config.detritus.cell = cell;
+            config.vents.count = 0;
+            config.detritus.cave_rate = 0.0;
+            let terrain = Terrain::generate(&config);
+            let mut env = Environment::new(&config, &terrain);
+            env.vents.clear();
+            env.detritus.data.fill(0.0);
+            env.snow_nutrients.data.fill(0.0);
+            let (min, max) = (Vec2::new(3200.0, 4480.0), Vec2::new(4480.0, 5120.0));
+            for f in [&mut env.detritus, &mut env.snow_nutrients] {
+                for y in 0..f.ny {
+                    for x in 0..f.nx {
+                        let p = Vec2::new((x as f32 + 0.5) * f.cell, (y as f32 + 0.5) * f.cell);
+                        if p.cmpgt(min).all() && p.cmplt(max).all() {
+                            let i = f.index(x, y);
+                            f.data[i] = amount;
+                        }
+                    }
+                }
+            }
+            let mut events = Vec::new();
+            env.update_fields(1.0, &config, &terrain, &mut events);
+            let e = &env;
+            [&e.detritus, &e.oxygen, &e.co2, &e.minerals, &e.snow_nutrients, &e.nutrients]
+                .map(|f| f.total() as f64 * f.cell_area() as f64)
+        };
+        // Compared with the same water without any, to leave out everything else that goes on.
+        let area = 1280.0 * 640.0;
+        let change = |cell: f32| {
+            let (with, without) = (run(cell, 0.5), run(cell, 0.0));
+            let mut d: [f64; 6] = std::array::from_fn(|i| with[i] - without[i]);
+            d[0] -= 0.5 * area;
+            d[4] -= 0.5 * area;
+            d
+        };
+        let same = change(32.0);
+        assert!(
+            same[0] < 0.0 && same[1] < 0.0 && same[2] > 0.0 && same[3] > 0.0,
+            "it rots: {same:?}"
+        );
+        assert!(same[4] < 0.0 && same[5] > 0.0, "it sheds nutrients: {same:?}");
+        for cell in [16.0, 64.0] {
+            let other = change(cell);
+            for (i, (a, b)) in same.iter().zip(&other).enumerate() {
+                let scale = a.abs().max(same[0].abs() * 0.01);
+                assert!((a - b).abs() < 0.03 * scale, "cell {cell}, {i}: {same:?} vs {other:?}");
+            }
+        }
     }
 
     #[test]

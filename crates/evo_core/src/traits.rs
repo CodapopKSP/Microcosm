@@ -3,12 +3,15 @@
 //! Body parts (P chromosome) are laid out once here and summed into plain numbers
 //! (thrust, grip, sense radius, …), so the per-tick simulation never looks at parts.
 
+use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::genome::{Genome, drive, gene};
 use crate::parts::{self, BodyShape, Instance, PartKind};
 
+/// The mouth's radius, × the head's half-width.
+pub const MOUTH_WIDTH: f32 = 0.85;
 /// Most tentacle grasps the simulation tracks (the widest ones win).
 pub const MAX_GRASPS: usize = 8;
 
@@ -87,6 +90,8 @@ pub struct Traits {
     pub grip: f32,
     /// Holdfast strength: > 0 means it anchors when it touches rock.
     pub anchor: f32,
+    /// Body-relative direction its holdfasts point (the side it latches on with).
+    pub anchor_dir: f32,
     /// Drag of the body and its parts (multiplies the cost of swimming).
     pub drag: f32,
     /// Radians per second while swimming (0 = no organ to turn with).
@@ -311,6 +316,8 @@ struct PartSums {
     drag: f32,
     grip: f32,
     holdfast: f32,
+    /// Σ (direction × strength) of the holdfasts.
+    holdfast_dir: Vec2,
     spines: [f32; 4],
     jaws: f32,
     shell: [f32; 4],
@@ -400,7 +407,10 @@ fn sum_parts(instances: &[Instance], radius: f32, config: &Config) -> PartSums {
                     p.walk_turning += 0.5 * s;
                     p.grip += 0.35 * s;
                 }
-                PartKind::Holdfast => p.holdfast += s,
+                PartKind::Holdfast => {
+                    p.holdfast += s;
+                    p.holdfast_dir += Vec2::from_angle(inst.dir) * s;
+                }
                 PartKind::Stalk => {}
                 // Each widens its own sense all round.
                 PartKind::Eye => p.sight += s * raised,
@@ -458,7 +468,7 @@ impl Traits {
         let spikes = spikes_sides.iter().sum::<f32>() / 4.0;
         // The mouth sits at the front of the head. A round cell eats across most of its front
         // half; a long body only at its nose.
-        let mouth_radius = (0.85 * body.head_width()).max(0.4);
+        let mouth_radius = (MOUTH_WIDTH * body.head_width()).max(0.4);
         let mouth_offset = body.nose() - 0.6 * mouth_radius;
         let extra_segments = (body.segments - 1) as f32;
         let jaws = saturating(1.2 * p.jaws);
@@ -614,6 +624,11 @@ impl Traits {
             move_axis,
             grip,
             anchor,
+            anchor_dir: if p.holdfast_dir.length_squared() > 1e-6 {
+                p.holdfast_dir.to_angle()
+            } else {
+                0.0
+            },
             drag,
             turn_rate,
             walk_turn,

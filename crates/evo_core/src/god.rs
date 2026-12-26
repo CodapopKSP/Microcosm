@@ -119,6 +119,7 @@ impl World {
             return false;
         }
         o.pos = pos;
+        o.latch = None;
         o.prev_pos = pos;
         o.vel = Vec2::ZERO;
         true

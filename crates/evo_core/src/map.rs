@@ -426,6 +426,7 @@ mod world_tests {
         std::fs::remove_dir_all(&dir).ok();
         config.population.initial = 0;
         config.vents.count = 0;
+        config.detritus.cave_nutrients = 3e-5;
         let mut world = World::new(config);
         let inside = glam::Vec2::new(2900.0, 950.0);
         let outside = glam::Vec2::new(1000.0, 950.0);

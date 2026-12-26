@@ -2,7 +2,7 @@
 //! Used to check that the art for each part and trait reads clearly and scales smoothly.
 
 use evo_core::genome::gene;
-use evo_core::parts::{PartKind, slot_offset};
+use evo_core::parts::{BodyShape, PartKind, slot_offset};
 use evo_core::rng::Rng;
 use evo_core::{Config, Genome, Organism, World};
 
@@ -234,12 +234,14 @@ pub fn build() -> World {
         }
     }
     animation_rows(&mut world, genes, &mut id);
-    symbiosis_row(&mut world, genes + ANIMATION_ROWS + self::form_rows().len(), &mut id);
+    let row = genes + ANIMATION_ROWS + self::form_rows().len();
+    symbiosis_row(&mut world, row, &mut id);
+    burst_row(&mut world, row + 1, &mut id);
     world
 }
 
-/// Rows after the form rows (the symbiosis row).
-const SYMBIOSIS_ROWS: usize = 1;
+/// Rows after the form rows (the symbiosis row and the bursting row).
+const SYMBIOSIS_ROWS: usize = 2;
 
 /// A row of pale hosts carrying others inside: none, then one to four algae, a parasite, a
 /// mix, a small swimmer (its parts tucked in), and a green host whose pigment hides them. The
@@ -309,11 +311,87 @@ fn symbiosis_row(world: &mut World, row: usize, id: &mut u64) {
             let mut i = make(g, *id, pos);
             *id += 1;
             i.host_flow = effect * 0.1 * basal;
-            i.pos = pos + evo_core::symbiosis::rest_offset(k, 0.0, o.radius);
+            i.pos = pos + evo_core::symbiosis::rest_offset(
+                k,
+                0.0,
+                o.radius,
+                &BodyShape::new(o.traits.elongation, o.traits.segments),
+            );
             i.activity = evo_core::organism::Activity::Inside;
             o.inclusions.push(i);
         }
         world.organisms.push(o);
+    }
+}
+
+/// A newborn bursting out of the host its parent lives in, frozen at nine stages: pushing the
+/// wall out, tearing it, slipping out, and the wall healing. The sizes are ones that happen in
+/// the game (the parent as big as may live inside).
+fn burst_row(world: &mut World, row: usize, id: &mut u64) {
+    use crate::render::{BURST_HEAL, BURST_OUT, BURST_PUSH};
+    use evo_core::world::{Fx, FxBurst, FxKind};
+    let config = world.config.clone();
+    let y = config.world.height - TOP - row as f32 * SPACING;
+    let mut host_g = world.ancestor;
+    host_g.0[gene::SIZE] = 0x70;
+    host_g.0[gene::SATURATION] = 0x20;
+    host_g.0[gene::HUE] = 0xA0;
+    host_g.0[gene::PHOTO] = 0;
+    host_g.0[gene::HUNT] = 0xFF;
+    let make = |genome: Genome, id: u64, pos: glam::Vec2, radius: Option<f32>| {
+        let traits = evo_core::Traits::decode(&genome, &config);
+        let mass = radius.map_or(traits.adult_mass, |r| r * r);
+        let rng = Rng::new(id);
+        let mut o = Organism::new(id, 0, 0, 0, genome, 0, &config, pos, mass, mass, rng, 0);
+        o.heading = 0.0;
+        o.steer_heading = 0.0;
+        o
+    };
+    let after = BURST_OUT - BURST_PUSH;
+    let times = [
+        0.0,
+        0.4 * BURST_PUSH,
+        0.7 * BURST_PUSH,
+        0.97 * BURST_PUSH,
+        BURST_PUSH + 0.15 * after,
+        BURST_PUSH + 0.4 * after,
+        BURST_OUT,
+        0.5 * (BURST_OUT + BURST_HEAL),
+        BURST_HEAL,
+    ];
+    for (col, secs) in times.into_iter().enumerate() {
+        let tick = world.tick - (secs / config.time.dt).round() as u64;
+        let pos = glam::Vec2::new(LEFT + col as f32 * SPACING, y);
+        let mut host = make(host_g, *id, pos, None);
+        let r = host.radius * config.symbiosis.max_radius;
+        let guest = make(world.ancestor, *id + 1, pos, Some(r));
+        let shape = BodyShape::new(host.traits.elongation, host.traits.segments);
+        let exit = evo_core::symbiosis::rest_offset(0, 0.0, 1.0, &shape).to_angle();
+        // As far as it has drifted since.
+        let away = glam::Vec2::from_angle(exit) * (host.radius + r + 0.5 + 2.0 * secs);
+        let mut child = make(world.ancestor, *id + 2, pos + away, Some(r));
+        child.parent = guest.id;
+        host.hurt_tick = tick;
+        host.hurt_dir = exit;
+        world.fx.push(Fx {
+            kind: FxKind::Burst,
+            pos,
+            radius: host.radius,
+            color: host.traits.color,
+            tick,
+            body: None,
+            burst: Some(FxBurst {
+                host: host.id,
+                child: child.id,
+                heading: 0.0,
+                exit,
+                first: true,
+            }),
+        });
+        host.inclusions.push(guest);
+        world.organisms.push(host);
+        world.organisms.push(child);
+        *id += 3;
     }
 }
 
@@ -446,6 +524,7 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
                 hunter_radius: o.radius,
                 alive: false,
             }),
+            burst: None,
         });
         world.organisms.push(o);
         *id += 1;

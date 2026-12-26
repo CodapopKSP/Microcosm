@@ -663,7 +663,7 @@ pub fn draw_specimen(
     nucleus(&mut pen, &body, organism_seed, line_w);
     mouth(&mut pen, &body, t, line_w);
     for (k, c) in subject.inside.iter().enumerate() {
-        inclusion(&mut pen, c, k, line_w);
+        inclusion(&mut pen, c, k, &body.shape, line_w);
     }
     // Membrane: the outline, and a faint inner line just inside it.
     for o in &outlines {
@@ -785,12 +785,18 @@ fn organelles(pen: &mut Pencil, body: &Body, t: &Traits, seed: f32, bounds: Rect
 /// own colour, its outline lighter (seen through the host's membrane). How it was treating its
 /// host is drawn around it, as in the game: short ochre strokes radiating from one that
 /// helped, dark red threads reaching out from one that harmed.
-fn inclusion(pen: &mut Pencil, c: &evo_core::notebook::Carried, index: usize, line_w: f32) {
+fn inclusion(
+    pen: &mut Pencil,
+    c: &evo_core::notebook::Carried,
+    index: usize,
+    host: &BodyShape,
+    line_w: f32,
+) {
     let shape = BodyShape::from_genome(&c.genome);
     let body = Body { shape, phase: 0.0 };
     let size = c.size.min(0.4);
     let seed = evo_core::symbiosis::seed(c.organism);
-    let at = evo_core::symbiosis::rest_offset(index, 0.0, 1.0);
+    let at = evo_core::symbiosis::rest_offset(index, 0.0, 1.0, host);
     let center = vec2(at.x, at.y);
     let turn = Vec2::angled(std::f32::consts::PI * (seed - 0.5));
     let place = |p: Vec2| center + vec2(p.x * turn.x - p.y * turn.y, p.x * turn.y + p.y * turn.x) * size;

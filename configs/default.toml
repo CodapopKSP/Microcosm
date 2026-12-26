@@ -23,7 +23,7 @@ season_amplitude = 0.3         # Seasonal swing of surface light: × (1 ± this)
 half_depth = 400.0             # Depth over which light halves: light = surface × 0.5^(depth / half_depth)
 body_absorptance = 0.1         # Fraction of light every body absorbs (and shades from below), whatever its pigment
 pigment_absorptance = 0.8      # Extra fraction absorbed at full photosynthesis gene: absorbed = body + this × gene (max 0.98)
-photo_yield = 1.0              # Energy gained per unit of light absorbed by pigment
+photo_yield = 0.8              # Energy gained per unit of light absorbed by pigment
 
 [temperature]
 cell = 64.0                    # Size of a temperature-grid cell (units)
@@ -34,7 +34,7 @@ thermocline_depth = 700.0      # Depth scale of the change from surface to deep 
 climate_amplitude = 8.0        # Largest slow random drift of surface temperature (± °C)
 climate_timescale = 40.0       # Typical days for the climate drift to wander across its range
 vent_heat = 45.0               # Extra °C at a full-strength vent: + vent_heat × strength × e^(-distance² / vent_heat_radius²)
-vent_heat_radius = 260.0       # Distance scale over which a vent's heat fades (units; see vent_heat)
+vent_heat_radius = 300.0       # Distance scale over which a vent's heat fades (units; see vent_heat)
 update_interval = 1.0          # Sim seconds between recomputing the temperature grid
 
 [minerals]
@@ -45,19 +45,19 @@ plume_rise = 4.0               # Upward speed of minerals inside a vent plume (u
 plume_width = 96.0             # Half-width of a vent plume (units)
 
 [detritus]
-cell = 32.0                    # Size of a detritus-grid cell (units)
+cell = 16.0                    # Size of a detritus-grid cell (units)
 sink_speed = 3.0               # Sinking speed of detritus (marine snow), units/s
 decay = 0.0015                 # Fraction of detritus that decomposes per second where there's oxygen
 to_minerals = 0.5              # Fraction of decomposed detritus released as minerals (with oxygen)
 diffusion = 100.0              # How fast detritus spreads through the water (units²/s)
-cave_rate = 6.0e-6             # Detritus added to cave water, energy per second per unit² of cave (painted maps)
-cave_nutrients = 3.0e-5        # Nutrients added to cave water, per second per unit² of cave (painted maps)
+cave_rate = 6.5e-6             # Detritus added to cave water, energy per second per unit² of cave (painted maps)
+cave_nutrients = 0.0           # Nutrients added to cave water, per second per unit² of cave (painted maps)
 
 [vents]
 count = 3                      # Number of temporary vents; set when the world is made, and an expired vent is replaced
 output = 30.0                  # Minerals released by a full-strength vent (energy/s)
 radius = 48.0                  # Radius around a vent where its minerals are released (units)
-halo = 0.35                    # Fraction of a vent's output spread over halo_radius around its base instead
+halo = 0.5                     # Fraction of a vent's output spread over halo_radius around its base instead
 halo_radius = 240.0            # Radius of a vent's wider mineral seep (units; see halo)
 lifetime_min = 2.0             # Shortest life of a temporary vent (sim hours)
 lifetime_max = 8.0             # Longest life of a temporary vent (sim hours)
@@ -79,16 +79,16 @@ toughness_min = 0.3            # Max HP per unit of body mass at toughness gene 
 toughness_max = 2.0            # Max HP per unit of body mass at toughness gene FF
 regen_min = 0.002              # Healing per second at regeneration gene 00, as a fraction of max HP
 regen_max = 0.05               # Healing per second at regeneration gene FF, as a fraction of max HP
-turn_min = 0.3                 # Turning speed (radians/s) with the weakest turning parts, before body shape
+turn_min = 0.1                 # Turning speed (radians/s) with the weakest turning parts, before body shape
 turn_max = 6.0                 # Turning speed (radians/s) with full turning parts, before body shape
 sense_cap = 1200.0             # Farthest any organism can see, or smell (units)
 temp_max = 40.0                # Preferred temperature at temperature gene FF (°C): preferred = gene / 255 × temp_max
 tolerance_min = 1.0            # Temperature tolerance at tolerance gene 00 (± °C), before shell plates
 tolerance_max = 15.0           # Temperature tolerance at tolerance gene FF (± °C), before shell plates
 segment_cost = 0.1             # Extra building cost per body segment beyond the first, as a fraction
-generalist_penalty = 0.4       # Each diet gene's effect loses this × the sum of the other diet genes
+generalist_penalty = 0.5       # Each diet gene's effect loses this × the sum of the other diet genes
 photo_chemo_penalty = 0.0      # Photosynthesis and chemosynthesis each also lose this × the other's gene
-photo_scavenge_penalty = 0.2   # Photosynthesis and scavenging each also lose this × the other's gene
+photo_scavenge_penalty = 0.1   # Photosynthesis and scavenging each also lose this × the other's gene
 photo_hunt_penalty = 0.0       # Photosynthesis and hunting each also lose this × the other's gene
 chemo_scavenge_penalty = 0.0   # Chemosynthesis and scavenging each also lose this × the other's gene
 chemo_hunt_penalty = 0.0       # Chemosynthesis and hunting each also lose this × the other's gene
@@ -98,7 +98,7 @@ scavenge_hunt_penalty = 0.0    # Scavenging and hunting each also lose this × t
 [parts]
 small_swimmer_radius = 8.0     # Body radius above which flagella and cilia lose most of their push (units)
 large_swimmer_radius = 6.0     # Body radius around which fins and flukes reach full efficiency (units)
-crawl_speed = 12.0             # Walking speed on rock at full leg strength (× √radius), units/s
+crawl_speed = 20.0             # Walking speed on rock at full leg strength (× √radius), units/s
 sense_range = 16.0             # Range eyes add to sight, and antennae to smell, in body radii, on top of base_sense
 tentacle_reach = 1.0           # A tentacle grasps within this fraction of its length from its base
 frond_span = 0.45              # Extra light-catching width per unit of frond length (body radii)
@@ -126,7 +126,7 @@ tolerance = 0.4                # Upkeep multiplier + this × temperature-toleran
 uptake = 0.2                   # Upkeep multiplier + this × nutrient-uptake gene (0-1); basal metabolism × upkeep
 fixation = 0.2                 # Upkeep multiplier + this × nutrient-fixation gene (0-1); basal metabolism × upkeep
 toxin = 0.3                    # Upkeep multiplier + this × toxin gene (0-1); basal metabolism × upkeep
-resistance = 0.3               # Upkeep multiplier + this × toxin-resistance gene (0-1); basal metabolism × upkeep
+resistance = 0.2               # Upkeep multiplier + this × toxin-resistance gene (0-1); basal metabolism × upkeep
 resist_digestion = 0.15        # Upkeep multiplier + this × resist-digestion gene (0-1); basal metabolism × upkeep
 digest = 0.15                  # Upkeep multiplier + this × digest gene (0-1); basal metabolism × upkeep
 segments = 0.05                # Upkeep multiplier + this per body segment beyond the first
@@ -149,13 +149,13 @@ sulfur_half = 0.05             # Sulfur photosynthesis × minerals / (minerals +
 nutrient_per_mass = 1.0        # Nutrients needed per unit of body mass built
 nutrient_store = 1.0           # Nutrients an organism can store per unit of body mass
 uptake_rate = 1.0              # Nutrient uptake per second = uptake_rate × uptake gene × radius × surface × concentration
-anchor_uptake = 3.0            # Multiplier on nutrient uptake while anchored by a holdfast
+anchor_uptake = 16.0           # Multiplier on nutrient uptake while anchored to rock by a holdfast
 fixation_rate = 0.01           # Nutrients fixed per second per unit of body mass at fixation gene FF
 fixation_cost = 0.5            # Energy spent per unit of nutrient fixed
 toxin_rate = 0.05              # Toxin released per second = toxin_rate × toxin gene × radius
 toxin_damage = 2.0             # Fraction of max HP lost per second per unit of toxin concentration, / (1 + radius / 8)
-toxin_decay = 0.02             # Fraction of the toxin in the water that breaks down per second
-poison_damage = 0.8            # Damage to a hunter per unit of mass eaten from fully toxic prey (× its HP per mass)
+toxin_decay = 0.05             # Fraction of the toxin in the water that breaks down per second
+poison_damage = 0.6            # Damage to a hunter per unit of mass eaten from fully toxic prey (× its HP per mass)
 diffusion = 600.0              # How fast oxygen, CO₂, nutrients and toxin spread through the water (units²/s)
 ventilation = 0.0003           # Fraction per second by which the water moves back toward its reference make-up
 nutrient_surface = 0.05        # Reference nutrients at the surface: deep + (surface - deep) × e^(-depth / nutricline_depth)
@@ -199,21 +199,23 @@ filter_rate = 0.05             # Extra detritus while swimming = filter_rate × 
 carcass_rate = 0.5             # Carcass mass eaten per second = carcass_rate × radius²
 assimilation = 0.8             # Fraction of the energy in eaten food that is gained
 engulf_ratio = 0.6             # Prey with radius up to this × the hunter's radius can be swallowed whole
-engulf_rate = 3.0              # Chance per second of swallowing prey in contact, at full hunting gene
-kin_hunger = 0.5               # Hunters attack their own species only when hunger is above this (0 = fed, 1 = starving)
+engulf_rate = 1.0              # Chance per second of swallowing prey in contact, at full hunting gene
+anchor_engulf_resist = 3.0     # Prey held on by a holdfast (to rock or a bigger organism) is this × harder to swallow whole
+kin_hunger = 0.6               # Hunters attack their own species only when hunger is above this (0 = fed, 1 = starving)
 min_hunt = 0.05                # Hunting gene below this does nothing
-body_contact = 0.3             # Eating rate for food touching the body away from the mouth, relative to at the mouth
-tentacle_pull = 12.0           # Speed tentacles pull held food to the mouth (× √hunter radius), shared by mass, units/s
+body_contact = 0.0             # Eating rate for food touching the body away from the mouth, relative to at the mouth (0 = not at all)
+mouth_arc = 90.0               # Arc in front of the head it eats through (degrees, centred on the mouth); food elsewhere: see body_contact
+tentacle_pull = 10.0           # Speed tentacles pull held food to the mouth (× √hunter radius), shared by mass, units/s
 bite_rate = 0.3                # Mass bitten off per second = bite_rate × hunter radius², at full hunting gene and jaws
-armor_protection = 0.75        # Fraction of damage blocked at full armor
-spike_damage = 0.6             # Damage to an attacker per unit of prey mass taken, at full spikes (× its HP per mass)
+armor_protection = 0.99        # Fraction of damage blocked at full armor
+spike_damage = 0.9             # Damage to an attacker per unit of prey mass taken, at full spikes (× its HP per mass)
 hunger_min = 0.3               # Food drive when fully fed: drive = hunger_min + (hunger_max - hunger_min) × hunger
 hunger_max = 1.7               # Food drive when starving (see hunger_min)
 
 # Living inside another organism: something swallowed whole that resists digestion.
 [symbiosis]
 max_inclusions = 4             # Most organisms one host can carry inside it
-max_radius = 0.15              # Largest radius an organism inside can have, × its host's radius (anything bigger is digested)
+max_radius = 0.15              # Largest radius of an organism living inside a host, or latched onto it by a holdfast, × the host's radius
 room = 0.35                    # Most that everything inside a host can weigh, × the host's mass
 survival = 0.15                # Chance of surviving being swallowed, at full resist-digestion gene in a host that doesn't digest
 take_rate = 2.0                # Energy drawn from the host per second at full take gene, × the organism's own basal upkeep
@@ -226,7 +228,7 @@ buoyancy_speed = 3.0           # Vertical drift at full buoyancy (× √radius),
 brownian = 8.0                 # Random jitter speed at radius 1, units/s; scales as 1 / radius
 response = 20.0                # How fast velocity follows thrust, per second, / √radius
 push_stiffness = 0.5           # Fraction of the overlap between two bodies resolved per tick
-armor_speed_penalty = 0.3      # Fraction of max speed lost at full armor
+armor_speed_penalty = 0.15     # Fraction of max speed lost at full armor
 part_density = 1.5             # Sinking per unit of part mass (as a fraction of body mass), in buoyancy units
 carcass_sink = 2.0             # Carcass sinking speed (× √radius), units/s
 carcass_min_radius = 0.0       # Corpses at least this radius leave a carcass; smaller ones become detritus
@@ -255,8 +257,8 @@ part_type_rate_multiplier = 0.15  # Part-type (symmetry) genes mutate at this ×
 form_rate_multiplier = 2.0     # Part-form genes mutate at this × the normal rate
 form_step = 8.0                # Average step of a part-form mutation, in 64ths of the way to the related kind
 color_rate_multiplier = 3.0    # Color genes mutate at this × the normal rate
-part_duplicate = 0.003         # Chance per offspring that a part is copied into an empty slot
-part_delete = 0.004            # Chance per offspring that a part is removed
+part_duplicate = 0.0025        # Chance per offspring that a part is copied into an empty slot
+part_delete = 0.005            # Chance per offspring that a part is removed
 part_new = 0.005               # Chance per offspring that a new part grows in an empty slot
 diet_shift = 0.005             # Chance per offspring that 30-60% of one diet gene moves to another
 
@@ -289,13 +291,13 @@ vent_initial = 40              # Vent ancestors placed around each vent at the s
 # Random world events. "_every" values are mean sim hours between occurrences (0 = never).
 [events]
 enabled = true                 # Random events on (true) or off; Acts of God work either way
-plague_every = 8.0             # Mean sim hours between plagues (0 = never)
+plague_every = 0.0             # Mean sim hours between plagues (0 = never)
 plague_min_share = 0.35        # A plague only strikes a species with at least this share of all organisms
 plague_duration = 600.0        # Sim seconds a plague lasts
 plague_kill_rate = 0.002       # Chance per second for each member of the stricken species to die
-upwelling_every = 1.5          # Mean sim hours between upwellings (0 = never)
+upwelling_every = 0.5          # Mean sim hours between upwellings (0 = never)
 upwelling_duration = 1800.0    # Sim seconds an upwelling lasts
-upwelling_rate = 40.0          # Mineral energy per second an upwelling brings into the sunlit water
+upwelling_rate = 30.0          # Mineral energy per second an upwelling brings into the sunlit water
 upwelling_width = 1500.0       # Width of an upwelling (units)
 impact_every = 48.0            # Mean sim hours between meteor impacts (0 = never)
 impact_radius = 700.0          # Everything within this distance of an impact dies (units)

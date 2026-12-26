@@ -106,7 +106,8 @@ fn fill(dist: f32, w: f32, aa: f32) -> f32 {
     return 1.0 - smoothstep(w - aa, w + aa, dist);
 }
 
-// Effects: gulp (1), bite (2), scavenging crumbs (3), impact shockwave (4).
+// Effects: gulp (1), bite (2), scavenging crumbs (3), impact shockwave (4), fluid spurting from
+// a host's torn wall (5; x = outward).
 fn effect(in: VertexOutput) -> vec4<f32> {
     let kind = u32(in.shape.z + 0.5);
     let age = in.shape.w;
@@ -148,6 +149,21 @@ fn effect(in: VertexOutput) -> vec4<f32> {
         let grey = dot(in.tint.rgb, vec3<f32>(0.3, 0.5, 0.2));
         col = mix(vec3<f32>(grey), vec3<f32>(0.35, 0.22, 0.1), 0.6) * 1.6;
         a = crumbs * fade;
+    } else if kind == 5u {
+        // Burst: droplets of the host's fluid fan out of the tear, slowing, in a thinning puff.
+        var drops = 0.0;
+        let run = 1.0 - fade * fade;
+        for (var k = 0; k < 11; k++) {
+            let h1 = hash21(vec2<f32>(seed, f32(k)));
+            let h2 = hash21(vec2<f32>(f32(k) + 5.0, seed));
+            let ang = (f32(k) / 10.0 - 0.5) * 2.0 + (h1 - 0.5) * 0.4;
+            let c = vec2<f32>(cos(ang), sin(ang)) * (0.1 + run * (0.45 + 0.9 * h2));
+            drops = max(drops, dot_at(p, c, (0.05 + 0.08 * h1) * fade + aa * 0.4, aa));
+        }
+        let puff_c = p - vec2<f32>(0.2 + 0.35 * run, 0.0);
+        let puff = exp(-dot(puff_c, puff_c) / (0.04 + 0.16 * run)) * 0.55 * fade;
+        col = in.tint.rgb * mix(1.1, 1.7, drops) + vec3<f32>(0.08);
+        a = max(drops * smoothstep(0.0, 0.3, fade), puff) * (1.0 - smoothstep(1.35, 1.6, d));
     } else {
         // Impact: blinding flash, then an expanding shockwave ring.
         let flash = exp(-age * 18.0) * (1.0 - smoothstep(0.0, 1.0, d));
@@ -159,6 +175,18 @@ fn effect(in: VertexOutput) -> vec4<f32> {
     }
     return vec4<f32>(col, a);
 }
+
+// The pocket something living inside a host lies in (tint = the host's colour, d = 1 at its
+// edge): a soft hollow, a little darker than the host's body around it.
+fn pocket(in: VertexOutput, d: f32, aa: f32) -> vec4<f32> {
+    let host = in.tint.rgb;
+    return vec4<f32>(host * 0.35, 0.45 * (1.0 - smoothstep(0.7, 1.0 + aa, d)));
+}
+
+// Something bursting out of a host (see `BURST_PUSH`, `BURST_HEAL` in render/mod.rs; keep them
+// in step): seconds until the wall tears, and until it has healed.
+const BURST_PUSH: f32 = 0.8;
+const BURST_HEAL: f32 = 2.1;
 
 // Distance from p to segment a-b, and the position along it (0..1).
 fn seg(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
@@ -1547,6 +1575,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let aa = 1.2 / max(radius_px * body_width(bs, -bs.hl), 0.3); // ~one pixel, normalized
     let base = in.tint.rgb;
 
+    if dead && in.chem.x > 0.1 && in.chem.x < 0.5 {
+        return pocket(in, d, aa);
+    }
+
     // Dividing off its parent (drawn underneath): this newborn shows only on its own side of
     // where the two cells meet, blending into the parent until new walls form there.
     // `side` > 0 is the parent's side (radius units).
@@ -1637,8 +1669,32 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Membrane undulation (still for the dead).
     let wobble_amp = select(0.035, 0.05, dead);
     let wobble_t = select(time * 1.3, 0.0, dead);
-    let edge = 1.0 + wobble_amp * sin(angle * 5.0 + wobble_t + seed * 30.0);
-    var alpha = 1.0 - smoothstep(edge - aa, edge + aa, db);
+    var edge = 1.0 + wobble_amp * sin(angle * 5.0 + wobble_t + seed * 30.0);
+    // Something bursting out of it: the wall bulges and trembles where it pushes, then tears
+    // open there and heals.
+    var tear_cut = 1.0;
+    var tear_raw = 0.0;
+    if !dead && !dividing && in.wound.w > 0.0 {
+        let t = in.wound.z * BURST_HEAL;
+        let width = in.wound.w;
+        let off = wrap_angle(angle - in.wound.y * TAU);
+        let swell = smoothstep(0.0, BURST_PUSH, t) * (1.0 - smoothstep(BURST_PUSH, BURST_PUSH + 0.25, t));
+        let tremble = 1.0 + 0.12 * sin(time * 30.0) * smoothstep(0.4, 1.0, swell);
+        let bump = exp(-pow(off / (width * 1.5), 2.0));
+        edge += clamp(0.9 * width, 0.1, 0.32) * swell * tremble * bump;
+        let open = smoothstep(BURST_PUSH - 0.05, BURST_PUSH + 0.1, t)
+            * (1.0 - smoothstep(BURST_PUSH + 0.4, BURST_HEAL, t));
+        if open > 0.0 {
+            // Ragged edges, raw flesh around them.
+            let at = vec2<f32>((db - 1.0) * 0.8, off);
+            let ragged = 1.0 + 0.18 * sin(atan2(at.y, at.x) * 9.0 + seed * 20.0);
+            let hole = width * 1.35 * open * ragged;
+            let hd = length(at);
+            tear_cut = smoothstep(hole - aa, hole + aa, hd);
+            tear_raw = (1.0 - smoothstep(hole, hole + 0.14, hd)) * open;
+        }
+    }
+    var alpha = (1.0 - smoothstep(edge - aa, edge + aa, db)) * tear_cut;
 
     // Interior shading: lit center, darker rim (per segment).
     var col = base * mix(1.25, 0.75, smoothstep(0.0, 1.0, db));
@@ -1719,6 +1775,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Membrane rim light.
     col += base * 0.5 * smoothstep(edge - 0.18, edge - 0.02, db) * (1.0 - mouth_dark);
 
+    col = mix(col, vec3<f32>(0.6, 0.12, 0.1) + base * 0.25, tear_raw * 0.75);
+
     if dividing {
         // The new walls across the waist: this cell's on its side, the parent's just past it,
         // with a dark seam between them.
@@ -1788,7 +1846,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                     let gold = vec3<f32>(1.25, 0.95, 0.4);
                     let pulse = 0.85 + 0.15 * sin(t * 2.0 + seed * 20.0);
                     ind_col = gold;
-                    ind_a = max(halo * 0.45 * pulse, motes * 0.9) * s;
+                    ind_a = max(halo * 0.22 * pulse, motes * 0.9) * s;
                     col += gold * 0.12 * s * (1.0 - out);
                 } else {
                     let bruise = vec3<f32>(0.22, 0.02, 0.1);
@@ -1808,6 +1866,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                     ind_a = max(bruise_a * 0.8, max(threads * 0.9, motes * 0.9)) * s;
                     col = mix(col, crimson, 0.2 * s * (1.0 - out));
                 }
+                ind_a *= 0.6; // dimmed by the host's body too
                 // The body over its glow or bruise.
                 let under = ind_a * (1.0 - alpha);
                 let total = alpha + under;

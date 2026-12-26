@@ -435,27 +435,30 @@ def thrust_modes():
 
 
 def feeding_reach():
-    """The mouth, the rest of the body, and a tentacle's grasp."""
+    """The mouth's arc, the rest of the body, and a tentacle's grasp."""
     cx, cy, r = 200, 150, 50
     # Mouth for a round body: radius 0.85 x head width (≈0.85 r), centre at nose − 0.6 x mouth radius.
     mr = 0.85 * (r * math.sqrt(1 - 0.25))  # head width sampled halfway along the body
     mr = max(mr, 0.4 * r)
-    mx = cx + r - 0.6 * mr
+    # It eats through an arc (`mouth_arc`) in front of the head, a little past the nose.
+    reach = r + 0.4 * mr
+    half = math.radians(CFG["feeding"]["mouth_arc"] / 2)
+    tip, side = reach * math.cos(half), reach * math.sin(half)
     base = (cx - 30, cy - 40)
     tentacle = 92
     body = [
         f'<circle cx="{base[0]}" cy="{base[1]}" r="{tentacle}" fill="#fbe8b8" fill-opacity="0.55" stroke="#c99a2e" stroke-dasharray="4 3"/>',
         f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="#d6f0d6" stroke="#4f9a4f" stroke-width="1.5"/>',
-        f'<circle cx="{mx:.1f}" cy="{cy}" r="{mr:.1f}" fill="#fbd9cb" fill-opacity="0.85" stroke="{ORANGE}" stroke-width="1.5"/>',
+        f'<path d="M{cx},{cy} L{cx + tip:.1f},{cy - side:.1f} A{reach:.1f},{reach:.1f} 0 0 1 {cx + tip:.1f},{cy + side:.1f} Z" fill="#fbd9cb" fill-opacity="0.85" stroke="{ORANGE}" stroke-width="1.5"/>',
         f'<path d="M{base[0]},{base[1]} q-24,-22 -46,-18 t-44,-12" fill="none" stroke="#2f6f2f" stroke-width="2.5"/>',
         f'<circle cx="{base[0]}" cy="{base[1]}" r="3" fill="#2f6f2f"/>',
-        text(mx + 6, cy + 4, "mouth", 10.5, INK, weight="bold"),
+        text(cx + 38, cy + 4, "mouth", 10.5, INK, weight="bold"),
         text(cx - 18, cy + 30, "body", 10.5, INK, weight="bold"),
         text(base[0] - 78, base[1] - 44, "tentacle grasp", 10.5, INK, anchor="start", weight="bold"),
-        text(cx + 96, cy - 70, "Mouth: eats at full rate", 10, INK2, anchor="start"),
-        text(cx + 96, cy - 54, "Rest of the body: 30% of the rate", 10, INK2, anchor="start"),
+        text(cx + 96, cy - 70, "Mouth: eats what it touches in this 90° arc", 10, INK2, anchor="start"),
+        text(cx + 96, cy - 54, "Rest of the body: can't eat", 10, INK2, anchor="start"),
         text(cx + 96, cy - 38, "Tentacle: grabs one thing within its", 10, INK2, anchor="start"),
-        text(cx + 96, cy - 24, "length of its base and drags it to the mouth", 10, INK2, anchor="start"),
+        text(cx + 96, cy - 24, "length of its base and drags it round to the mouth", 10, INK2, anchor="start"),
         arrow(cx - 60, cy + 80, cx + 70, cy + 80, "#2f6f2f"),
         text(cx + 4, cy + 96, "heading", 9.5, INK2),
     ]

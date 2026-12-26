@@ -16,12 +16,13 @@ use glam::Vec2;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
+use crate::config::{Config, FeedingConfig};
 use crate::environment::{EnvEvent, Environment};
 use crate::events::{Events, WorldEvent, barrier_height};
 use crate::genome::{Genome, drive};
 use crate::grid::{Entry, SpatialGrid};
-use crate::organism::{Activity, Carcass, Chem, DeathCause, Grasp, Organism};
+use crate::organism::{Activity, Carcass, Chem, DeathCause, Grasp, Latch, Organism};
+use crate::parts::BodyShape;
 use crate::rng::{Rng, mix64};
 use crate::species::{SpeciesEvent, SpeciesRegistry};
 use crate::stats::{Event, EventKind, EventLog, StatSample, Stats};
@@ -59,6 +60,8 @@ struct Intent {
     carcass: u32,
     /// What each tentacle grabs (organism index, or carcass index | CARCASS; NONE = nothing).
     grabs: [u32; MAX_GRASPS],
+    /// A bigger organism its holdfast can latch onto (NONE = none).
+    latch: u32,
     activity: Activity,
 }
 
@@ -74,6 +77,9 @@ pub enum FxKind {
     Scavenge,
     /// Meteor strike shockwave.
     Impact,
+    /// Offspring bursting out of the host its parent lives in (see `Fx::burst`): the viewer
+    /// shows it push through the host's wall. `pos` and `radius` are the host's.
+    Burst,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +91,21 @@ pub struct Fx {
     pub tick: u64,
     /// The body it shows, for effects that draw an organism (a swallowed prey's corpse).
     pub body: Option<FxBody>,
+    /// Who burst out of whom, for `FxKind::Burst`.
+    pub burst: Option<FxBurst>,
+}
+
+/// An offspring bursting out of a host.
+#[derive(Clone, Copy, Debug)]
+pub struct FxBurst {
+    pub host: u64,
+    pub child: u64,
+    /// The host's heading when it happened, and where on its body the offspring comes out
+    /// (an angle from its heading).
+    pub heading: f32,
+    pub exit: f32,
+    /// The first of its brood: the host's wall tears here, and its siblings follow it out.
+    pub first: bool,
 }
 
 /// An organism's look, for an effect that draws it.
@@ -109,13 +130,14 @@ impl FxKind {
             FxKind::Bite => 0.6,
             FxKind::Scavenge => 0.7,
             FxKind::Impact => 6.0,
+            FxKind::Burst => 2.2,
         }
     }
 }
 
 /// Don't emit more than one bite/scavenge effect per organism within this many ticks.
 const FX_THROTTLE: u64 = 12;
-const MAX_FX: usize = 20_000;
+pub(crate) const MAX_FX: usize = 20_000;
 
 /// Accumulated wall-clock time per phase (seconds), for profiling and the debug overlay.
 #[derive(Clone, Debug, Default)]
@@ -350,9 +372,8 @@ fn pair_mut<T>(v: &mut [T], i: usize, j: usize) -> (&mut T, &mut T) {
     }
 }
 
-/// Where an organism can eat: fully at its mouth (the front of its head) or anywhere its
-/// Where an organism can eat: fully at its mouth (the front of its head) and poorly through the
-/// rest of its body surface. Tentacles don't eat; each grasps one thing within reach of its
+/// Where an organism can eat: fully at its mouth (an arc in front of its head), and through the
+/// rest of its body surface as well as `feeding.body_contact` says (normally not at all). Tentacles don't eat; each grasps one thing within reach of its
 /// base and pulls it to the mouth.
 #[derive(Clone, Copy)]
 struct Reach {
@@ -360,6 +381,12 @@ struct Reach {
     radius: f32,
     mouth: Vec2,
     mouth_radius: f32,
+    /// The arc it eats through: the middle of the head's rounded front, which way it faces, how
+    /// far it reaches and the cosine of half its angle.
+    head: Vec2,
+    facing: Vec2,
+    bite_reach: f32,
+    half_arc_cos: f32,
     /// Tentacle grasps: world center (the tentacle's base), radius and pull strength.
     grasps: [(Vec2, f32, f32); MAX_GRASPS],
     grasp_count: usize,
@@ -369,11 +396,17 @@ struct Reach {
 }
 
 impl Reach {
-    fn new(pos: Vec2, heading: f32, radius: f32, t: &Traits, body: f32) -> Reach {
+    fn new(pos: Vec2, heading: f32, radius: f32, t: &Traits, fc: &FeedingConfig) -> Reach {
         let rot = Vec2::from_angle(heading);
         let place = |x: f32, y: f32| pos + rot.rotate(Vec2::new(x, y)) * radius;
         let mouth = place(t.mouth_offset, 0.0);
         let mouth_radius = t.mouth_radius * radius;
+        // The head's front is round, about as wide as the head: a round cell's is the whole
+        // cell, a long body's just the end of it. (`Traits::decode` sizes the mouth from it.)
+        let front = t.mouth_offset + t.mouth_radius;
+        let nose = t.mouth_offset + 0.6 * t.mouth_radius;
+        let head = nose - t.mouth_radius / crate::traits::MOUTH_WIDTH;
+        let half_arc = (0.5 * fc.mouth_arc).clamp(0.0, 180.0).to_radians();
         let mut extent = radius.max(mouth.distance(pos) + mouth_radius);
         let mut grasps = [(Vec2::ZERO, 0.0, 0.0); MAX_GRASPS];
         let grasp_count = t.grasp_count as usize;
@@ -386,9 +419,13 @@ impl Reach {
             radius,
             mouth,
             mouth_radius,
+            head: place(head, 0.0),
+            facing: rot,
+            bite_reach: (front - head) * radius,
+            half_arc_cos: half_arc.cos(),
             grasps,
             grasp_count,
-            body,
+            body: fc.body_contact,
             extent,
         }
     }
@@ -398,12 +435,15 @@ impl Reach {
         self.extent
     }
 
-    /// How well a body at `pos` with `radius` can be eaten: 1 at the mouth, `body` if it only
-    /// touches the body elsewhere, 0 out of reach.
+    /// How well a body at `pos` with `radius` can be eaten: 1 if it's close in front of the mouth
+    /// (its center within the mouth's arc), `body` if it only touches the body elsewhere, 0 out
+    /// of reach.
     fn touches(&self, pos: Vec2, radius: f32) -> f32 {
-        let m = self.mouth_radius + radius;
+        let m = self.bite_reach + radius;
         let b = self.radius + radius;
-        if pos.distance_squared(self.mouth) < m * m {
+        let to = pos - self.head;
+        let dist = to.length();
+        if dist < m && to.dot(self.facing) >= dist * self.half_arc_cos {
             1.0
         } else if pos.distance_squared(self.center) < b * b {
             self.body
@@ -452,7 +492,7 @@ fn strike(
     let dt = config.time.dt;
     let t = &hunter.traits;
     let r = hunter.radius;
-    let reach = Reach::new(hunter.pos, hunter.heading, r, t, fc.body_contact);
+    let reach = Reach::new(hunter.pos, hunter.heading, r, t, fc);
     let contact = reach.touches(prey.pos, prey.radius);
     if prey.dead.is_some() || contact <= 0.0 {
         return Strike::default();
@@ -471,7 +511,13 @@ fn strike(
         ..Default::default()
     };
     if prey.radius <= fc.engulf_ratio * r {
-        let p = fc.engulf_rate * t.hunt * protection * contact * dt;
+        // Holding on with a holdfast makes it hard to swallow.
+        let hold = if prey.anchored {
+            fc.anchor_engulf_resist.max(1e-3)
+        } else {
+            1.0
+        };
+        let p = fc.engulf_rate * t.hunt * protection * contact * dt / hold;
         let mut rng = Rng::new(hunter.rng_seed_for(tick) ^ (i as u64) << 1 ^ 0x5717_1CE5);
         if !rng.chance(p) {
             return Strike::default();
@@ -559,8 +605,11 @@ fn tentacle_pull(
         // (A little forward of the side, so it carries on round to the mouth, not stop there.)
         let side = if axis.perp_dot(rel) >= 0.0 { 1.0 } else { -1.0 };
         reach.center + (axis.perp() * side + axis * 0.3) * (reach.radius + target_radius)
-    } else {
+    } else if reach.touches(target, target_radius) >= 1.0 {
         reach.mouth
+    } else {
+        // On round to right in front of the mouth, where it can be eaten.
+        reach.head + reach.facing * (reach.bite_reach + target_radius)
     };
     let to = aim - target;
     let dist = to.length();
@@ -596,13 +645,17 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     let t = &o.traits;
     let r = o.radius;
     let pos = o.pos;
+    // (Where it wants to move, not where it faces: with nowhere to go, the way it best moves as it
+    // is now, so it doesn't turn.)
+    let onward = o.heading + t.move_axis;
     let mut intent = Intent {
-        heading: o.heading,
+        heading: onward,
         throttle: 0.0,
         push: Vec2::ZERO,
         attack: NONE,
         carcass: NONE,
         grabs: [NONE; MAX_GRASPS],
+        latch: NONE,
         activity: Activity::Drifting,
     };
     // Kin are the same species. Hunters spare kin unless they're starving.
@@ -613,7 +666,7 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     // each tentacle that reaches something.
     let mass = r * r;
     let hunts = t.hunt > 0.0;
-    let reach = Reach::new(pos, o.heading, r, t, cfg.feeding.body_contact);
+    let reach = Reach::new(pos, o.heading, r, t, &cfg.feeding);
     let mut prey: Option<(u32, f32)> = None;
     // A tentacle keeps hold of what it held last tick while that's still in its reach, so prey
     // is reeled in one at a time rather than swapped for whatever else is near; only free
@@ -632,6 +685,9 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         Some(k)
     };
     let mut push = Vec2::ZERO;
+    let latched = o.latch.map_or(NONE, |l| l.index);
+    let latch_size = cfg.symbiosis.max_radius;
+    let mut latch_radius = 0.0;
     ctx.grid.query(pos, reach.extent().max(r), 0.0, |e| {
         if e.index as usize == i {
             return true;
@@ -639,7 +695,17 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         let d = e.pos - pos;
         let dist2 = d.length_squared();
         let min = r + e.radius;
-        if dist2 < min * min {
+        // Bodies held together by a holdfast don't push each other apart.
+        let held = latched == e.index
+            || e.radius <= latch_size * r
+                && ctx.organisms[e.index as usize]
+                    .latch
+                    .is_some_and(|l| l.index as usize == i);
+        if dist2 < min * min && !held {
+            if t.anchor > 0.0 && r <= latch_size * e.radius && e.radius > latch_radius {
+                latch_radius = e.radius;
+                intent.latch = e.index;
+            }
             let dist = dist2.sqrt();
             let dir = if dist > 1e-4 {
                 d / dist
@@ -863,7 +929,7 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         intent.throttle = t.restlessness * 0.6;
         // Occasional random turns.
         if rng.chance(t.restlessness * 1.5 * cfg.time.dt) {
-            intent.heading = o.heading + rng.signed() * std::f32::consts::FRAC_PI_2;
+            intent.heading = onward + rng.signed() * std::f32::consts::FRAC_PI_2;
         }
         intent.activity = Activity::Wandering;
     }
@@ -876,6 +942,120 @@ struct ActCtx<'a> {
     terrain: &'a Terrain,
     time: f32,
     tick: u64,
+}
+
+/// Find where in the list the hosts of latched organisms are now, and let go of those that
+/// are gone (dead, or swallowed).
+fn find_latched_hosts(organisms: &mut [Organism]) {
+    let latched: Vec<(u32, u64, u32)> = organisms
+        .par_iter()
+        .enumerate()
+        .filter_map(|(i, o)| o.latch.map(|l| (i as u32, l.host, l.index)))
+        .collect();
+    let moved: Vec<(u32, u64)> = latched
+        .into_iter()
+        .filter(|&(_, host, index)| organisms.get(index as usize).is_none_or(|h| h.id != host))
+        .map(|(i, host, _)| (i, host))
+        .collect();
+    if moved.is_empty() {
+        return;
+    }
+    let wanted: std::collections::HashSet<u64> = moved.iter().map(|m| m.1).collect();
+    let found: std::collections::HashMap<u64, u32> = organisms
+        .par_iter()
+        .enumerate()
+        .filter(|(_, o)| wanted.contains(&o.id))
+        .map(|(i, o)| (o.id, i as u32))
+        .collect();
+    for (i, host) in moved {
+        let o = &mut organisms[i as usize];
+        match (found.get(&host), &mut o.latch) {
+            (Some(&index), Some(l)) => l.index = index,
+            _ => o.latch = None,
+        }
+    }
+}
+
+/// Organisms with a holdfast latch onto bigger ones they touch, and those latched are carried
+/// along on the outside of their hosts (which have just moved): pressed against the outline,
+/// holdfast inward, jostled along it by their neighbours. One that has outgrown its host lets
+/// go.
+fn carry_latched(
+    organisms: &mut [Organism],
+    intents: &[Intent],
+    terrain: &Terrain,
+    sea: f32,
+    config: &Config,
+) {
+    let (dt, largest) = (config.time.dt, config.symbiosis.max_radius);
+    let carried: Vec<(u32, Option<(Latch, Vec2, f32)>)> = organisms
+        .par_iter()
+        .zip(intents.par_iter())
+        .enumerate()
+        .filter_map(|(i, (o, intent))| {
+            let fresh = o.latch.is_none();
+            if fresh
+                && (intent.latch == NONE
+                    || o.anchored
+                    || o.dead.is_some()
+                    || o.pos.y > sea
+                    || intent.throttle >= 0.3)
+            {
+                return None;
+            }
+            let index = o.latch.map_or(intent.latch, |l| l.index);
+            let host = &organisms[index as usize];
+            if host.dead.is_some() || o.radius > largest * host.radius {
+                return (!fresh).then_some((i as u32, None));
+            }
+            let shape = BodyShape::new(host.traits.elongation, host.traits.segments);
+            let (hl, hw) = (shape.half_length, shape.half_width);
+            let rot = Vec2::from_angle(host.heading);
+            let into_host = Vec2::from_angle(-host.heading);
+            let mut l = o.latch.unwrap_or_else(|| {
+                let offset = into_host.rotate(o.pos - host.pos) / host.radius;
+                Latch {
+                    host: host.id,
+                    index,
+                    at: (offset.y / hw).atan2(offset.x / hl),
+                    offset,
+                    turn: wrap_angle(o.heading - host.heading),
+                }
+            });
+            // Its place on the outline, and the way out from there.
+            let place = |at: f32| {
+                let (sin, cos) = at.sin_cos();
+                let on = Vec2::new(hl * cos, shape.width_at(hl * cos) * sin);
+                (on, Vec2::new(cos / hl, sin / hw).normalize_or(Vec2::X))
+            };
+            let (_, out) = place(l.at);
+            let along = into_host.rotate(intent.push).dot(out.perp()) / host.radius;
+            l.at = wrap_angle(l.at + (0.3 * along).clamp(-0.05, 0.05));
+            let (on, out) = place(l.at);
+            let ease = 1.0 - (-6.0 * dt).exp();
+            let rest = on + out * (0.9 * o.radius / host.radius);
+            l.offset += (rest - l.offset) * ease;
+            let inward = (-out).to_angle() - o.traits.anchor_dir;
+            l.turn = wrap_angle(l.turn + wrap_angle(inward - l.turn) * ease);
+            let pos = host.pos + rot.rotate(l.offset) * host.radius;
+            Some((i as u32, Some((l, pos, wrap_angle(host.heading + l.turn)))))
+        })
+        .collect();
+    for (i, to) in carried {
+        let o = &mut organisms[i as usize];
+        let Some((latch, pos, heading)) = to else {
+            o.latch = None;
+            o.anchored = o.touching;
+            continue;
+        };
+        o.latch = Some(latch);
+        o.anchored = true;
+        o.heading = heading;
+        o.pos = pos;
+        o.pos.y = o.pos.y.min(sea - o.radius);
+        terrain.collide(&mut o.pos, &mut o.vel, o.radius);
+        o.vel = Vec2::ZERO;
+    }
 }
 
 fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
@@ -900,7 +1080,12 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     let r = o.radius;
     o.touching =
         t.uses_contact() && ctx.terrain.distance(o.pos) < 1.5 * r + cfg.parts.contact_margin;
-    let anchored = o.touching && t.anchor > 0.0 && intent.throttle < 0.3;
+    let holds_on = t.anchor > 0.0 && intent.throttle < 0.3;
+    if !holds_on {
+        o.latch = None;
+    }
+    // (Latched onto a bigger organism, it's carried along: `carry_latched`.)
+    let anchored = holds_on && (o.touching || o.latch.is_some());
     o.anchored = anchored;
     // Turning needs an organ to turn with (legs only while walking).
     let turn_rate = if o.touching {
@@ -937,7 +1122,9 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
         o.pos += o.vel * dt;
     } else if anchored {
         o.vel = Vec2::ZERO;
-        o.pos += intent.push * 0.3;
+        if o.latch.is_none() {
+            o.pos += intent.push * 0.3;
+        }
     } else {
         let grip = if o.touching { t.grip } else { 0.0 };
         let drift = Vec2::new(0.0, t.buoyancy * phys.buoyancy_speed * r.sqrt());
@@ -1563,6 +1750,7 @@ impl World {
 
     /// Rebuild derived state that isn't saved (decoded traits).
     fn after_load(&mut self) {
+        self.env.light.after_load(&self.terrain);
         for o in &mut self.organisms {
             o.traits = crate::traits::Traits::decode(&o.genome, &self.config);
             for i in &mut o.inclusions {
@@ -1742,6 +1930,8 @@ impl World {
             sort_spatially(&mut self.organisms);
         }
 
+        find_latched_hosts(&mut self.organisms);
+
         // 2. Grids and light. One parallel pass over the (large) organism structs builds a
         // compact entry array; everything else in this phase reads only that.
         self.organisms
@@ -1842,6 +2032,13 @@ impl World {
             .par_iter_mut()
             .zip(scratch.intents.par_iter())
             .for_each(|(o, intent)| act(o, intent, &act_ctx));
+        carry_latched(
+            &mut self.organisms,
+            &scratch.intents,
+            &self.terrain,
+            self.env.sea_level,
+            config,
+        );
 
         lap(&mut timings.act);
 
@@ -1974,6 +2171,7 @@ impl World {
                 color: [1.0, 0.7, 0.3],
                 tick: self.tick,
                 body: None,
+                burst: None,
             });
             self.log_at(
                 EventKind::Disaster,
@@ -2168,7 +2366,12 @@ impl World {
                     u.k_minerals = (fc.chemo_rate * t.chemo * r * dt).clamp(0.0, m_area);
                     let room = o.max_nutrients(config) - o.nutrients;
                     if t.uptake > 0.0 && room > 0.0 {
-                        let anchor = if o.anchored { cc.anchor_uptake } else { 1.0 };
+                        // (Only rock feeds it, not a body it's latched onto.)
+                        let anchor = if o.anchored && o.latch.is_none() {
+                            cc.anchor_uptake
+                        } else {
+                            1.0
+                        };
                         u.k_nutrients =
                             (cc.uptake_rate * t.uptake * r * t.uptake_area * anchor * dt)
                                 .clamp(0.0, m_area);
@@ -2460,6 +2663,7 @@ impl World {
                         hunter_radius: hunter.radius,
                         alive: u.strike.alive,
                     }),
+                    burst: None,
                 });
             } else if let Some((pos, radius)) = u.strike.fx {
                 fx.push(Fx {
@@ -2469,6 +2673,7 @@ impl World {
                     color: p.traits.color,
                     tick,
                     body: None,
+                    burst: None,
                 });
             }
         }
@@ -2504,7 +2709,7 @@ impl World {
                 jaws: o.traits.jaws,
             };
             let r = o.radius;
-            let reach = Reach::new(o.pos, o.heading, r, &o.traits, fc.body_contact);
+            let reach = Reach::new(o.pos, o.heading, r, &o.traits, fc);
             let mut gained = 0.0;
             if intent.carcass != NONE
                 && let Some(c) = self.carcasses.get_mut(intent.carcass as usize)
@@ -2532,6 +2737,7 @@ impl World {
                         color: c.color,
                         tick,
                         body: None,
+                        burst: None,
                     });
                 }
                 o.ate_tick = tick;
@@ -3359,7 +3565,7 @@ mod tests {
             let area = w.env.snow_nutrients.cell_area() as f64;
             (
                 w.env.snow_nutrients.total() * area,
-                w.env.nutrients.total() * area,
+                w.env.nutrients.total() * w.env.nutrients.cell_area() as f64,
             )
         };
         let (snow0, water0) = total(&world);
@@ -3501,10 +3707,11 @@ mod tests {
     }
 
     #[test]
-    fn mouths_eat_in_front_and_the_body_eats_poorly() {
+    fn mouths_eat_in_front_and_not_behind() {
         // A sessile hunter facing right biting large prey in front of it or against its back.
-        let bite = |behind: bool| {
+        let bite = |behind: bool, body: f32| {
             let mut world = empty_world();
+            world.config.feeding.body_contact = body;
             let h = world.config.world.height;
             let mut g = world.ancestor;
             g.0[gene::SIZE] = 0x60;
@@ -3525,12 +3732,144 @@ mod tests {
             world.step();
             world.find(id).map(|o| m0 - o.mass).unwrap_or(m0)
         };
-        let (front, back) = (bite(false), bite(true));
+        assert!(bite(false, 0.0) > 0.0, "eats in front");
+        assert_eq!(bite(true, 0.0), 0.0, "never from its back");
+        // The rules can let the whole body eat a little.
+        let (front, back) = (bite(false, 0.3), bite(true, 0.3));
         assert!(front > 0.0 && back > 0.0, "front {front} back {back}");
         assert!(
             back < front * 0.5,
             "the body eats poorly: front {front} back {back}"
         );
+    }
+
+    #[test]
+    fn the_mouth_eats_only_within_its_arc() {
+        let mut world = empty_world();
+        // A round cell and a long body.
+        for elongation in [0x00, 0xFF] {
+            let mut g = world.ancestor;
+            g.0[gene::ELONGATION] = elongation;
+            let t = crate::traits::Traits::decode(&g, &world.config);
+            let r = t.adult_radius;
+            let eats = |world: &World, degrees: f32| {
+                let reach = Reach::new(Vec2::ZERO, 0.0, r, &t, &world.config.feeding);
+                // Just touching the front of the head, at an angle from straight ahead.
+                let at = reach.head
+                    + Vec2::from_angle(degrees.to_radians()) * (reach.bite_reach + 0.9);
+                reach.touches(at, 1.0) > 0.0
+            };
+            world.config.feeding.mouth_arc = 90.0;
+            for (angle, expect) in
+                [(0.0, true), (40.0, true), (-40.0, true), (50.0, false), (-50.0, false), (180.0, false)]
+            {
+                assert_eq!(eats(&world, angle), expect, "at {angle}°");
+            }
+            world.config.feeding.mouth_arc = 180.0;
+            assert!(eats(&world, 80.0) && !eats(&world, 100.0), "a wider arc");
+            world.config.feeding.mouth_arc = 360.0;
+            assert!(eats(&world, 180.0), "all round");
+        }
+    }
+
+    #[test]
+    fn holding_on_makes_prey_harder_to_swallow() {
+        let mut world = empty_world();
+        let h = world.config.world.height;
+        let mut g = world.ancestor;
+        g.0[gene::SIZE] = 0x70;
+        g.0[gene::PHOTO] = 0x00;
+        g.0[gene::HUNT] = 0xFF;
+        let hunter = add(&mut world, g, Vec2::new(2000.0, h - 300.0));
+        let mut small = world.ancestor;
+        small.0[gene::SIZE] = 0x20;
+        small.0[gene::HUE] = 0xD0;
+        let prey = add(&mut world, small, Vec2::new(2000.0, h - 300.0));
+        // Right at its mouth.
+        let ahead = world.organisms[hunter].radius;
+        world.organisms[hunter].heading = 0.0;
+        world.organisms[prey].pos.x += ahead;
+        let mut swallowed = |anchored: bool| {
+            world.organisms[prey].anchored = anchored;
+            let (hunter, prey) = (&world.organisms[hunter], &world.organisms[prey]);
+            (0..200_000)
+                .filter(|&tick| strike(hunter, 0, prey, 1, &world.config, tick).engulf)
+                .count() as f32
+        };
+        let (free, held) = (swallowed(false), swallowed(true));
+        assert!(held > 0.0 && (free / held - 3.0).abs() < 0.4, "free {free}, held {held}");
+    }
+
+    /// A big sessile cell and a small one with a holdfast touching its side.
+    fn latch_pair(small: u8) -> (World, u64, u64) {
+        let mut world = empty_world();
+        let h = world.config.world.height;
+        let mut g = world.ancestor;
+        g.0[gene::SIZE] = 0xA0;
+        let host = add(&mut world, g, Vec2::new(2000.0, h - 400.0));
+        let mut g = with_part(world.ancestor, 0, PartKind::Holdfast, 0, 0xFF, 0);
+        g.0[gene::SIZE] = small;
+        let at = world.organisms[host].pos + Vec2::new(0.0, world.organisms[host].radius);
+        let rider = add(&mut world, g, at);
+        for o in &mut world.organisms {
+            o.repro_cooldown = 1e9;
+        }
+        let ids = (world.organisms[host].id, world.organisms[rider].id);
+        (world, ids.0, ids.1)
+    }
+
+    #[test]
+    fn holdfasts_latch_onto_much_bigger_organisms() {
+        let (mut world, host, rider) = latch_pair(0x10);
+        let ratio = world.find(rider).unwrap().radius / world.find(host).unwrap().radius;
+        assert!(ratio < world.config.symbiosis.max_radius, "small enough: {ratio}");
+        for _ in 0..120 {
+            world.step();
+        }
+        let o = world.find(rider).unwrap();
+        assert_eq!(o.latch.map(|l| l.host), Some(host), "latched on");
+        assert!(o.anchored);
+        // It goes where its host goes, turning with it, also across a save.
+        let bytes = rmp_serde::to_vec_named(&world).unwrap();
+        world = rmp_serde::from_slice(&bytes).unwrap();
+        world.after_load();
+        let from = world.find(host).unwrap().pos;
+        for _ in 0..200 {
+            let big = world.organisms.iter_mut().find(|o| o.id == host).unwrap();
+            big.pos.x += 1.0;
+            big.heading += 0.01;
+            world.step();
+        }
+        let (big, o) = (world.find(host).unwrap(), world.find(rider).unwrap());
+        assert!(big.pos.x > from.x + 150.0, "the host moved");
+        let gap = o.pos.distance(big.pos) / big.radius;
+        assert!((0.6..1.8).contains(&gap), "still on its outside: {gap}");
+        // The host dies: it's let go.
+        let i = world.organisms.iter().position(|o| o.id == host).unwrap();
+        world.organisms.remove(i);
+        world.step();
+        let o = world.find(rider).unwrap();
+        assert!(o.latch.is_none() && !o.anchored, "let go");
+    }
+
+    #[test]
+    fn holdfasts_only_latch_onto_much_bigger_organisms() {
+        let (mut world, host, rider) = latch_pair(0x70);
+        let ratio = world.find(rider).unwrap().radius / world.find(host).unwrap().radius;
+        assert!(ratio > world.config.symbiosis.max_radius && ratio < 1.0, "{ratio}");
+        for _ in 0..120 {
+            world.step();
+            assert!(world.find(rider).unwrap().latch.is_none());
+        }
+        // One that outgrows its host's limit lets go.
+        let (mut world, _, rider) = latch_pair(0x10);
+        for _ in 0..60 {
+            world.step();
+        }
+        assert!(world.find(rider).unwrap().latch.is_some());
+        world.config.symbiosis.max_radius = 0.01;
+        world.step();
+        assert!(world.find(rider).unwrap().latch.is_none(), "too big now");
     }
 
     #[test]
@@ -3549,7 +3888,7 @@ mod tests {
             t.grasps[0]
         );
         let r = t.adult_radius;
-        let reach = Reach::new(Vec2::ZERO, 0.0, r, &t, 0.3);
+        let reach = Reach::new(Vec2::ZERO, 0.0, r, &t, &world.config.feeding);
         let out = r * (1.0 + t.grasps[0].radius * 0.8);
         let (left, right) = (Vec2::new(0.0, out), Vec2::new(0.0, -out));
         assert_eq!(reach.grasping(left, 1.0), 1, "grabbed on its side");
@@ -3564,15 +3903,16 @@ mod tests {
     #[test]
     fn tentacles_pull_food_around_to_the_mouth() {
         // Large prey held just behind a sessile hunter gets dragged around to its mouth.
-        let run = |tentacles: bool| {
+        // (`tentacle`: which way it points, in 32nds of a turn.)
+        let run = |tentacle: Option<u8>| {
             let mut world = empty_world();
             let h = world.config.world.height;
             let mut g = world.ancestor;
             g.0[gene::SIZE] = 0x60;
             g.0[gene::PHOTO] = 0x00;
             g.0[gene::HUNT] = 0xFF;
-            if tentacles {
-                g = with_part(g, 0, PartKind::Tentacle, 2, 0xFF, 16);
+            if let Some(dir) = tentacle {
+                g = with_part(g, 0, PartKind::Tentacle, 2, 0xFF, dir);
             }
             let pos = Vec2::new(2000.0, h - 300.0);
             let hunter = add(&mut world, g, pos);
@@ -3589,16 +3929,16 @@ mod tests {
             for o in &mut world.organisms {
                 o.repro_cooldown = 1e9;
             }
-            for _ in 0..90 {
+            for _ in 0..180 {
                 world.step();
             }
             world.find(id).map(|o| m0 - o.mass).unwrap_or(m0)
         };
-        let (with, without) = (run(true), run(false));
-        assert!(
-            with > 3.0 * without,
-            "tentacles bring it to be eaten: {with} vs {without}"
-        );
+        assert_eq!(run(None), 0.0, "nothing behind it gets eaten without");
+        for dir in [4, 8, 12, 16, 20, 24, 28] {
+            let eaten = run(Some(dir));
+            assert!(eaten > 3.0, "a tentacle toward {dir}/32 brings it to be eaten: {eaten}");
+        }
     }
 
     #[test]
@@ -3722,6 +4062,27 @@ mod tests {
     }
 
     #[test]
+    fn a_body_with_nowhere_to_go_keeps_still() {
+        // Its organs push it sideways: with nothing to swim to it doesn't turn round and round.
+        let mut world = empty_world();
+        let h = world.config.world.height;
+        let mut g = with_part(world.ancestor, 0, PartKind::Flagellum, 0, 0xFF, 8);
+        g.0[gene::RESTLESSNESS] = 0;
+        for k in 0..drive::COUNT {
+            g.0[gene::DRIVES + k] = 0x80;
+        }
+        let i = add(&mut world, g, Vec2::new(2000.0, h - 300.0));
+        let t = &world.organisms[i].traits;
+        assert!(t.turn_rate > 0.0 && t.move_axis.abs() > 0.5);
+        let heading = world.organisms[i].heading;
+        for _ in 0..60 {
+            world.step();
+        }
+        let turned = wrap_angle(world.organisms[i].heading - heading);
+        assert!(turned.abs() < 1e-3, "turned {turned}");
+    }
+
+    #[test]
     fn organs_set_which_way_a_body_can_move() {
         // Flagella pointing up and down: it swims up without facing up.
         let mut world = empty_world();
@@ -3729,7 +4090,15 @@ mod tests {
         let mut g = with_part(world.ancestor, 0, PartKind::Flagellum, 1, 0xFF, 8);
         g.0[gene::BUOYANCY] = 0x80;
         g.0[gene::DRIVES + drive::WARMTH] = 0xFF; // the water is warmer up
-        let i = add(&mut world, g, Vec2::new(2000.0, h - 1500.0));
+        // (Away from the vents, whose warmth it would swim to.)
+        let vents: Vec<Vec2> = world.env.vents.iter().map(|v| v.pos).collect();
+        let far = |x: f32| vents.iter().map(|v| (v.x - x).abs()).fold(f32::MAX, f32::min);
+        let x = (10..80)
+            .map(|k| k as f32 * 100.0)
+            .filter(|&x| world.terrain.floor_at(x) < h - 2000.0)
+            .max_by(|&a, &b| far(a).total_cmp(&far(b)))
+            .unwrap();
+        let i = add(&mut world, g, Vec2::new(x, h - 1500.0));
         for _ in 0..60 {
             world.step();
         }

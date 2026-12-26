@@ -730,10 +730,12 @@ fn abilities(world: &World, o: &Organism) -> Vec<String> {
         out.push("Can't turn".into());
     }
     if t.anchor > 0.0 {
-        out.push(if o.anchored {
+        out.push(if o.latch.is_some() {
+            "Latched onto a bigger organism".into()
+        } else if o.anchored {
             "Anchored to rock".into()
         } else {
-            "Anchors when it touches rock".into()
+            "Anchors to rock, or to much bigger organisms, when it touches them".into()
         });
     } else if t.grip > 0.05 {
         out.push(format!("Grips rock ({:.0}%)", t.grip * 100.0));

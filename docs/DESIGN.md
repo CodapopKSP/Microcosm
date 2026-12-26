@@ -21,7 +21,7 @@ The world's size and terrain come from a **map**: a file in `configs/maps/`. The
 | Sunlit surface | Most light; warm; phototrophs bloom and shade each other |
 | Twilight / open water | Light fades exponentially with depth; hunters and drifters |
 | Deep / seafloor | Dark and cold; detritus ("marine snow") settles into sediment |
-| Vents | Point sources on the seafloor: hot, mineral-rich, oxygen-free. Two are permanent parts of the terrain (below); three more open and die on the deep floor over hours. 35% of each vent's minerals seep out over 240 u around its base; the rest rise in a plume. Plumes rise at 4 u/s all the way up; the shallow shelf vent's (about 850 deep) still reaches the surface with roughly 40% of its minerals, while deep vents' plumes mostly fade on the way. |
+| Vents | Point sources on the seafloor: hot, mineral-rich, oxygen-free. Two are permanent parts of the terrain (below); three more open and die on the deep floor over hours. 50% of each vent's minerals seep out over 240 u around its base; the rest rise in a plume. Plumes rise at 4 u/s all the way up; the shallow shelf vent's (about 850 deep) still reaches the surface with roughly 40% of its minerals, while deep vents' plumes mostly fade on the way. |
 | Shelf | A shallow region where the seafloor itself is sunlit |
 | Mountain and basin | Past the shelf a rugged mountain (ridges, shoulders and crags) rises above sea level, and beyond it lies a basin of water (about 1,100 deep) that it cuts off from the ocean. Nothing lives there at the start: ancestors, random vents and events stay in the ocean. Reaching it is for later (see `docs/IDEAS.md`) |
 | Permanent vents | One inside a cave on the shelf near the cliff's edge (the cave nearest a fixed spot; made if there isn't one), opening upward in a wide V to the water above, with a short passage joining the little cave to its left. Beside the vent, out of its plume and a little above it, a flat **warm ledge** (about 43 °C at its near end, mid-20s at its far end, rich in minerals seeping out) where chemotrophs can live without being cooked at the vent itself (55 °C); a short passage joins it to the vent. One on a small ledge partway down the cliff (about 2,250 deep), with the cliff bulging out below the ledge rather than falling in one even slope. Winding tunnels branch up from the cliff vent through the rock into both caves |
@@ -38,11 +38,11 @@ Fields live on coarse grids and are what organisms sense and consume.
 | **Light** | 16 u | Sun at the surface (day/night × season) | Water attenuation (halves every ~400 u), absorption by bodies, rock |
 | **Temperature** | 64 u | Surface temperature (season × climate), cold depths, hot vents | — (recomputed) |
 | **Minerals** | 32 u | Vents; decaying detritus (more without oxygen) | Chemotroph and sulfur-photosynthesis uptake; slow precipitation; diffusion |
-| **Detritus** | 32 u | Small corpses, uneaten meal leftovers, decaying large corpses, fermentation waste | Scavenger uptake; decay (using oxygen); sinks and settles on the floor |
+| **Detritus** | 16 u | Small corpses, uneaten meal leftovers, decaying large corpses, fermentation waste | Scavenger uptake; decay (using oxygen); sinks and settles on the floor |
 | **Oxygen, CO₂** | 32 u | Photosynthesis (O₂), breathing, fermentation and rot (CO₂), the air, vents (CO₂) | Breathing and rot (O₂), photosynthesis (CO₂), vents (O₂), the air |
 | **Nutrients** | 32 u | Deep water, marine snow rotting (wherever it has sunk to), excretion, vents, upwelling | Uptake by organisms |
-| **Snow nutrients** | 32 u | Dead bodies' nutrients, bound in the marine snow | Sink with the detritus and are released into the water as it rots (the biological pump) |
-| **Toxin** | 32 u | Toxic organisms | Breaks down (half-life ~35 s) |
+| **Snow nutrients** | 16 u | Dead bodies' nutrients, bound in the marine snow | Sink with the detritus and are released into the water as it rots (the biological pump) |
+| **Toxin** | 32 u | Toxic organisms | Breaks down (half-life ~14 s) |
 
 All the chemistry is described in §4.
 
@@ -75,13 +75,13 @@ A genome is **72 bytes** in ten lettered chromosomes. **Every byte is one gene**
 | **D** Diet | D0 | Photosynthesis | Pigment absorptance | 0.3 c |
 | | D1 | Chemosynthesis | Mineral uptake | 0.3 c |
 | | D2 | Scavenging | Detritus / carcass uptake | 0.3 c |
-| | D3 | Hunting | Attacking, engulfing and digesting live prey | 0.4 c |
+| | D3 | Hunting | Attacking, engulfing and digesting live prey | 0.3 c |
 | **G** Chemistry | G0 | Respiration | Share of needs met by breathing oxygen (the rest is fermented) | — |
 | | G1 | Oxygenic | Share of photosynthesis that uses CO₂ and releases O₂ (the rest uses minerals) | — |
 | | G2 | Nutrient uptake | Nutrient uptake from the water | 0.2 f |
 | | G3 | N-fixation | Makes nutrients from energy | 0.2 f |
 | | G4 | Toxin | Leaks poison into the water; poisonous to eat (below `06`: none) | 0.3 f |
-| | G5 | Resistance | Ignores up to 90% of toxins | 0.3 f |
+| | G5 | Resistance | Ignores up to 90% of toxins | 0.2 f |
 | **H** Health | H0 | Regeneration | 0.2–5% of max HP per second (1.5 energy per HP) | 0.2 f |
 | | H1 | Toughness | Max HP = (0.3 + 1.7 f) × mass | 0.3 f |
 | **N** Nature | N0–N8 | Drives | Signed: `80` = 0, full strength (±1) from `C0` toward / `40` away. See §6 | — |
@@ -94,7 +94,7 @@ A genome is **72 bytes** in ten lettered chromosomes. **Every byte is one gene**
 | | T1 | Tolerance | ±1–15 °C | 0.4 f |
 | **S** Symbiosis | S0 | Resist digestion | Chance of surviving being swallowed whole, to live inside the hunter: 15% × f × (1 − the hunter's S3). See §5 | 0.15 f |
 | | S1 | Share | Living inside a host: the share of what it makes, and of the nitrogen it fixes, that it gives the host | — |
-| | S2 | Take | Living inside a host: draws up to 4 f × its own basal upkeep per second from the host's reserves | — |
+| | S2 | Take | Living inside a host: draws up to 2 f × its own basal upkeep per second from the host's reserves | — |
 | | S3 | Digest | As a host: digests what lives inside it, a 5% × f × (1 − its S0) chance per second | 0.15 f |
 
 \* **Upkeep** terms add to a multiplier on basal metabolism: `U = 1 + Σ upkeep`. A do-nothing blob is cheap; every capability has a running cost.
@@ -106,10 +106,10 @@ There are no "animal" or "plant" genes. What an organism takes from and gives to
 With `x_i` the four diet genes as fractions, each diet is weakened by the investment in the others:
 
 ```
-c_i = x_i × (1 − 0.4 × Σ_{j≠i} x_j)
+c_i = x_i × (1 − 0.5 × Σ_{j≠i} x_j)
 ```
 
-With the default penalty of 0.4, a specialist (one gene only) gets `c = x`. Taking up a second diet is gradual: a small second gene works linearly and costs the main diet a little. But true generalists lose overall: two full diets give 0.6 each (1.2 total, where two specialists would have 2). **Each pair of diets can also have a penalty of its own** (`photo_chemo_penalty`, `photo_scavenge_penalty`, `photo_hunt_penalty`, `chemo_scavenge_penalty`, `chemo_hunt_penalty`, `scavenge_hunt_penalty`): each of the two is multiplied by a further 1 − penalty × the other's gene. By default only photosynthesis with scavenging has one, 0.2 (chloroplasts and feeding surfaces compete for the cell's surface), so the easy, passive 50/50 mix of the two (0.8 total) drops to about 0.72. The other five are 0. Upkeep is charged on **capability**, not on the raw gene, so a weak unused diet gene is cheap. It drifts as cryptic variation until the environment makes it useful — one of the main routes to **exaptation**.
+With the default penalty of 0.5, a specialist (one gene only) gets `c = x`. Taking up a second diet is gradual: a small second gene works linearly and costs the main diet a little. But true generalists lose overall: two full diets give 0.5 each (1 total, where two specialists would have 2). **Each pair of diets can also have a penalty of its own** (`photo_chemo_penalty`, `photo_scavenge_penalty`, `photo_hunt_penalty`, `chemo_scavenge_penalty`, `chemo_hunt_penalty`, `scavenge_hunt_penalty`): each of the two is multiplied by a further 1 − penalty × the other's gene. By default only photosynthesis with scavenging has one, 0.1 (chloroplasts and feeding surfaces compete for the cell's surface), so the easy, passive 50/50 mix of the two (0.75 total) drops to about 0.71. The other five are 0. Upkeep is charged on **capability**, not on the raw gene, so a weak unused diet gene is cheap. It drifts as cryptic variation until the environment makes it useful — one of the main routes to **exaptation**.
 
 ### Example: the ancestor
 
@@ -141,7 +141,7 @@ Applied independently to each gene of each offspring:
 - Values clamp at `00` and `FF`.
 - A part's **type** byte doesn't step: it gains or loses symmetry (single → pair → ring). Its kind never jumps.
 - A part's **form** byte walks it toward a related kind (see §3): each mutation moves it about an eighth of the way, forward or back (4, 8 or 16 of 64 steps). Only a part that hasn't started changing picks a new path, so it never jumps from one half-made form to another. Past the end of its path it becomes the other kind, and its path leads back.
-- Whole parts: **duplication** (0.3% per offspring: a part is copied into an empty slot, often to a new place), **deletion** (0.4%), and **new parts** (0.5%: a random kind grows in an empty slot from its leftover bytes; a slot that has never held a part starts at a random place and angle, since its all-zero bytes would put every new part at the very front).
+- Whole parts: **duplication** (0.25% per offspring: a part is copied into an empty slot, often to a new place), **deletion** (0.5%), and **new parts** (0.5%: a random kind grows in an empty slot from its leftover bytes; a slot that has never held a part starts at a random place and angle, since its all-zero bytes would put every new part at the very front).
 - **Diet shifts** (0.5% per offspring): 30–60% of one diet gene's investment jumps to another diet in one step. Mixed diets are worse than both of their neighbours, so walking from one way of living to another (photosynthesis plus scavenging to photosynthesis plus hunting) means crossing a dip; a shift jumps it.
 
 Low mutation rates keep lineages coherent, so species persist and drift is visible. Deleted parts leave their size and placement bytes behind as cryptic variation that a later part can reuse.
@@ -172,7 +172,7 @@ Symmetry and repetition multiply a part: a pair of legs on every segment of a 4-
 | Fin | Swimming across its axis (fins on the sides row forward) and turning | Best for larger bodies |
 | Tail fluke | Powerful swimming away from where it points | Best for larger bodies; points back to push forward |
 | Leg | Rowing through open water and walking on rock, both across its axis (legs pointing down move forward), like a copepod's; grip against currents | Walks faster than it rows; turns best while walking |
-| Holdfast | Anchors to rock on contact; draws extra nutrients there | Anchored organisms can't be moved by currents |
+| Holdfast | Anchors to rock on contact (drawing extra nutrients there), or latches onto the outside of a much bigger organism | Anchored organisms can't be moved by currents, and are 3× harder to swallow whole |
 | Stalk | Raises whatever is attached to its tip | Parts on a stalk work 30% better. Almost free: next to no upkeep, drag or mass |
 | Eye | Widens sight all round: light, other organisms, carcasses | Bigger = farther; costs the same as an antenna |
 | Antenna | Widens smell all round: minerals, oxygen, marine snow, temperature | Bigger = farther, by as much as an eye does for sight |
@@ -208,7 +208,7 @@ A part partway along does both kinds' jobs, by its share of each (a part 40% of 
 **What parts add up to.** At birth the parts are laid out on the body and summed into plain numbers, so the per-tick simulation never looks at parts again:
 
 - **Swimming is directional.** A movement organ doesn't push the body one fixed way; it *enables* movement along certain directions relative to the body. A flagellum or tail fluke pushes the body away from the side it's on, tentacles allow a little movement along their own axis (either way), and fins, cilia and legs row or step across their axis. So a flagellum trailing behind drives the body forward, one at the front drives it tail-first, a pair pointing up and down lets it rise and sink, and fins on the sides row it forward. Each organ's thrust also depends on its size and how well it suits the body's size. Swimming in each of eight body-relative directions = 1 − e^(−thrust / drag); every part adds drag, and long bodies have little drag lengthwise but a lot sideways. Max speed = swimming × 20 × √radius.
-- **Moving and facing.** Each tick an organism moves in whichever direction its organs allow that gets it closest to where it wants to go, and turns so that its best direction points there. Forward swimmers face their target; a body that swims best sideways travels sideways.
+- **Moving and facing.** Each tick an organism moves in whichever direction its organs allow that gets it closest to where it wants to go, and turns so that its best direction points there. Forward swimmers face their target; a body that swims best sideways travels sideways. With nowhere to go it doesn't turn.
 - **Turning** needs an organ to turn with: fins, cilia, flagella, flukes and tentacles, or legs while walking on rock. A body without one keeps its orientation forever. Long and segmented bodies turn more slowly.
 - **Walking** speed from legs, **grip** from legs, tentacles and holdfasts, **anchoring** from holdfasts. Only organisms with such parts check whether they touch rock.
 - **Senses**: two radii, each the same in every direction. Eyes add to sight, antennae to smell.
@@ -238,7 +238,7 @@ The water carries oxygen, CO₂, nutrients and toxin, alongside minerals and det
 
 So aerobes are cheap to run but die in dead zones; fermenters live anywhere oxygen is scarce but pay more; a mix pays a little more everywhere.
 
-**Nutrients.** Building a unit of body mass takes one unit of nutrients. Organisms store up to their body mass in nutrients, take them up from the water (Uptake × radius × frond surface × concentration; ×3 while anchored by a holdfast), fix them at an energy cost (N-fixation, hampered by oxygen), or eat them in other bodies. A parent pays for each child's body and a starting store. When an organism is eaten, its nutrients go to the eater. When it dies, they go into its carcass, and as carcasses and small bodies rot, into the **marine snow**, which sinks and releases them deep down as it rots: the **biological pump**. So blooms strip the sunlit water of nutrients and the deep fills up, until upwellings, vents and slow mixing bring them back; upwellings cause blooms. What a living body excretes stays where it is, so animals that eat and excrete near photosynthesizers fertilize them.
+**Nutrients.** Building a unit of body mass takes one unit of nutrients. Organisms store up to their body mass in nutrients, take them up from the water (Uptake × radius × frond surface × concentration; ×16 while anchored to rock by a holdfast), fix them at an energy cost (N-fixation, hampered by oxygen), or eat them in other bodies. A parent pays for each child's body and a starting store. When an organism is eaten, its nutrients go to the eater. When it dies, they go into its carcass, and as carcasses and small bodies rot, into the **marine snow**, which sinks and releases them deep down as it rots: the **biological pump**. So blooms strip the sunlit water of nutrients and the deep fills up, until upwellings, vents and slow mixing bring them back; upwellings cause blooms. What a living body excretes stays where it is, so animals that eat and excrete near photosynthesizers fertilize them.
 
 **Toxins.** Toxic organisms leak toxin that spreads and breaks down within a minute or so. It damages organisms in proportion to its concentration (small bodies suffer more), so it only matters in blooms of producers: red tides. The toxin carries the producers' hue, and organisms of that hue are immune: producers, their kin, and look-alikes. Resistance ignores up to 90%. Eating toxic prey poisons the hunter.
 
@@ -274,18 +274,18 @@ needs     = (basal + movement) × breathing/fermentation cost (§4)
 |------|----------|-------------|
 | Photosynthesis | Share of light absorbed in the organism's light cell(s) (§1), limited by CO₂ or minerals (§4) | Width × frond span (big photosynthesizers need fronds) |
 | Chemosynthesis | Uptake from the mineral field: `20 × c × radius × concentration`, depleting it | Perimeter (favors small) |
-| Scavenging | Uptake from the detritus field, `12 × c × radius × (1 + filter) × concentration` (intercepting falling marine snow), plus a filter-feeding bonus when swimming; eating large carcasses at the mouth or body (tentacles drag them there) | Width; width × speed when swimming |
+| Scavenging | Uptake from the detritus field, `12 × c × radius × (1 + filter) × concentration` (intercepting falling marine snow), plus a filter-feeding bonus when swimming; eating large carcasses in front of the mouth (tentacles drag them there) | Width; width × speed when swimming |
 | Hunting | See below | Size, jaws |
 
-**Hunting.** When a non-kin organism touches the hunter's **mouth** (a circle at the front of its head: most of the front half of a round cell, only the nose of a long body). Food that only touches the rest of the body is eaten at 30% of the rate, so facing your food pays:
+**Hunting.** A hunter eats non-kin organisms it touches in front of its **mouth**: food whose center lies within an arc of 90° (`feeding.mouth_arc`), centred on its heading and measured from the middle of the head's rounded front (the center of a round cell, near the nose of a long body). Nothing is eaten beside or behind it, so it has to face its food (`feeding.body_contact`, 0 by default, lets the rest of the body eat at a share of the rate):
 
-- **Tentacles** each grab one prey or carcass within reach of their base (their own length) and drag it toward the mouth at `12 × pull × √radius` units/s (pull grows with the tentacle's size), shared by mass: small prey is reeled in, while big prey mostly pulls the hunter to it (an anchored hunter doesn't budge). A predator with eight tentacles can hold eight prey. Nothing is eaten until it reaches the mouth or body.
+- **Tentacles** each grab one prey or carcass within reach of their base (their own length) and drag it toward the mouth, round the side of the body if need be, at `10 × pull × √radius` units/s (pull grows with the tentacle's size), shared by mass: small prey is reeled in, while big prey mostly pulls the hunter to it (an anchored hunter doesn't budge). A predator with eight tentacles can hold eight prey. Nothing is eaten until it's in front of the mouth.
 
-- **Engulf** if the prey's radius is ≤ 60% of the hunter's: the prey dies instantly, with the chance per second reduced by the prey's armor on the side it's attacked from. The hunter's spikes don't matter, but the **prey's** spikes hurt the hunter.
+- **Engulf** if the prey's radius is ≤ 60% of the hunter's: the prey dies instantly, with the chance per second reduced by the prey's armor on the side it's attacked from, and 3× lower (`feeding.anchor_engulf_resist`) for prey holding on by a holdfast, to rock or to a bigger organism. The hunter's spikes don't matter, but the **prey's** spikes hurt the hunter.
 - Otherwise **bite**: the hunter tears off `0.3 × c_hunt × (0.2 + 1.8 × jaws) × radius²` of the prey's mass per second, reduced by the prey's armor on the side it's bitten. Bitten prey shrink and lose HP, and must regrow. The prey's spikes on that side reflect damage.
 - Hunting capability below 5% does nothing (trace genes from drift don't bite).
 - The hunter assimilates **80% × (0.4 + 0.6 c_hunt)** of the prey's body energy (1 per unit mass, plus the prey's reserves), proportionally to damage dealt, and all of its nutrients. Anything it can't store becomes detritus (energy) or is excreted (nutrients).
-- Toxic prey poisons the hunter: damage = 0.8 × prey toxin × mass eaten × (1 − resistance).
+- Toxic prey poisons the hunter: damage = 0.6 × prey toxin × mass eaten × (1 − resistance).
 
 Energy moves up the food chain with losses, so predators are rarer than prey, and populations can oscillate.
 
@@ -329,7 +329,7 @@ Something swallowed whole can survive inside its hunter, and from there help it,
 - **Share and take.** It gives the host `S1` of what it makes, and `S1` of the nitrogen it fixes, and draws `2 × S2 × its basal upkeep` per second from the host's reserves (as far as they go). So a sharing alga feeds its host, a sharing nitrogen fixer feeds it nutrients (as cyanobacteria inside diatoms do), and a taker drains it; the inspector shows the flows each way. It fixes only what it and its host have room to store.
 - **Digestion.** A host digests each inclusion with chance `0.05 × S3 × (1 − S0)` per second, gaining its body's energy (80%) and nutrients. One that dies inside of anything else (starving, old age) is absorbed the same way.
 - **Handed down.** When a host buds, each inclusion goes with one of its offspring or stays, at random (every body equally likely). It only goes with an offspring it fits inside by the same rules; otherwise it stays. A lineage passed down this way does well exactly when its hosts do, so selection favours sharing.
-- **Breeding and bursting out.** An inclusion ready to divide buds inside the host while there's room. When there isn't, its offspring **burst out** into the water as free-living organisms, and the host loses `0.75 × (mass that burst out ÷ its own mass)` of its HP; it can die of it (counted as disease). Takers grow fast, fill their host and burst often; sharers grow slowly and mostly travel with their hosts. This is the virulence trade-off: lineages that spread from host to host should get nastier, lineages passed from parent to child friendlier.
+- **Breeding and bursting out.** An inclusion ready to divide buds inside the host while there's room. When there isn't, its offspring **burst out** into the water as free-living organisms, and the host loses `0.75 × (mass that burst out ÷ its own mass)` of its HP; it can die of it (counted as disease). They leave side by side through the wall nearest their parent; the viewer shows the wall bulge, tear and heal over about 2 seconds (purely visual: they're already outside). Takers grow fast, fill their host and burst often; sharers grow slowly and mostly travel with their hosts. This is the virulence trade-off: lineages that spread from host to host should get nastier, lineages passed from parent to child friendlier.
 - **Escaping.** When a host dies, its inclusions get out into the water. If it was swallowed whole, each instead gets its own chance of surviving inside the hunter (else it's digested along with it).
 - **Costs.** Resisting digestion and digesting each cost 0.15 f upkeep, so neither is worth carrying until there's something to resist or digest. An inclusion's parts are useless inside, but still cost upkeep, so lineages that stay inside should lose them.
 
@@ -340,6 +340,7 @@ The first time a named species breeds inside a host, the event log says so. Acts
 - Swimming: the organism turns (if it has an organ to turn with, limited by its turn rate) and moves at `throttle × speed` in the best direction its organs allow (§3). Small organisms stop instantly (low Reynolds number); large ones coast.
 - Walking: organisms with legs that touch rock or the seafloor move at their walking speed (if faster than swimming), and grip resists the current and buoyancy.
 - Anchoring: an organism with a holdfast that touches rock and isn't swimming off stays put. Anchored offspring settle next to their parents: reefs and kelp forests.
+- Latching on: a holdfast also holds onto the outside of a bigger organism it touches, if its own radius is at most 15% of that one's (`symbiosis.max_radius`, as for living inside). It's carried along on the outline, holdfast inward, until it swims off, outgrows the limit, or the bigger one dies. The two don't push each other apart, and it gets none of rock's extra nutrients.
 - **Buoyancy** gives a vertical drift proportional to √radius. **Brownian jitter** affects only tiny organisms. **Currents** carry everything: large slow gyres, plus eddies in the upper 450 units (curl noise, so the flow neither piles up nor empties out).
 - Overlapping organisms push each other apart by mass. Rocks are solid.
 
@@ -365,7 +366,7 @@ Motile organisms (anything that can swim or walk) steer by a weighted sum of **d
 - When nothing is sensed, restlessness (N9) sets a cruising throttle and random turning.
 - There are two **senses**, and neither has a direction: what an organism detects is within that sense's radius, all round. **Sight** covers light (lures included), other organisms and carcasses, and is widened by eyes. **Smell** covers minerals, oxygen, detritus and temperature, and is widened by antennae. Everyone sees and smells 4 body radii around, without organs. Each eye or antenna widens its own radius, never the other, by its size (a stalk raises it 30%), up to +16 radii (`parts.sense_range`; a pair of full-size ones gives most of it). A part partway from eye to antenna adds to both, by its share of each. (Crowding is touch: 3 body radii, whatever the organs.) Fields (light, water chemistry, temperature) are compared across their sense's radius to find which way is better; bodies and carcasses are noticed anywhere in sight. Only individuals at least ~1/8 of the organism's own size are picked out — a whale doesn't track single bacteria; it swims toward dense food fields instead.
 - **Lures** count as light: anything with a positive light drive swims toward them.
-- **Kin** = the same species. Hunters spare their own species unless they're hungry (below half-full reserves they turn cannibal); a look-alike of another species is prey.
+- **Kin** = the same species. Hunters spare their own species unless they're hungry (below 40% reserves they turn cannibal); a look-alike of another species is prey.
 
 Examples of what the drives can produce: phototaxis (+Light), vent-seeking (+Minerals, +Warmth), hunting (+Smaller), fleeing (−Larger), schooling (+Kin), mats and clumps (+Crowding) or spacing out (−Crowding). There's no drive to swim up or down: bodies float or sink by buoyancy, and the light drive finds the light.
 
@@ -391,8 +392,8 @@ Examples of what the drives can produce: phototaxis (+Light), vent-seeking (+Min
 | Day/night, seasons | Day 10 min; season 15 min (1.5 days); year 1 h | Pulses of light and temperature: reserves, and strategies that last the night, pay off |
 | Climate | Days | Global temperature drifts ±8 °C: range shifts, temperature specialists rise and fall |
 | Vent lifecycle | Hours | Vents flare, fade and die; new ones open elsewhere. Colonization and founder effects |
-| **Upwelling** | ~every 1.5 h | Minerals and nutrients well up into the sunlit water for 30 min: blooms, and a surface bonanza for chemotrophs and mixotrophs |
-| **Plague** | ~every 8 h | Strikes the most common species (only if it holds ≥35% of all life); ~70% of its members die over 10 min. Kill-the-winner keeps any one species from taking over |
+| **Upwelling** | ~every 30 min | Minerals and nutrients well up into the sunlit water for 30 min: blooms, and a surface bonanza for chemotrophs and mixotrophs |
+| **Plague** | off by default | Strikes the most common species (only if it holds ≥35% of all life); ~70% of its members die over 10 min. Kill-the-winner keeps any one species from taking over |
 | **Rock wall** | ~every 30 h | A wall rises from the seafloor to the surface over about 6 minutes and splits the ocean in two for ~20 h, then sinks. Separated populations drift apart genetically (allopatric speciation), then meet again |
 | **Meteor impact** | ~every 48 h | Kills everything within 700 units, releases minerals, and dims the sun by up to 70% for ~4 days (an impact winter) |
 | **Extinction is final** | Always | If everything dies, nothing is reseeded: the world goes on empty, and the log says "The last species has gone extinct. Life has ceased in this world." |

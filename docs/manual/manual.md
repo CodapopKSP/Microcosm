@@ -30,7 +30,7 @@ The same map can be used with any world seed. The seed decides everything else: 
 | Deep floor | 4,200–5,850 | Six fixed points where temporary vents open |
 | Cliff | 500–4,600 | The steep wall at the right of the open ocean (x ≈ 11,000–12,500), from the deep floor up to the shelf. A permanent vent sits on it about 2,240 units down. |
 | Shelf | 480–910 | A rock shelf from x ≈ 12,500 to 16,500 under 480 to 910 units of water, which gets about 20–45% of the surface light. A permanent vent sits in a hollow in its floor, about 850 units down. |
-| Caves | in the rock | Hollow chambers and tunnels. Their water is dark and keeps filling with detritus and nutrients: a home for scavengers that do without oxygen. Narrow entrances keep large bodies out. |
+| Caves | in the rock | Hollow chambers and tunnels. Their water is dark and keeps filling with detritus: a home for scavengers that do without oxygen. Narrow entrances keep large bodies out. |
 
 ![The ocean from the side. Each dot is an organism; most live in the sunlit water at the top. The glows on the deep floor are vents.](figures/shot-world.jpg)
 
@@ -56,7 +56,7 @@ Lures (a body part) also give off light. To organisms, lure light counts the sam
 
 ## Temperature
 
-Surface water is 20 °C on average, plus the season (±6 °C), the climate drift (up to ±8 °C) and greenhouse warming. Below the surface the temperature falls toward 4 °C, closing about two thirds of the gap by 700 units down. Vents heat the water around them by up to 45 °C, fading over about 260 units.
+Surface water is 20 °C on average, plus the season (±6 °C), the climate drift (up to ±8 °C) and greenhouse warming. Below the surface the temperature falls toward 4 °C, closing about two thirds of the gap by 700 units down. Vents heat the water around them by up to 45 °C, fading over about 300 units.
 
 ![The usual conditions at each depth. Organisms change the water constantly; these are the profiles the water returns to when left alone.](figures/chart-depth.svg)
 
@@ -84,11 +84,11 @@ The water carries eight substances, each stored on a grid of cells. Organisms se
 | Light | 16 units | The sun, lures | Water, bodies, rock |
 | Temperature | 64 units | Surface, depth, vents | — (recomputed every second) |
 | Minerals | 32 units | Vents, rotting detritus, meteor impacts, upwellings | Chemosynthesis, sulfur photosynthesis, slow precipitation |
-| Detritus | 32 units | Corpses, uneaten scraps, fermentation waste, caves | Scavengers, rotting |
+| Detritus | 16 units | Corpses, uneaten scraps, fermentation waste, caves | Scavengers, rotting |
 | Oxygen | 32 units | Photosynthesis, the air | Breathing, rotting, vents |
 | CO₂ | 32 units | Breathing, fermenting, rotting, vents | Photosynthesis, the air |
 | Nutrients | 32 units | Deep water, rotting marine snow, excretion, vents, upwellings | Uptake by organisms |
-| Toxin | 32 units | Toxic organisms | Breaks down (half-life about 35 s) |
+| Toxin | 32 units | Toxic organisms | Breaks down (half-life about 14 s) |
 
 All of them spread (diffuse) through the water. Rock cells hold nothing.
 
@@ -202,7 +202,7 @@ The diet genes are explained in *Feeding*.
 | G2 | Nutrient uptake | Rate of taking nutrients from the water | 0.2 f |
 | G3 | N-fixation | Makes nutrients from energy | 0.2 f |
 | G4 | Toxin | Leaks poison; makes the body poisonous to eat. Values below `06` do nothing. | 0.3 f |
-| G5 | Resistance | Ignores up to 90% (0.9 f) of toxin damage | 0.3 f |
+| G5 | Resistance | Ignores up to 90% (0.9 f) of toxin damage | 0.2 f |
 
 ### H — Health
 
@@ -255,7 +255,7 @@ See *Living inside a host*.
 |---|---|---|---|
 | S0 | Resist digestion | Chance of surviving being swallowed whole, to live inside the hunter: 15% × f, less the hunter's digestion | 0.15 f |
 | S1 | Share | Living inside a host: the share of what it makes, and of the nitrogen it fixes, that it gives the host | — |
-| S2 | Take | Living inside a host: draws up to 4 × f × its own basal metabolism per second from the host's reserves | — |
+| S2 | Take | Living inside a host: draws up to 2 × f × its own basal metabolism per second from the host's reserves | — |
 | S3 | Digest | As a host: a 5% × f chance per second of digesting each thing inside it, less that thing's resistance | 0.15 f |
 
 Genomes written before chromosome S existed load with it all `00`.
@@ -339,7 +339,7 @@ Fifteen kinds of part. *Length* is in body radii, from size `00` to size `FF`. *
 | 5 Fin | Swims across its axis and steers. Best on large bodies. | 0.35–1.25 | 0.06 | 0.10 | 0.04 |
 | 6 Tail fluke | Powerful swimming away from where it points. Best on large bodies. | 0.35–1.15 | 0.10 | 0.15 | 0.03 |
 | 7 Leg | Walks on rock and rows through water, both across its axis; grips against currents | 0.5–1.8 | 0.08 | 0.12 | 0.10 |
-| 8 Holdfast | Anchors to rock; triples nutrient uptake while anchored | 0.3–1.3 | 0.06 | 0.05 | 0.15 |
+| 8 Holdfast | Anchors to rock (16 × the nutrient uptake there) or to a much bigger organism; makes it hard to swallow while attached | 0.3–1.3 | 0.06 | 0.05 | 0.15 |
 | 9 Stalk | Raises what grows on its tip: those parts work 30% better. Almost free. | 0.4–2.0 | 0.01 | 0.002 | 0.005 |
 | A Eye | Widens sight all round: light, organisms, carcasses | 0.16–0.6 | 0.02 | 0.08 | 0.01 |
 | B Antenna | Widens smell all round: chemicals, temperature | 0.5–2.7 | 0.02 | 0.08 | 0.03 |
@@ -366,7 +366,7 @@ A movement organ does not push the body one fixed way. It allows movement along 
 - **Across** (fin, cilia band, leg): perpendicular to the organ. Fins on the sides row the body forward and back. Legs pointing down move it forward.
 - **Along** (tentacle): a little movement along the tentacle's own axis, either way.
 
-Thrust is summed in eight directions around the body. In each direction, swimming strength = 1 − e^(−thrust ÷ drag). Drag comes from the body's shape and from every part. Top speed = swimming strength × 20 × √radius units per second, reduced by up to 30% by shell armor.
+Thrust is summed in eight directions around the body. In each direction, swimming strength = 1 − e^(−thrust ÷ drag). Drag comes from the body's shape and from every part. Top speed = swimming strength × 20 × √radius units per second, reduced by up to 15% by shell armor.
 
 Organ efficiency depends on body size. Flagella and cilia work well on microbes and fade above a radius of about 8. Fins and flukes work at 30% on the smallest bodies and approach full strength on large ones.
 
@@ -385,15 +385,17 @@ Organ efficiency depends on body size. Flagella and cilia work well on microbes 
 
 Each tick, an organism moves in whichever direction its organs allow that gets it closest to where it wants to go, and turns so that its best direction points there. Forward swimmers face their target. A body that swims best sideways travels sideways.
 
-Turning needs an organ to turn with: flagella, cilia, tentacles, fins, flukes, or legs while walking. A body without any keeps its orientation forever. Turn rate is 0.3 to 6 radians per second depending on the summed turning, and is lower for long and segmented bodies.
+Turning needs an organ to turn with: flagella, cilia, tentacles, fins, flukes, or legs while walking. A body without any keeps its orientation forever. Turn rate is 0.1 to 6 radians per second depending on the summed turning, and is lower for long and segmented bodies.
 
 ### Walking, gripping and anchoring
 
 Only organisms with legs, tentacles or holdfasts check whether they touch rock (within 1.5 radii plus 2 units).
 
-- **Legs** walk on rock and the seafloor at up to 12 × √radius units per second, when that is faster than swimming. Walking costs less energy than swimming.
+- **Legs** walk on rock and the seafloor at up to 20 × √radius units per second, when that is faster than swimming. Walking costs less energy than swimming.
 - **Grip** (legs, tentacles, holdfasts) resists the current and buoyancy while touching rock.
 - **Holdfasts** anchor the organism when it touches rock and isn't swimming off (throttle under 30%). An anchored organism does not move at all. Its offspring settle beside it, which builds reefs and kelp-like forests.
+- **Latching on.** A holdfast also holds on to a much bigger organism: one the holder touches whose radius is at least 6.7 times its own (the same limit as for living inside a host, 15%). It sits on the outside of that body, holdfast inward, and is carried wherever it goes. It lets go when it swims off, when it outgrows the limit, or when the bigger organism dies. It draws no extra nutrients there: only rock gives those.
+- **Hard to swallow.** While attached, to rock or to an organism, it is 3 times harder to swallow whole. Bites hurt it as usual.
 
 ### Sensing
 
@@ -486,12 +488,12 @@ Carcasses rot into detritus and marine snow. Small ones rot fast, within about a
 The four diet genes (D0–D3) set how well an organism uses each food source. Mixing diets has a cost. With *x* the four genes as fractions, each diet's effective **capability** is
 
 ```
-capability_i = x_i × (1 − 0.4 × the sum of the other three diet genes)
+capability_i = x_i × (1 − 0.5 × the sum of the other three diet genes)
 ```
 
-A specialist with one gene gets its full value. A small second diet works almost linearly and costs the main diet little. Full generalists lose overall: two full diets give 0.6 each, 1.2 in total, where two specialists would have 2.
+A specialist with one gene gets its full value. A small second diet works almost linearly and costs the main diet little. Full generalists lose overall: two full diets give 0.5 each, 1 in total, where two specialists would have 2.
 
-Each pair of diets can also have an extra penalty of its own, set in the rules (`photo_hunt_penalty` and so on): each of the two loses a further penalty × the other's gene. Normally only photosynthesis with scavenging has one, 0.2, because they get in each other's way. The other five pairs are at 0.
+Each pair of diets can also have an extra penalty of its own, set in the rules (`photo_hunt_penalty` and so on): each of the two loses a further penalty × the other's gene. Normally only photosynthesis with scavenging has one, 0.1, because they get in each other's way. The other five pairs are at 0.
 
 Upkeep is charged on capability, not on the raw gene, so a weak unused diet gene is cheap. Such genes drift at random, unnoticed, until conditions make them useful.
 
@@ -517,42 +519,44 @@ Chemosynthesizers absorb dissolved minerals: 20 × capability × radius × miner
 Scavengers eat in two ways.
 
 - **Eating marine snow**: filtering detritus from the water and the sediment, at 12 × capability × radius × (1 + filter) × concentration per second. Cilia bands and tentacles raise *filter*. Swimming sweeps more water.
-- **Eating carcasses**: on contact at the mouth, at 0.5 × capability × radius² × (0.3 + 1.7 × jaws) per second. Hunters can also eat carcasses, at 70% of their hunting capability. 80% of what is eaten is digested; the rest becomes detritus.
+- **Eating carcasses**: in front of the mouth, at 0.5 × capability × radius² × (0.3 + 1.7 × jaws) per second. Hunters can also eat carcasses, at 70% of their hunting capability. 80% of what is eaten is digested; the rest becomes detritus.
 
 ## Hunting
 
-A hunter attacks organisms of other species that touch its **mouth**. Food that only touches the rest of its body is eaten at 30% of the rate, so facing the food pays.
+A hunter attacks organisms of other species that touch it in front of its **mouth**: within an arc of 90° in front of its head, 45° to either side of straight ahead. Food beside or behind it can't be eaten, so it has to face its food, or have tentacles bring it round. (Rules: `mouth_arc` sets the arc, and `body_contact` lets the rest of the body eat too, at a share of the rate.)
 
 ![The mouth, the body, and a tentacle's grasp.](figures/diagram-reach.svg)
 
-- **Engulfing.** Prey with a radius up to 60% of the hunter's is swallowed whole. The chance per second is 3 × hunting capability, reduced by the prey's armor on the side it is attacked from.
+- **Engulfing.** Prey with a radius up to 60% of the hunter's is swallowed whole. The chance per second is 1 × hunting capability, reduced by the prey's armor on the side it is attacked from, and to a third if the prey is holding on with a holdfast.
 - **Biting.** Larger prey is bitten. The hunter tears off 0.3 × hunting × (0.2 + 1.8 × jaws) × radius² of the prey's mass per second, reduced by the prey's armor on that side. Bitten prey loses mass and HP and has to regrow.
 - **Spines.** The prey's spines on the attacked side hurt the hunter in proportion to what it eats.
 - **Digestion.** The hunter gains 80% × (0.4 + 0.6 × hunting) of the prey's energy (1 per unit of mass, plus its reserves) and all of its nutrients. What it can't store becomes detritus and excreted nutrients.
-- **Poison.** Toxic prey poisons the hunter: damage = 0.8 × prey toxin × mass eaten × (1 − resistance).
-- **Kin.** Hunters spare their own species unless their reserves fall below half. Look-alikes of another species are prey.
+- **Poison.** Toxic prey poisons the hunter: damage = 0.6 × prey toxin × mass eaten × (1 − resistance).
+- **Kin.** Hunters spare their own species unless their reserves fall below 40%. Look-alikes of another species are prey.
 
-Shell armor blocks up to 75% of an attack at full strength.
+Shell armor blocks up to 99% of an attack at full strength.
 
 ![A hunter swallowing prey whole: the prey slides into the mouth and is digested over 3 seconds.](figures/strip-swallow.png)
 
 ## Tentacles
 
-Tentacles don't eat. Each tentacle grabs one thing (prey or a carcass) within its own length of its base and drags it toward the mouth at 12 × pull × √radius units per second. If the target is behind the body, it is dragged around the side. If the target is heavier than the hunter, the hunter is pulled to it instead; an anchored hunter never moves. A tentacle keeps hold of its catch while it stays in reach. A hunter with eight tentacles can hold eight things at once.
+Tentacles don't eat. Each tentacle grabs one thing (prey or a carcass) within its own length of its base and drags it toward the mouth at 10 × pull × √radius units per second. If the target is beside or behind the body, it is dragged around to the front, where it can be eaten. If the target is heavier than the hunter, the hunter is pulled to it instead; an anchored hunter never moves. A tentacle keeps hold of its catch while it stays in reach. A hunter with eight tentacles can hold eight things at once.
 
 ## Living inside a host
 
 Something swallowed whole can survive inside its hunter and live on in there, helping it, harming it, or anything between. All four symbiosis genes start at `00`, which means none of this happens: it has to evolve.
 
 - **Getting in.** A swallowed prey survives with a chance of 15% × Resist digestion (S0) × (1 − the hunter's Digest gene, S3), but only if its radius is at most 15% of the hunter's: a quarter of what can be swallowed whole. Anything bigger is always digested. A host holds at most 4 organisms, weighing at most 35% of its own mass in all. A hunter gains nothing from prey that survives.
-- **Inside.** It is still an organism of its own species (it counts in the species list and the family tree), drawn inside its host as if seen through it. Around it you can see how it's treating its host right now: one that helps glows warm gold, with specks drifting out of it into the host; one that harms leaves a dark bruise around itself, with crimson threads reaching into the host and specks drawn in. The bigger the effect for the host, the stronger the sign (a sharing alga dims at night, when it makes little). It photosynthesizes by the light where its host is, dimmed by the host's body: a pale host with no pigment of its own lets most of the light through, a green one very little. It takes minerals for chemosynthesis from the water around the host. It can't hunt, scavenge or move. It fixes nitrogen as it would living free (if it has N-fixation), takes whatever nutrients it still lacks from its host's store, and pays its own upkeep, heals, grows and ages as usual. It can't grow past 15% of its host's radius, though: one whose adult size is bigger never grows up inside, so it can't breed there.
+- **Inside.** It is still an organism of its own species (it counts in the species list and the family tree), drawn faintly inside its host, tinted by the host's colour, as if seen through its body. Around it you can see how it's treating its host right now: one that helps glows warm gold, with specks drifting out of it into the host; one that harms leaves a dark bruise around itself, with crimson threads reaching into the host and specks drawn in. The bigger the effect for the host, the stronger the sign (a sharing alga dims at night, when it makes little). It photosynthesizes by the light where its host is, dimmed by the host's body: a pale host with no pigment of its own lets most of the light through, a green one very little. It takes minerals for chemosynthesis from the water around the host. It can't hunt, scavenge or move. It fixes nitrogen as it would living free (if it has N-fixation), takes whatever nutrients it still lacks from its host's store, and pays its own upkeep, heals, grows and ages as usual. It can't grow past 15% of its host's radius, though: one whose adult size is bigger never grows up inside, so it can't breed there.
 - **Share and take.** It gives its host Share (S1) of everything it makes and of the nitrogen it fixes, and draws up to 2 × Take (S2) × its own basal metabolism per second from its host's reserves. A sharing nitrogen fixer feeds its host nutrients, as cyanobacteria living inside some diatoms do. The inspector shows the energy and nutrients going each way.
 - **Digestion.** A host digests each organism inside it with a chance of 5% × Digest (S3) × (1 − its Resist digestion) per second, and gains its energy and nutrients. One that dies inside of anything else is absorbed the same way.
 - **Handed down.** When a host buds, each organism inside it goes with one of the offspring or stays, at random. It only goes with an offspring big enough to hold it.
-- **Bursting out.** An organism ready to breed inside its host buds there while there's room. When there isn't, its offspring burst out into the water, wounding the host by 0.75 × their mass ÷ the host's mass of its HP. A host can die of it (*disease*).
+- **Bursting out.** An organism ready to breed inside its host buds there while there's room. When there isn't, its offspring burst out into the water, wounding the host by 0.75 × their mass ÷ the host's mass of its HP. A host can die of it (*disease*). You can see it happen: the newborn pushes the host's wall out from inside until it tears, slips out in a spurt of the host's fluid, and the wall heals behind it.
 - **Escaping.** When its host dies, it gets out into the water and lives free again. If the host was swallowed whole, it gets a chance to survive inside the new hunter instead.
 
-![Pale hosts carrying others inside: one alga helping a little, four algae helping more (gold), a parasite harming its host (dark bruise and crimson threads), and algae with a parasite. A green host's own pigment hides what it carries, and shades it.](figures/strip-symbiosis.png)
+![Pale hosts carrying others inside: one alga helping a little, four algae helping more (gold), a parasite harming its host (dark bruise and crimson threads), and algae with a parasite. A green host's own pigment shades what it carries.](figures/strip-symbiosis.png)
+
+![An offspring bursting out of its parent's host: it pushes the wall out, tears it and slips out, and the wall heals.](figures/strip-burst.png)
 
 What evolves depends on how they spread. Lineages handed down from parent to offspring do well only when their hosts do, so they should come to share. Lineages that burst out and spread from host to host do best by taking, and should come to harm their hosts. The first time a named species breeds inside a host, the event log says so.
 
@@ -560,7 +564,7 @@ What evolves depends on how they spread. Lineages handed down from parent to off
 
 Every body needs nutrients to grow and reproduce. An organism stores up to its own mass in nutrients and gets them in three ways:
 
-- **Uptake** (G2): from the water, 1.0 × uptake × radius × frond surface × concentration per second, tripled while anchored by a holdfast. Each unit of frond length adds 30% to the surface.
+- **Uptake** (G2): from the water, 1.0 × uptake × radius × frond surface × concentration per second, 16 times as much while anchored to rock by a holdfast. Each unit of frond length adds 30% to the surface.
 - **Fixation** (G3): makes 0.01 × fixation × mass nutrients per second at 0.5 energy each. Oxygen hampers it (by up to 60%).
 - **Eating**: prey and carcasses hand over all their nutrients.
 
@@ -646,8 +650,8 @@ Each offspring's genome is copied from its parent's, then changed at random:
 | Point mutation | 3% per gene (9% for the three color genes) | 5% of these re-roll the gene to a random value. The rest step it by ±2 (50%), ±4 (25%), ±8 (12.5%) or ±16 (12.5%). Values stop at `00` and `FF`. |
 | Part type | 0.45% per occupied slot | Its symmetry goes up or down by one step. The kind never jumps. |
 | Part form | 6% per occupied slot | The part moves about an eighth of the way along its path, toward the other kind or back (4, 8 or 16 of the 64 steps). Past the end, it becomes the other kind, and its path then leads back. A part that hasn't started changing may pick a new path instead (half of these mutations). |
-| Part duplication | 0.3% per offspring | A part is copied into an empty slot. Half the time the copy gets a new random placement. |
-| Part deletion | 0.4% per offspring | A part is lost. Only its type byte is cleared; its size and place bytes stay behind. |
+| Part duplication | 0.25% per offspring | A part is copied into an empty slot. Half the time the copy gets a new random placement. |
+| Part deletion | 0.5% per offspring | A part is lost. Only its type byte is cleared; its size and place bytes stay behind. |
 | New part | 0.5% per offspring | A random kind grows in an empty slot (half the time as a pair), at size `20`–`60`, using the slot's leftover bytes |
 | Diet shift | 0.5% per offspring | 30–60% of one diet gene's value moves to another diet gene in one step |
 
@@ -706,8 +710,8 @@ A genus name describes the genus's founding genome, and an epithet describes the
 | Day and night, seasons | A day is 10 min; each season is 15 min (1.5 days), so a year of four is 1 hour | Light and temperature rise and fall. Reserves and strategies that last the night pay off. |
 | Climate drift | Days | Global temperature wanders up to ±8 °C |
 | Vent lifecycle | Hours | Temporary vents open, flare, fade and die |
-| Upwelling | About every 1.5 hours | For 30 minutes, minerals and nutrients well up into the top 600 units over a band 1,500 units wide. Blooms follow. |
-| Plague | About every 8 hours | Strikes the most common species, but only if it makes up at least 35% of all organisms. For 10 minutes each member has a 0.2% chance per second of dying (about 70% die in total). No single species can take over the world for long. |
+| Upwelling | About every 30 minutes | For 30 minutes, minerals and nutrients well up into the top 600 units over a band 1,500 units wide. Blooms follow. |
+| Plague | Off by default (`plague_every`; also in Acts of God) | Strikes the most common species, but only if it makes up at least 35% of all organisms. For 10 minutes each member has a 0.2% chance per second of dying (about 70% die in total). No single species can take over the world for long. |
 | Rock wall | About every 30 hours | A wall 200 units wide rises from the seafloor to the surface over 6 minutes, splits the ocean in two for 20 hours, then sinks. Populations on either side evolve apart, then meet again. |
 | Meteor impact | About every 48 hours | Kills everything within 700 units of the impact near the surface, releases minerals, and dims the sun by up to 70% for 4 days, clearing slowly |
 

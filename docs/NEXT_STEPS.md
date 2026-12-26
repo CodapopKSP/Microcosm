@@ -33,6 +33,4 @@ Tried in the past and rejected: **filter feeding of live prey.** It made giant w
 
 ## Loose ends
 
-- The PDF manual (`docs/manual/Microcosm-Manual.pdf`) hasn't been regenerated with these changes.
-- `docs/DESIGN.md` genome table: the S2 row still says "up to 4 f" (it should be 2 f), and the D3 row lists hunting upkeep as 0.4 c (config has `hunt = 0.3`).
 - Organisms living inside a host collect light but aren't added to the light grid, so they never shade anything.

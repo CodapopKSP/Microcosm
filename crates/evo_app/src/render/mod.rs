@@ -392,7 +392,8 @@ fn update_background(
                 for x in 0..nx {
                     let p = glam::Vec2::new((x as f32 + 0.5) * m.cell, (y as f32 + 0.5) * m.cell);
                     let minerals = m.data[m.index(x, y)];
-                    let detritus = env.detritus.get(p);
+                    // (Averages the finer detritus cells under it.)
+                    let detritus = env.detritus.sample(p);
                     let temp = env.temperature.sample(p);
                     let i = ((ny - 1 - y) * nx + x) * 4;
                     data[i] = ((1.0 - (-minerals * 3.0).exp()) * 255.0) as u8;
@@ -753,6 +754,79 @@ pub const DEATH_FADE: f32 = 0.4;
 pub const GRASP_TIME: f32 = 0.25;
 const RELEASE_TIME: f32 = 0.35;
 
+/// Bursting out of a host: seconds the newborn spends pushing against the host's wall from
+/// inside (which bulges), until it's through the tear and out where it was born, and until the
+/// wall has healed (the shader's `BURST_*` repeat the first and last; keep them in step).
+pub const BURST_PUSH: f32 = 0.8;
+pub const BURST_OUT: f32 = 1.35;
+pub const BURST_HEAL: f32 = 2.1;
+
+/// Something living inside a host is seen dimly through the host's body: how faded it's drawn,
+/// and how far its colour is taken toward the host's.
+const GUEST_FADE: f32 = 0.55;
+const GUEST_TINT: f32 = 0.35;
+
+/// A guest's colour through `amount` (0..1) of its host's body.
+fn through_host(guest: [u8; 4], host: [u8; 4], amount: f32) -> [u8; 4] {
+    let t = GUEST_TINT * amount;
+    std::array::from_fn(|i| (guest[i] as f32 + (host[i] as f32 - guest[i] as f32) * t) as u8)
+}
+
+/// Where the `k`th thing living inside a host is drawn (offset from the host's center), and its
+/// radius: as big as it is, unless it would poke out through the host's wall.
+fn guest_place(
+    k: usize,
+    heading: f32,
+    radius: f32,
+    host: &BodyShape,
+    guest_radius: f32,
+    guest: &BodyShape,
+) -> (glam::Vec2, f32) {
+    let at = evo_core::symbiosis::rest_offset(k, 0.0, 1.0, host);
+    let wall = host.width_at(at.x) * (1.0 - (at.x / host.half_length).powi(2)).max(0.0).sqrt();
+    let room = (wall - at.y.abs()) / (1.2 * guest.half_length);
+    (
+        glam::Vec2::from_angle(heading).rotate(at) * radius,
+        guest_radius.min(room.min(0.4) * radius),
+    )
+}
+
+/// The pocket something inside a host lies in: a soft, slightly darker hollow in the host's
+/// body, drawn under it. `radius` is the guest's, `size` how far the pocket has
+/// formed (0..1), `host_tint` the host's colour.
+#[allow(clippy::too_many_arguments)]
+fn push_pocket(
+    b: &mut QuadBuffers,
+    at: glam::Vec2,
+    heading: f32,
+    radius: f32,
+    host_radius: f32,
+    shape: &BodyShape,
+    host_tint: [u8; 4],
+    size: f32,
+    px: f32,
+) {
+    // Small guests get relatively more room, so they still stand out.
+    let r = (1.3 * radius + 0.03 * host_radius) * size;
+    if r < 2.5 * px {
+        return;
+    }
+    let ext = glam::Vec2::new(shape.half_length, shape.half_width) * r * 1.15;
+    b.push_oriented(
+        at,
+        ext,
+        glam::Vec2::from_angle(heading),
+        Quad {
+            shape: [ext.x / r, ext.y / r, r / px, 0.0],
+            tint: host_tint,
+            body: [unorm(shape.elongation), unorm(shape.segments as f32 / 6.0), 0, 0],
+            state: [0, 0, FLAG_DEAD, 255],
+            chem: [64, 0, 0, 0],
+            ..Default::default()
+        },
+    );
+}
+
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -848,7 +922,8 @@ fn swallow_pose(
             .iter()
             .position(|i| i.inside_since == f.tick)
             .unwrap_or(h.inclusions.len());
-        at + evo_core::symbiosis::rest_offset(k, h.heading, hr)
+        let shape = BodyShape::new(h.traits.elongation, h.traits.segments);
+        at + evo_core::symbiosis::rest_offset(k, h.heading, hr, &shape)
     } else {
         at + rot.rotate(glam::Vec2::new(-0.1, 0.5 * (body.seed - 0.5)) * hr)
     };
@@ -877,7 +952,7 @@ fn swallow_pose(
             heading: turn(into_mouth, resting, e),
             fresh,
             // Seen through the hunter's body as soon as it's in.
-            fade: 0.45 * smooth(e * 2.5),
+            fade: if body.alive { GUEST_FADE } else { 0.45 } * smooth(e * 2.5),
             parts_fade: 1.0,
         }
     } else {
@@ -1263,12 +1338,52 @@ fn update_organisms(
                 })
                 .collect()
         };
-    // Newborns go last, so each is drawn over its parent.
-    let order: Vec<usize> = if wanted.is_empty() {
+    // Bursting out: for a moment after its birth, a newborn that burst out of a host is drawn
+    // still inside, pushing the host's wall out until it tears, then slipping out to where it
+    // was born while the wall heals.
+    let mut bursting: std::collections::HashMap<u64, &evo_core::world::Fx> = Default::default();
+    // Hosts being burst out of: when, and where on the body.
+    let mut torn: std::collections::HashMap<u64, (u64, evo_core::world::FxBurst, f32)> =
+        Default::default();
+    for f in &world.fx {
+        let Some(burst) = f.burst else { continue };
+        let t = since(f.tick);
+        if t < BURST_OUT + SPROUT_TIME {
+            bursting.insert(burst.child, f);
+        }
+        if burst.first && t < BURST_HEAL {
+            torn.insert(burst.host, (f.tick, burst, 0.0));
+        }
+    }
+    let mut burst_hosts: std::collections::HashMap<u64, &evo_core::Organism> = Default::default();
+    if !bursting.is_empty() {
+        let hosts: std::collections::HashSet<u64> = bursting
+            .values()
+            .filter_map(|f| f.burst.map(|b| b.host))
+            .collect();
+        for o in &world.organisms {
+            if hosts.contains(&o.id) {
+                burst_hosts.insert(o.id, o);
+            }
+            // The tear is as wide as what comes through it.
+            if let Some(b) = bursting.get(&o.id).and_then(|f| f.burst)
+                && let Some(t) = torn.get_mut(&b.host)
+            {
+                t.2 += o.radius;
+            }
+        }
+    }
+    // Newborns go last, so each is drawn over its parent (or the host it bursts out of).
+    // So do those latched onto a bigger organism's outside.
+    let latched = world.organisms.iter().any(|o| o.latch.is_some());
+    let order: Vec<usize> = if wanted.is_empty() && bursting.is_empty() && !latched {
         (0..world.organisms.len()).collect()
     } else {
         let (born, rest): (Vec<usize>, Vec<usize>) =
-            (0..world.organisms.len()).partition(|&i| dividing(&world.organisms[i]));
+            (0..world.organisms.len()).partition(|&i| {
+                let o = &world.organisms[i];
+                dividing(o) || o.latch.is_some() || bursting.contains_key(&o.id)
+            });
         rest.into_iter().chain(born).collect()
     };
 
@@ -1276,7 +1391,7 @@ fn update_organisms(
         let t = &o.traits;
         let mut pos = o.prev_pos.lerp(o.pos, alpha);
         let shape = BodyShape::new(t.elongation, t.segments);
-        let radius = parent_radius(o);
+        let mut radius = parent_radius(o);
         let mut grow = 1.0;
         let mut division = None;
         if dividing(o) {
@@ -1327,6 +1442,49 @@ fn update_organisms(
         if o.bud_offset != glam::Vec2::ZERO && o.born > 0 {
             grow = smooth((since(o.born) - SPLIT * BUD_TIME) / SPROUT_TIME);
         }
+        // Bursting out of a host: the pocket it's still in (its heading and size, the host's
+        // radius and colour).
+        let mut pocket = None;
+        if let Some(f) = bursting.get(&o.id)
+            && let Some(burst) = f.burst
+        {
+            let age = since(f.tick);
+            // The host now (or, if it's gone, as it was).
+            let host = burst_hosts.get(&burst.host).copied();
+            let (at, heading, host_r, host_shape) = match host {
+                Some(h) => (
+                    h.prev_pos.lerp(h.pos, alpha),
+                    h.heading,
+                    parent_radius(h),
+                    BodyShape::new(h.traits.elongation, h.traits.segments),
+                ),
+                None => (f.pos, burst.heading, f.radius, BodyShape::new(0.0, 1)),
+            };
+            let out = glam::Vec2::from_angle(burst.exit);
+            let wall = host_r
+                / ((out.x / host_shape.half_length).powi(2)
+                    + (out.y / host_shape.half_width).powi(2))
+                .sqrt();
+            let dir = glam::Vec2::from_angle(heading + burst.exit);
+            // From beside its parent, to pressing against the wall, to outside.
+            let start = host
+                .and_then(|h| h.inclusions.iter().position(|i| i.id == o.parent))
+                .map_or(dir * (0.42 * wall), |k| {
+                    guest_place(k, heading, host_r, &host_shape, o.radius, &shape).0
+                });
+            let pressed = dir * (wall - 0.55 * o.radius);
+            let push = smooth(age / BURST_PUSH);
+            let through = ((age - BURST_PUSH) / (BURST_OUT - BURST_PUSH)).clamp(0.0, 1.0);
+            // It springs out, slowing as it goes.
+            let through = 1.0 - (1.0 - through).powi(2);
+            pos = (at + start.lerp(pressed, push)).lerp(pos, through);
+            radius = o.radius * (0.6 + 0.4 * push);
+            grow = smooth((age - BURST_OUT) / SPROUT_TIME);
+            if age < BURST_PUSH {
+                let tint = linear_tint(f.color);
+                pocket = Some((host_r, tint, 1.0 - smooth(age / BURST_PUSH)));
+            }
+        }
         let with_parts = t.part_count > 0 && radius >= parts_from;
         let instances = if with_parts {
             Some(cache.get(&o.genome))
@@ -1376,6 +1534,28 @@ fn update_organisms(
             0.0
         };
         let walking = o.touching && t.crawl_coeff > 0.0 && !o.anchored;
+        let mut hurt = flash(o.hurt_tick, 0.5);
+        // Something bursting out of it: where its wall bulges and tears (an angle on the body as
+        // the shader measures it, stretched to a circle), how far along, and how wide.
+        let tear = torn.get(&o.id).map(|&(tick, burst, brood)| {
+            let age = since(tick);
+            if o.hurt_tick == tick {
+                // It's hurt when the wall gives, not before.
+                hurt = match age < BURST_PUSH {
+                    true => 0,
+                    false => unorm(1.0 - (age - BURST_PUSH) / 0.5),
+                };
+            }
+            let out = glam::Vec2::from_angle(burst.exit);
+            let on_body = glam::Vec2::new(out.x / shape.half_length, out.y / shape.half_width);
+            let angle = on_body.to_angle().rem_euclid(std::f32::consts::TAU);
+            let width = brood * on_body.length() / radius.max(1e-6);
+            [
+                unorm(angle / std::f32::consts::TAU),
+                unorm(age / BURST_HEAL),
+                unorm(width.clamp(0.1, 1.0)),
+            ]
+        });
         let quad = Quad {
             shape: [ext.x / radius, ext.y / radius, radius / px, seed],
             tint: linear_tint(t.color),
@@ -1396,7 +1576,7 @@ fn update_organisms(
                 unorm(moving),
                 if walking { 255 } else { 0 },
                 flash(o.ate_tick, 0.6),
-                flash(o.hurt_tick, 0.5),
+                hurt,
             ],
             chem: [
                 unorm(t.oxygenic),
@@ -1404,8 +1584,9 @@ fn update_organisms(
                 unorm(t.fixation),
                 unorm(t.lure),
             ],
-            wound: match division {
-                Some([side, meet, walls]) => [wound(o.hurt_dir, o.heading)[0], side, meet, walls],
+            // (Dividing, or torn: the flag tells the shader which.)
+            wound: match division.or(tear) {
+                Some([a, b, c]) => [wound(o.hurt_dir, o.heading)[0], a, b, c],
                 None => wound(o.hurt_dir, o.heading),
             },
         };
@@ -1433,6 +1614,24 @@ fn update_organisms(
             grow,
             holds,
         };
+        if let Some((host_r, tint, size)) = pocket {
+            push_pocket(&mut b, pos, o.heading, radius, host_r, &shape, tint, size, px);
+            // Seen dimly through the host, like its parent, and clearer the nearer the wall.
+            b.push_oriented(
+                pos,
+                ext,
+                glam::Vec2::from_angle(o.heading),
+                Quad {
+                    shape: quad.shape,
+                    tint: through_host(quad.tint, tint, size),
+                    body: body_attr(&shape, 0.0, t.pattern),
+                    state: [0, 0, flags | FLAG_DEAD, 255],
+                    motion: [unorm(GUEST_FADE * size), 255, 0, 0],
+                    ..Default::default()
+                },
+            );
+            continue;
+        }
         if let Some(i) = &instances {
             push_parts(&mut b, i, &owner, false, px, now);
         }
@@ -1440,19 +1639,48 @@ fn update_organisms(
         if let Some(i) = &instances {
             push_parts(&mut b, i, &owner, true, px, now);
         }
-        // What lives inside it, seen through its body, drifting slowly where it rests (where
-        // a swallowing leaves it). Its parts are tucked in.
+        // What lives inside it, each in a clear pocket in its body, drifting slowly where it
+        // rests (where a swallowing leaves it). Its parts are tucked in. All the pockets go
+        // under all the guests, so neighbours' pockets run together instead of covering them.
+        let sim_time = world.tick as f32 * dt;
+        let place = |k: usize, inc: &evo_core::Organism| {
+            let iseed = evo_core::symbiosis::seed(inc.id);
+            let ishape = BodyShape::new(inc.traits.elongation, inc.traits.segments);
+            let own = parent_radius(inc);
+            let (mut at, mut ir) = guest_place(k, o.heading, radius, &shape, own, &ishape);
+            // Just born in here: it moves out from its parent, growing to its size.
+            let age = since(inc.born) / BUD_TIME;
+            if inc.born > 0
+                && inc.inside_since == 0
+                && age < 1.0
+                && let Some(p) = o.inclusions.iter().position(|i| i.id == inc.parent)
+            {
+                let from = guest_place(p, o.heading, radius, &shape, own, &ishape).0;
+                at = from.lerp(at, smooth(age));
+                ir *= 0.6 + 0.4 * smooth(age);
+            }
+            let drift = glam::Vec2::from_angle(sim_time * 0.35 + iseed * std::f32::consts::TAU)
+                * (0.05 * radius * shape.half_width);
+            let heading = o.heading + std::f32::consts::PI * (iseed - 0.5) + 0.15 * sim_time.sin();
+            (pos + at + drift, ir, heading, ishape, iseed)
+        };
+        // (One still being swallowed is drawn by the effect.)
+        let settled = |inc: &evo_core::Organism| match inc.inside_since {
+            0 => 1.0,
+            tick => smooth((since(tick) - SWALLOW_ENTER) / 0.3),
+        };
+        for (k, inc) in o.inclusions.iter().enumerate() {
+            let size = settled(inc);
+            if size > 0.0 {
+                let (at, ir, heading, ishape, _) = place(k, inc);
+                push_pocket(&mut b, at, heading, ir, radius, &ishape, quad.tint, size, px);
+            }
+        }
         for (k, inc) in o.inclusions.iter().enumerate() {
             if inc.inside_since > 0 && since(inc.inside_since) < SWALLOW_ENTER {
-                continue; // still being swallowed (the effect draws it)
+                continue;
             }
-            let iseed = evo_core::symbiosis::seed(inc.id);
-            let ir = inc.radius.min(0.4 * radius);
-            let sim_time = world.tick as f32 * dt;
-            let drift = glam::Vec2::from_angle(sim_time * 0.35 + iseed * std::f32::consts::TAU)
-                * (0.05 * radius);
-            let at = pos + evo_core::symbiosis::rest_offset(k, o.heading, radius) + drift;
-            let ishape = BodyShape::new(inc.traits.elongation, inc.traits.segments);
+            let (at, ir, heading, ishape, iseed) = place(k, inc);
             // How it's treating its host, drawn around it (room for that in the quad).
             let effect = evo_core::symbiosis::effect(o, inc, &world.config);
             let room = if effect.abs() > 0.02 { 1.35 } else { 1.0 };
@@ -1464,19 +1692,19 @@ fn update_organisms(
             if selection.species == Some(inc.species) {
                 iflags |= FLAG_HIGHLIGHT;
             }
-            let heading = o.heading + std::f32::consts::PI * (iseed - 0.5) + 0.15 * sim_time.sin();
+            // A tiny one is only a faint speck in the host.
+            let speck = 1.0 - smooth((ir / px - 1.0) / 2.0);
             b.push_oriented(
                 at,
                 iext,
                 glam::Vec2::from_angle(heading),
                 Quad {
                     shape: [iext.x / ir, iext.y / ir, ir / px, iseed],
-                    tint: linear_tint(inc.traits.color),
+                    tint: through_host(linear_tint(inc.traits.color), quad.tint, settled(inc)),
                     body: body_attr(&ishape, 0.0, inc.traits.pattern),
                     diet: [0; 4],
                     state: [0, 0, iflags, 255],
-                    // Faded as if seen through the host, in its living colours.
-                    motion: [unorm(0.45), 255, 0, 0],
+                    motion: [unorm(GUEST_FADE + 0.15 * speck), 255, 0, 0],
                     chem: [255, unorm(0.5 + 0.5 * effect), 0, 0],
                     wound: [0; 4],
                 },
@@ -1560,11 +1788,51 @@ fn update_organisms(
             }
             continue;
         }
+        if let Some(burst) = f.burst {
+            // The host's fluid spurting out where its wall tears.
+            let age = (world.tick.saturating_sub(f.tick) as f32 * dt - BURST_PUSH) / 0.9;
+            if !burst.first || !(0.0..1.0).contains(&age) {
+                continue;
+            }
+            let (at, heading, r, shape) = match burst_hosts.get(&burst.host) {
+                Some(h) => (
+                    h.prev_pos.lerp(h.pos, alpha),
+                    h.heading,
+                    h.radius,
+                    BodyShape::new(h.traits.elongation, h.traits.segments),
+                ),
+                None => (f.pos, burst.heading, f.radius, BodyShape::new(0.0, 1)),
+            };
+            let out = glam::Vec2::from_angle(burst.exit);
+            let wall = r
+                / ((out.x / shape.half_length).powi(2) + (out.y / shape.half_width).powi(2)).sqrt();
+            let dir = heading + burst.exit;
+            let center = at + glam::Vec2::from_angle(dir) * wall;
+            let size = 0.45 * r;
+            let half = 1.6 * size;
+            if size < 2.0 * px || !visible(center, half) {
+                continue;
+            }
+            b.push_oriented(
+                center,
+                glam::Vec2::splat(half),
+                glam::Vec2::from_angle(dir),
+                Quad {
+                    shape: [1.6, size / px, 5.0, age],
+                    tint: linear_tint(f.color),
+                    body: [unorm(evo_core::symbiosis::seed(burst.child)), 0, 0, 0],
+                    state: [0, 0, FLAG_FX, 255],
+                    ..Default::default()
+                },
+            );
+            continue;
+        }
         let (kind, scale) = match f.kind {
             FxKind::Engulf => (1.0, 2.0),
             FxKind::Bite => (2.0, 2.4),
             FxKind::Scavenge => (3.0, 2.2),
             FxKind::Impact => (4.0, 1.4),
+            FxKind::Burst => continue, // drawn above
         };
         let half = (f.radius * scale).max(6.0 * px);
         if !visible(f.pos, half) {

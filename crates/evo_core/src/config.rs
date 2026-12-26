@@ -397,7 +397,7 @@ impl Default for LightConfig {
             half_depth: 400.0,
             body_absorptance: 0.1,
             pigment_absorptance: 0.8,
-            photo_yield: 1.0,
+            photo_yield: 0.8,
         }
     }
 }
@@ -437,7 +437,7 @@ impl Default for TemperatureConfig {
             climate_amplitude: 8.0,
             climate_timescale: 40.0,
             vent_heat: 45.0,
-            vent_heat_radius: 260.0,
+            vent_heat_radius: 300.0,
             update_interval: 1.0,
         }
     }
@@ -490,13 +490,13 @@ pub struct DetritusConfig {
 impl Default for DetritusConfig {
     fn default() -> Self {
         Self {
-            cell: 32.0,
+            cell: 16.0,
             sink_speed: 3.0,
             decay: 0.0015,
             to_minerals: 0.5,
             diffusion: 100.0,
-            cave_rate: 6.0e-6,
-            cave_nutrients: 3.0e-5,
+            cave_rate: 6.5e-6,
+            cave_nutrients: 0.0,
         }
     }
 }
@@ -532,7 +532,7 @@ impl Default for VentsConfig {
             count: 3,
             output: 30.0,
             radius: 48.0,
-            halo: 0.35,
+            halo: 0.5,
             halo_radius: 240.0,
             lifetime_min: 2.0,
             lifetime_max: 8.0,
@@ -601,16 +601,16 @@ impl Default for GenesConfig {
             toughness_max: 2.0,
             regen_min: 0.002,
             regen_max: 0.05,
-            turn_min: 0.3,
+            turn_min: 0.1,
             turn_max: 6.0,
             sense_cap: 1200.0,
             temp_max: 40.0,
             tolerance_min: 1.0,
             tolerance_max: 15.0,
             segment_cost: 0.1,
-            generalist_penalty: 0.4,
+            generalist_penalty: 0.5,
             photo_chemo_penalty: 0.0,
-            photo_scavenge_penalty: 0.2,
+            photo_scavenge_penalty: 0.1,
             photo_hunt_penalty: 0.0,
             chemo_scavenge_penalty: 0.0,
             chemo_hunt_penalty: 0.0,
@@ -685,7 +685,7 @@ impl Default for PartsConfig {
         Self {
             small_swimmer_radius: 8.0,
             large_swimmer_radius: 6.0,
-            crawl_speed: 12.0,
+            crawl_speed: 20.0,
             sense_range: 16.0,
             tentacle_reach: 1.0,
             frond_span: 0.45,
@@ -750,7 +750,7 @@ impl Default for UpkeepConfig {
             uptake: 0.2,
             fixation: 0.2,
             toxin: 0.3,
-            resistance: 0.3,
+            resistance: 0.2,
             resist_digestion: 0.15,
             digest: 0.15,
             segments: 0.05,
@@ -792,7 +792,8 @@ pub struct ChemistryConfig {
     pub nutrient_store: f32,
     /// Uptake per second = rate × gene × radius × surface × concentration.
     pub uptake_rate: f32,
-    /// Uptake multiplier while anchored by a holdfast (it draws from the rock).
+    /// Uptake multiplier while anchored to rock by a holdfast (it draws from the rock; one
+    /// latched onto another organism gets none of this).
     pub anchor_uptake: f32,
     /// Nutrients fixed per second per unit of mass at full fixation.
     pub fixation_rate: f32,
@@ -849,13 +850,13 @@ impl Default for ChemistryConfig {
             nutrient_per_mass: 1.0,
             nutrient_store: 1.0,
             uptake_rate: 1.0,
-            anchor_uptake: 3.0,
+            anchor_uptake: 16.0,
             fixation_rate: 0.01,
             fixation_cost: 0.5,
             toxin_rate: 0.05,
             toxin_damage: 2.0,
-            toxin_decay: 0.02,
-            poison_damage: 0.8,
+            toxin_decay: 0.05,
+            poison_damage: 0.6,
             diffusion: 600.0,
             ventilation: 0.0003,
             nutrient_surface: 0.05,
@@ -964,6 +965,9 @@ pub struct FeedingConfig {
     pub engulf_ratio: f32,
     /// Engulf success chance per second of contact at full hunting capability.
     pub engulf_rate: f32,
+    /// Prey held on by a holdfast, to rock or to a bigger organism, is this many times less
+    /// likely to be engulfed.
+    pub anchor_engulf_resist: f32,
     /// Hunters spare their own species unless hungrier than this (0 = fed, 1 = starving).
     pub kin_hunger: f32,
     /// Hunting capability below this does nothing (trace genes from drift don't bite).
@@ -971,6 +975,8 @@ pub struct FeedingConfig {
     /// How well food touching the body away from the mouth (and out of tentacle reach) is
     /// eaten, relative to at the mouth.
     pub body_contact: f32,
+    /// The arc in front of the head it eats through (degrees), centred on the mouth.
+    pub mouth_arc: f32,
     /// Speed at which full-strength tentacles drag what they hold toward the mouth
     /// (× √hunter radius), shared between the two bodies by mass.
     pub tentacle_pull: f32,
@@ -995,14 +1001,16 @@ impl Default for FeedingConfig {
             carcass_rate: 0.5,
             assimilation: 0.8,
             engulf_ratio: 0.6,
-            engulf_rate: 3.0,
-            kin_hunger: 0.5,
+            engulf_rate: 1.0,
+            anchor_engulf_resist: 3.0,
+            kin_hunger: 0.6,
             min_hunt: 0.05,
-            body_contact: 0.3,
-            tentacle_pull: 12.0,
+            body_contact: 0.0,
+            mouth_arc: 90.0,
+            tentacle_pull: 10.0,
             bite_rate: 0.3,
-            armor_protection: 0.75,
-            spike_damage: 0.6,
+            armor_protection: 0.99,
+            spike_damage: 0.9,
             hunger_min: 0.3,
             hunger_max: 1.7,
         }
@@ -1017,7 +1025,8 @@ pub struct SymbiosisConfig {
     pub max_inclusions: usize,
     /// An inclusion's radius may be at most this × its host's: to survive a swallowing (well
     /// under `feeding.engulf_ratio`, what can be swallowed at all), to be handed down to a
-    /// host's offspring, and to grow inside.
+    /// host's offspring, and to grow inside. Also the largest that can latch onto a bigger
+    /// organism's outside with a holdfast.
     pub max_radius: f32,
     /// What it carries may weigh at most this × the host's mass in all.
     pub room: f32,
@@ -1080,7 +1089,7 @@ impl Default for PhysicsConfig {
             brownian: 8.0,
             response: 20.0,
             push_stiffness: 0.5,
-            armor_speed_penalty: 0.3,
+            armor_speed_penalty: 0.15,
             part_density: 1.5,
             carcass_sink: 2.0,
             carcass_min_radius: 0.0,
@@ -1179,8 +1188,8 @@ impl Default for MutationConfig {
             form_rate_multiplier: 2.0,
             form_step: 8.0,
             color_rate_multiplier: 3.0,
-            part_duplicate: 0.003,
-            part_delete: 0.004,
+            part_duplicate: 0.0025,
+            part_delete: 0.005,
             part_new: 0.005,
             diet_shift: 0.005,
         }
@@ -1339,13 +1348,13 @@ impl Default for EventsConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            plague_every: 8.0,
+            plague_every: 0.0,
             plague_min_share: 0.35,
             plague_duration: 600.0,
             plague_kill_rate: 0.002,
-            upwelling_every: 1.5,
+            upwelling_every: 0.5,
             upwelling_duration: 1800.0,
-            upwelling_rate: 40.0,
+            upwelling_rate: 30.0,
             upwelling_width: 1500.0,
             impact_every: 48.0,
             impact_radius: 700.0,

@@ -31,11 +31,13 @@ FIGURES = HERE / "figures"
 SPACING, TOP, LEFT, HEIGHT = 48.0, 180.0, 1000.0, 6000.0
 ZOOM = 0.08  # world units per pixel: 12.5 pixels per unit
 SHOT_COLUMNS = (1, 4, 7)  # each capture shows its column and the two beside it
-GALLERY_ROWS = 47
+GALLERY_ROWS = 48
 # Rows of parts partway to a related kind (gallery.rs `form_rows`), after the animation rows.
 FORM_ROWS = range(29, 46)
 # Hosts carrying others inside (gallery.rs `symbiosis_row`), after the form rows.
 SYMBIOSIS_ROW = 46
+# A newborn bursting out of a host, nine stages (gallery.rs `burst_row`).
+BURST_ROW = 47
 
 
 def capture(out, game_args, delay=5.5, hide_ui=False):
@@ -165,6 +167,7 @@ def strips():
 
     form_strip()
     symbiosis_strip()
+    burst_strip()
 
 
 def form_strip():
@@ -185,6 +188,12 @@ def symbiosis_strip():
     save(grid(tiles, 5), "strip-symbiosis.png")
 
 
+def burst_strip():
+    """Offspring bursting out of a host, nine stages."""
+    save(grid([(tile(BURST_ROW, c, (400, 400)), "") for c in range(9)], 9, label_height=0),
+         "strip-burst.png")
+
+
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "gallery":
@@ -192,6 +201,7 @@ def main():
         # Long bodies and the animation rows are cropped column by column; capture each centred.
         capture_gallery(rows=[17], columns=[0, 2, 5, 7])
         capture_gallery(rows=range(23, 27), columns=range(9))
+        capture_gallery(rows=[BURST_ROW], columns=range(9))
     elif command == "strips":
         strips()
     elif command == "shot":

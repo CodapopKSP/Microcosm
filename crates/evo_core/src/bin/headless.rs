@@ -349,7 +349,9 @@ fn diagnostics(world: &World) {
     let dt = world.config.time.dt;
     let chemistry = |f: &evo_core::field::Field, rows: std::ops::Range<usize>| {
         let (mut sum, mut n) = (0.0f64, 0u32);
-        for y in rows {
+        // (The rows are the chemistry grid's; the detritus grid can be finer.)
+        let scale = |y: usize| (y * f.ny) / world.env.oxygen.ny;
+        for y in scale(rows.start)..scale(rows.end) {
             for x in 0..f.nx {
                 let i = f.index(x, y);
                 if !f.solid[i] {

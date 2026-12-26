@@ -24,6 +24,10 @@ Problems found and not yet fixed. Remove an entry when it's fixed.
   `.toml` rules file or a `.map` file is covered by tests that send Bevy's drop messages, and
   importing by typed path works in the game, but an actual drag from a file manager (X11,
   Wayland, Windows, macOS) is untested.
+- **Rock floating above the water is drawn as solid land down to the surface** (found before
+  v0.7.0). For each column a painted map keeps only the height of the topmost rock above the
+  water (`PaintedMap::land_heights`), so gaps under overhangs and floating rocks are filled in.
+  Its shadow in the water is right. Fix: give the shader the land's own mask.
 
 ---
 

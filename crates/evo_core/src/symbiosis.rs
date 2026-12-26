@@ -23,8 +23,9 @@ use crate::World;
 use crate::config::Config;
 use crate::environment::Environment;
 use crate::organism::{Activity, DeathCause, Organism};
+use crate::parts::BodyShape;
 use crate::stats::EventKind;
-use crate::world::{Budding, bud, grow, ready_to_bud, regenerate};
+use crate::world::{Budding, Fx, FxBurst, FxKind, MAX_FX, bud, grow, ready_to_bud, regenerate};
 
 /// Chance that `prey`, swallowed whole by `hunter`, survives to live inside it: its resistance
 /// against the hunter's digestion, if the hunter has room for it.
@@ -61,15 +62,22 @@ pub fn carried(host: &Organism) -> f32 {
 }
 
 /// Where the `index`th inclusion rests inside a host facing `heading`, as an offset from the
-/// host's center: partway out, each at its own angle, none in front (where the mouth is). The
-/// viewer draws it here, and a swallowing ends here.
-pub fn rest_offset(index: usize, heading: f32, host_radius: f32) -> Vec2 {
+/// host's center: partway out toward its wall (whatever its `shape`), each at its own angle,
+/// none in front (where the mouth is). The viewer draws it here, and a swallowing ends here.
+pub fn rest_offset(index: usize, heading: f32, host_radius: f32, shape: &BodyShape) -> Vec2 {
     const ANGLES: [f32; 6] = [140.0, 220.0, 80.0, 280.0, 180.0, 110.0];
     let angle = match ANGLES.get(index) {
         Some(a) => a.to_radians(),
         None => std::f32::consts::PI * (0.4 + 1.2 * ((index as f32 * 0.618_034).fract())),
     };
-    Vec2::from_angle(heading + angle) * (0.42 * host_radius)
+    let x = 0.42 * angle.cos() * shape.half_length;
+    let y = 0.42 * angle.sin() * shape.width_at(x);
+    Vec2::from_angle(heading).rotate(Vec2::new(x, y)) * host_radius
+}
+
+/// The body shape of a living organism.
+fn shape_of(o: &Organism) -> BodyShape {
+    BodyShape::new(o.traits.elongation, o.traits.segments)
 }
 
 /// How much an inclusion is helping (+) or harming (−) its host right now, from −1 to 1: what it
@@ -93,9 +101,10 @@ pub(crate) fn carry(host: &mut Organism, cfg: &Config, env: &Environment) {
     let mut inclusions = std::mem::take(&mut host.inclusions);
     let mut room = cfg.symbiosis.room * host.mass - carried_of(&inclusions);
     let max_mass = max_mass(host, cfg);
+    let shape = shape_of(host);
     for (k, inc) in inclusions.iter_mut().enumerate() {
         inc.prev_pos = inc.pos;
-        inc.pos = host.pos + rest_offset(k, host.heading, host.radius);
+        inc.pos = host.pos + rest_offset(k, host.heading, host.radius, &shape);
         if inc.dead.is_some() {
             continue;
         }
@@ -127,6 +136,7 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
     inc.vel = host.vel;
     inc.temperature = host.temperature;
     inc.anchored = false;
+    inc.latch = None;
     inc.touching = false;
 
     // Digested by its host.
@@ -250,7 +260,8 @@ fn take_in(o: &mut Organism, host: &Organism, tick: u64) {
     o.activity = Activity::Inside;
     o.grasps.clear();
     o.bud_offset = Vec2::ZERO;
-    o.pos = host.pos + rest_offset(host.inclusions.len(), host.heading, host.radius);
+    o.pos = host.pos
+        + rest_offset(host.inclusions.len(), host.heading, host.radius, &shape_of(host));
     o.prev_pos = o.pos;
     o.vel = host.vel;
 }
@@ -345,18 +356,20 @@ impl World {
                         host.inclusions.push(child);
                     }
                 } else if self.organisms.len() + freed.len() < max_population {
-                    // No room: the offspring burst out, wounding the host.
+                    // No room: the offspring burst out through the wall nearest their parent,
+                    // side by side, wounding the host.
                     let children = bud(&mut inc, brood, &mut budding);
                     let out: f32 = children.iter().map(|c| c.mass).sum();
                     budding.stats.symbiosis.burst_out += children.len() as u64;
                     let host = &mut self.organisms[h];
-                    for mut child in children {
-                        let away = child.pos - host.pos;
-                        let dir = if away.length_squared() > 1e-8 {
-                            away.normalize()
-                        } else {
-                            Vec2::X
-                        };
+                    let rest = rest_offset(k, host.heading, host.radius, &shape_of(host));
+                    let out_at = rest.to_angle();
+                    for (n, mut child) in children.into_iter().enumerate() {
+                        // The first straight out, the rest to either side of it in turn.
+                        let apart = (2.0 * child.radius + 0.5) / (host.radius + child.radius);
+                        let side = if n % 2 == 1 { 1.0 } else { -1.0 };
+                        let angle = out_at + side * n.div_ceil(2) as f32 * apart;
+                        let dir = Vec2::from_angle(angle);
                         let pos = host.pos + dir * (host.radius + child.radius + 0.5);
                         let pos = if self.terrain.is_free(pos, child.radius) {
                             pos
@@ -365,12 +378,30 @@ impl World {
                         };
                         let vel = host.vel + dir * 2.0;
                         let_out(&mut child, pos, vel);
+                        if self.fx.len() < MAX_FX {
+                            self.fx.push(Fx {
+                                kind: FxKind::Burst,
+                                pos: host.pos,
+                                radius: host.radius,
+                                color: host.traits.color,
+                                tick,
+                                body: None,
+                                burst: Some(FxBurst {
+                                    host: host.id,
+                                    child: child.id,
+                                    heading: host.heading,
+                                    exit: angle - host.heading,
+                                    first: n == 0,
+                                }),
+                            });
+                        }
                         freed.push(child);
                     }
                     if out > 0.0 {
                         let damage = self.config.symbiosis.burst_damage * out / host.mass;
                         host.hp -= damage * host.max_hp();
                         host.hurt_tick = tick;
+                        host.hurt_dir = out_at;
                         if host.hp <= 0.0 {
                             host.dead = Some(DeathCause::Disease);
                         }
@@ -826,6 +857,25 @@ mod tests {
         let freed = w.organisms.iter().find(|o| o.id != h).unwrap();
         assert_eq!(freed.inside_since, 0);
         assert!(freed.pos.distance(host(&w, h).pos) > host(&w, h).radius);
+        // The viewer is told who came out of whom, and the wall tears once.
+        let bursts: Vec<_> = w.fx.iter().filter_map(|f| f.burst).collect();
+        assert_eq!(bursts.len(), w.organisms.len() - 1);
+        assert!(bursts.iter().all(|b| b.host == h && w.find(b.child).is_some()));
+        assert_eq!(bursts.iter().filter(|b| b.first).count(), 1);
+    }
+
+    #[test]
+    fn inclusions_rest_inside_whatever_the_hosts_shape() {
+        for elongation in [0.0, 0.5, 1.0] {
+            for segments in 1..=6 {
+                let shape = BodyShape::new(elongation, segments);
+                for k in 0..12 {
+                    let at = rest_offset(k, 0.0, 1.0, &shape);
+                    let across = at.y / shape.width_at(at.x);
+                    assert!((at.x / shape.half_length).hypot(across) < 0.5);
+                }
+            }
+        }
     }
 
     #[test]
