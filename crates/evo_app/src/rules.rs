@@ -6,6 +6,7 @@
 //! `default.toml` itself: its sections, keys and comments. A rule added there shows up here.
 
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use bevy::prelude::*;
 use bevy::window::FileDragAndDrop;
@@ -180,6 +181,8 @@ pub struct RulesEditor {
     pub error: Option<String>,
     /// The last thing done (saved, copied, a file read) and whether it went wrong.
     message: Option<(String, bool)>,
+    /// A warning about the value just changed, shown briefly, and since when.
+    warning: Option<(String, Instant)>,
     /// The saved rulesets.
     pub presets: Vec<Ruleset>,
     confirm_delete: bool,
@@ -197,6 +200,7 @@ impl RulesEditor {
             changed_only: false,
             error: None,
             message: None,
+            warning: None,
             presets: Vec::new(),
             confirm_delete: false,
         };
@@ -282,6 +286,67 @@ impl RulesEditor {
         }
     }
 }
+
+/// How long a warning stays up, and how much of that it spends fading out (seconds).
+const WARNING_TIME: f32 = 6.0;
+const WARNING_FADE: f32 = 1.5;
+
+/// How opaque a warning is `age` seconds after it came up; `None` once it's gone.
+fn warning_opacity(age: f32) -> Option<f32> {
+    (age < WARNING_TIME).then(|| ((WARNING_TIME - age) / WARNING_FADE).min(1.0))
+}
+
+/// What to warn about after `path` was changed, if its value now risks something that's hard to
+/// see coming: more mutation or a tighter species threshold than standard splits lineages into
+/// new species before they can grow.
+fn warning_for(rules: &Ruleset, path: &str) -> Option<String> {
+    let value = rules.get(path)?.as_float()?;
+    let standard = rules::default_value(path)?.as_float()?;
+    let what = match path {
+        "mutation.rate" if value > standard => "A higher mutation rate",
+        "species.threshold" if value < standard => "A lower species threshold",
+        _ => return None,
+    };
+    let members = rules.get("species.established").and_then(Value::as_integer)?;
+    Some(format!(
+        "{what} splits life into many small species. Too far, and almost none reach the \
+         {members} members a species needs to be named and listed."
+    ))
+}
+
+/// The warning, over the bottom of `area`, until it has faded away.
+fn show_warning(ctx: &egui::Context, ed: &mut RulesEditor, area: egui::Rect) {
+    let Some((text, since)) = &ed.warning else {
+        return;
+    };
+    let Some(opacity) = warning_opacity(since.elapsed().as_secs_f32()) else {
+        ed.warning = None;
+        return;
+    };
+    egui::Area::new(egui::Id::new("rules_warning"))
+        .order(egui::Order::Tooltip)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(area.center_bottom() - egui::vec2(0.0, 12.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.set_opacity(opacity);
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(58, 42, 18))
+                .stroke(egui::Stroke::new(1.0, WARNING))
+                .corner_radius(10.0)
+                .inner_margin(egui::Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(460.0);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text).size(14.0).color(WARNING))
+                            .wrap(),
+                    );
+                });
+        });
+    ctx.request_repaint();
+}
+
+const WARNING: egui::Color32 = egui::Color32::from_rgb(255, 205, 120);
 
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
@@ -486,7 +551,7 @@ pub fn file_bar(
 pub fn body(ui: &mut egui::Ui, ed: &mut RulesEditor, height: f32) {
     let sections = schema();
     ed.section = ed.section.min(sections.len().saturating_sub(1));
-    ui.horizontal_top(|ui| {
+    let shown = ui.horizontal_top(|ui| {
         // (Fixed: the separator between the columns would otherwise take all the height there is.)
         ui.set_height(height);
         // The sections.
@@ -577,6 +642,7 @@ pub fn body(ui: &mut egui::Ui, ed: &mut RulesEditor, height: f32) {
                 });
         });
     });
+    show_warning(ui.ctx(), ed, shown.response.rect);
 }
 
 /// One section's rules, as a table: name, value, and a way back to the standard value.
@@ -636,7 +702,10 @@ fn section_rules(
                     },
                 );
                 ui.add_enabled_ui(!locked, |ui| {
-                    changed |= value_widget(ui, &mut ed.rules, &rule.path);
+                    if value_widget(ui, &mut ed.rules, &rule.path) {
+                        changed = true;
+                        ed.warning = warning_for(&ed.rules, &rule.path).map(|w| (w, Instant::now()));
+                    }
                 });
                 // (A fixed width, so the notes line up from one section to the next.)
                 ui.allocate_ui_with_layout(
@@ -655,6 +724,7 @@ fn section_rules(
                             crate::ui_sfx::hover_sound(&r);
                             if r.clicked() {
                                 ed.rules.reset(&rule.path);
+                                ed.warning = None;
                                 changed = true;
                             }
                         }
@@ -910,6 +980,25 @@ mod tests {
         // Not a rules file: left alone (a map is the map editor's).
         assert!(drop(&map).is_none());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn splitting_life_up_is_warned_about() {
+        let warned = |path: &str, v: f64| {
+            let mut rules = Ruleset::standard();
+            rules.set(path, Value::Float(v));
+            warning_for(&rules, path)
+        };
+        assert!(warned("mutation.rate", 0.3).unwrap().contains("20 members"));
+        assert!(warned("species.threshold", 0.01).is_some());
+        // The other way, or another rule: nothing to say.
+        assert!(warned("mutation.rate", 0.01).is_none());
+        assert!(warned("species.threshold", 0.1).is_none());
+        assert!(warned("species.genus_threshold", 0.01).is_none());
+        // It holds, fades, and goes.
+        assert_eq!(warning_opacity(1.0), Some(1.0));
+        assert!(warning_opacity(WARNING_TIME - 0.5).unwrap() < 0.5);
+        assert_eq!(warning_opacity(WARNING_TIME), None);
     }
 
     #[test]

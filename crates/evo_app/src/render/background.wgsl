@@ -214,6 +214,28 @@ fn ice_color(p: vec2<f32>, y: f32, thick: f32, sun: f32) -> vec3<f32> {
     return c * lit + vec3<f32>(0.02, 0.035, 0.06) * (1.0 - lit);
 }
 
+// One train of waves: `length` units from crest to crest, up to `2 * height` tall and never
+// below 0, with crests narrower than the troughs. `rate` is how many crests pass in an hour,
+// a whole number: the clock starts over each hour, and the waves mustn't jump.
+fn wave_train(x: f32, time: f32, length: f32, height: f32, rate: f32) -> f32 {
+    let s = 0.5 + 0.5 * sin(TAU * (x / length - rate * time / 3600.0));
+    return 2.0 * height * s * sqrt(s);
+}
+
+// How far the waves lift the water above its level at x. Only for looks, and never below 0:
+// what lives at the surface must stay under water. Bigger in storms, stilled by ice. Long
+// swells join in as the view zooms out, so the surface still moves when ripples are too small
+// to see.
+fn wave_rise(x: f32, time: f32, px: f32) -> f32 {
+    var rise = wave_train(x, time, 37.0, 0.18, 1290.0)
+        + wave_train(x, time, 97.0, 0.55, -790.0)
+        + wave_train(x, time, 263.0, 1.3, 470.0);
+    rise += wave_train(x, time, 910.0, 4.0, 250.0) * smoothstep(1.0, 5.0, px);
+    rise += wave_train(x, time, 2650.0, 10.0, -140.0) * smoothstep(5.0, 14.0, px);
+    // (The extra pixel is where its edge is smoothed.)
+    return rise * (1.0 + 1.2 * bg.air.z) * (1.0 - 0.8 * bg.sky.y) + px;
+}
+
 // Smooth minimum (blends two distance fields with rounded joins).
 fn smin(a: f32, b: f32, k: f32) -> f32 {
     let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
@@ -491,7 +513,7 @@ fn rain_at(wp: vec2<f32>, scale: f32, px: f32, time: f32, s: f32) -> f32 {
 // A storm over the sky (`s`: its strength, 0..1): the sky turns grey, a dark cloud deck rolls
 // in with the wind, rain falls from under it to the sea and splashes on the surface, and now
 // and then lightning flickers in the clouds.
-fn storm_sky(sky_in: vec3<f32>, wp: vec2<f32>, sea: f32, px: f32, time: f32, s: f32) -> vec3<f32> {
+fn storm_sky(sky_in: vec3<f32>, wp: vec2<f32>, sea: f32, surface: f32, px: f32, time: f32, s: f32) -> vec3<f32> {
     var sky = sky_in;
     let top = bg.world.y;
     let day = clamp(bg.sun.x * 1.3, 0.0, 1.0);
@@ -542,7 +564,7 @@ fn storm_sky(sky_in: vec3<f32>, wp: vec2<f32>, sea: f32, px: f32, time: f32, s: 
         sky = mix(sky, rain_col, clamp(rain * under, 0.0, 1.0) * 0.45);
 
         // Splashes: little flicks up off the surface where drops land.
-        let h = (wp.y - sea) / px;
+        let h = (wp.y - surface) / px;
         if h < 7.0 {
             let across = wp.x / (6.0 * w.x);
             let lane = floor(across);
@@ -558,9 +580,9 @@ fn storm_sky(sky_in: vec3<f32>, wp: vec2<f32>, sea: f32, px: f32, time: f32, s: 
     return sky;
 }
 
-// The sky at `wp`, above a sea whose surface is at `sea`: by season and time of day, with the
+// The sky at `wp`, above a sea whose level is `sea` and whose waves reach `surface` here: by season and time of day, with the
 // sun, moon and stars, winter snow, impact dust and the tops of ice floes.
-fn sky_color(wp: vec2<f32>, sea: f32, px: f32, time: f32) -> vec3<f32> {
+fn sky_color(wp: vec2<f32>, sea: f32, surface: f32, px: f32, time: f32) -> vec3<f32> {
     let year = bg.sky.x;
     let ice = bg.sky.y;
     let h = clamp((wp.y - sea) / 1200.0, 0.0, 1.0);
@@ -649,7 +671,7 @@ fn sky_color(wp: vec2<f32>, sea: f32, px: f32, time: f32) -> vec3<f32> {
 
     let storm = bg.air.z;
     if storm > 0.0 {
-        sky = storm_sky(sky, wp, sea, px, time, storm);
+        sky = storm_sky(sky, wp, sea, surface, px, time, storm);
     }
 
     // Impact winter: a churning brown-grey dust pall.
@@ -659,10 +681,51 @@ fn sky_color(wp: vec2<f32>, sea: f32, px: f32, time: f32) -> vec3<f32> {
     // The tops of the ice floes, standing a little out of the water.
     let floe = ice_at(wp.x, ice, time, px);
     if floe.x > 0.0 {
-        let y = wp.y - sea;
+        let y = wp.y - surface;
         let top = 0.15 * floe.y;
         let inside = (1.0 - smoothstep(top - px, top + px, y)) * floe.x;
         sky = mix(sky, ice_color(wp, y, floe.y, bg.sun.x), inside);
+    }
+    return sky;
+}
+
+// Land standing above the water, over what's behind it (the sky, or a wave). Only above the
+// world's top: below it (when the sea has fallen) the terrain itself shows.
+fn land_over(behind: vec3<f32>, wp: vec2<f32>, px: f32, time: f32) -> vec3<f32> {
+    let size = bg.world.xy;
+    let uv = vec2<f32>(wp.x / size.x, 1.0 - wp.y / size.y);
+    var sky = behind;
+    let winter = bg.effects.x;
+    let pall = dust_pall(wp, time);
+    let land_y = 1.0 - (wp.y - bg.land.x) / max(bg.land.y, 1.0);
+    if bg.land.z > 0.5 && land_y > 0.0 && !(wp.x < 0.0 || wp.x > size.x) {
+        let land_uv = vec2<f32>(uv.x, land_y);
+        let shore_uv = vec2<f32>(uv.x, 0.0);
+        let to_rock = land_sdf_at(land_uv);
+        // Right at the water it starts from the terrain's own edge, so the two meet exactly.
+        let shore = (textureSampleLevel(terrain_tex, terrain_sampler, shore_uv, 0.0).r - 0.5) * 128.0;
+        let up = smoothstep(0.0, 12.0, wp.y - size.y);
+        let rough = edge_roughness(wp);
+        let sdf = mix(shore, to_rock, up) + rough;
+        // A little brighter by day than below the waterline; darker in storms and dust.
+        let daylight = (0.55 + 0.55 * clamp(bg.sun.x, 0.0, 1.0)) * (1.0 - 0.5 * bg.air.z);
+        let dust = clamp(winter * 1.2, 0.0, 0.9);
+        let cave = mix(cave_at(terrain_tex, terrain_sampler, shore_uv, shore),
+            textureSampleLevel(land_tex, land_sampler, land_uv, 0.0).g, up);
+        // Its edge against the open air, roughened like the rock's.
+        let soft = clamp(0.03 * px, 0.03, 0.4);
+        let hollow = smoothstep(0.5 - soft, 0.5 + soft, cave + 0.02 * rough);
+        if hollow > 0.0 {
+            let above = land_sdf_at(land_uv - vec2<f32>(0.0, 70.0 / bg.land.y));
+            let wall = cave_wall(wp, px, to_rock, above) * daylight;
+            sky = mix(sky, mix(wall, pall * 0.3, dust), hollow);
+        }
+        let inside = 1.0 - smoothstep(-px, px, sdf);
+        if inside > 0.0 {
+            let crest = smoothstep(-30.0, 0.0, sdf);
+            let land = rock_albedo(wp, px) * daylight * (1.0 + 0.4 * crest);
+            sky = mix(sky, mix(land, pall * 0.8, dust), inside);
+        }
     }
     return sky;
 }
@@ -676,69 +739,41 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv = vec2<f32>(wp.x / size.x, 1.0 - wp.y / size.y);
     // The water's surface: the top of the world, unless the sea has fallen.
     let sea = bg.orbit.w;
-    let depth = sea - wp.y;
-    let outside = wp.x < 0.0 || wp.x > size.x || wp.y < 0.0 || wp.y > size.y;
+    // Waves lift it a little, never below its level.
+    let surface = sea + wave_rise(wp.x, time, px);
+    let depth = surface - wp.y;
+    let outside = wp.x < 0.0 || wp.x > size.x || wp.y < 0.0 || wp.y > max(size.y, surface);
+    // Where to look up what's in the water: in a wave, it's what's at the surface under it.
+    let in_wave = wp.y > sea && wp.y <= surface;
+    let water_uv = vec2<f32>(uv.x, select(uv.y, 1.0 - sea / size.y, in_wave));
 
     // Above the world: the sky, and the land standing above the sea.
     let ice = bg.sky.y;
-    if wp.y > size.y {
-        var sky = sky_color(wp, sea, px, time);
-        let winter = bg.effects.x;
-        let pall = dust_pall(wp, time);
-        // Land standing above the water. Only above the world's top: below it (when the sea has
-        // fallen) the terrain itself shows.
-        let land_y = 1.0 - (wp.y - bg.land.x) / max(bg.land.y, 1.0);
-        if bg.land.z > 0.5 && land_y > 0.0 && !(wp.x < 0.0 || wp.x > size.x) {
-            let land_uv = vec2<f32>(uv.x, land_y);
-            let shore_uv = vec2<f32>(uv.x, 0.0);
-            let to_rock = land_sdf_at(land_uv);
-            // Right at the water it starts from the terrain's own edge, so the two meet exactly.
-            let shore = (textureSampleLevel(terrain_tex, terrain_sampler, shore_uv, 0.0).r - 0.5) * 128.0;
-            let up = smoothstep(0.0, 12.0, wp.y - size.y);
-            let rough = edge_roughness(wp);
-            let sdf = mix(shore, to_rock, up) + rough;
-            // A little brighter by day than below the waterline; darker in storms and dust.
-            let daylight = (0.55 + 0.55 * clamp(bg.sun.x, 0.0, 1.0)) * (1.0 - 0.5 * bg.air.z);
-            let dust = clamp(winter * 1.2, 0.0, 0.9);
-            let cave = mix(cave_at(terrain_tex, terrain_sampler, shore_uv, shore),
-                textureSampleLevel(land_tex, land_sampler, land_uv, 0.0).g, up);
-            // Its edge against the open air, roughened like the rock's.
-            let soft = clamp(0.03 * px, 0.03, 0.4);
-            let hollow = smoothstep(0.5 - soft, 0.5 + soft, cave + 0.02 * rough);
-            if hollow > 0.0 {
-                let above = land_sdf_at(land_uv - vec2<f32>(0.0, 70.0 / bg.land.y));
-                let wall = cave_wall(wp, px, to_rock, above) * daylight;
-                sky = mix(sky, mix(wall, pall * 0.3, dust), hollow);
-            }
-            let inside = 1.0 - smoothstep(-px, px, sdf);
-            if inside > 0.0 {
-                let crest = smoothstep(-30.0, 0.0, sdf);
-                let land = rock_albedo(wp, px) * daylight * (1.0 + 0.4 * crest);
-                sky = mix(sky, mix(land, pall * 0.8, dust), inside);
-            }
-        }
+    if wp.y > max(size.y, surface) {
+        var sky = sky_color(wp, sea, surface, px, time);
+        sky = land_over(sky, wp, px, time);
         return vec4<f32>(sky, 1.0);
     }
 
     // Above a fallen sea but inside the world: the world as usual (rock, caves, vents), with
     // air behind it instead of water, and none of the water's own looks.
-    let in_air = wp.y > sea;
+    let in_air = wp.y > surface;
     let wet = select(1.0, 0.0, in_air);
 
     // Soften the simulated shadows horizontally with depth (light scatters in water).
     // (In the air a fallen sea has left, just enough to round off the shadows' edges.)
     let spread = select(clamp(depth * 0.12, 0.0, 260.0), 14.0, in_air) / size.x;
-    var light = textureSample(light_tex, light_sampler, uv).r * 0.28;
-    light += textureSample(light_tex, light_sampler, uv + vec2<f32>(spread, 0.0)).r * 0.2;
-    light += textureSample(light_tex, light_sampler, uv - vec2<f32>(spread, 0.0)).r * 0.2;
-    light += textureSample(light_tex, light_sampler, uv + vec2<f32>(spread * 2.2, 0.0)).r * 0.16;
-    light += textureSample(light_tex, light_sampler, uv - vec2<f32>(spread * 2.2, 0.0)).r * 0.16;
+    var light = textureSample(light_tex, light_sampler, water_uv).r * 0.28;
+    light += textureSample(light_tex, light_sampler, water_uv + vec2<f32>(spread, 0.0)).r * 0.2;
+    light += textureSample(light_tex, light_sampler, water_uv - vec2<f32>(spread, 0.0)).r * 0.2;
+    light += textureSample(light_tex, light_sampler, water_uv + vec2<f32>(spread * 2.2, 0.0)).r * 0.16;
+    light += textureSample(light_tex, light_sampler, water_uv - vec2<f32>(spread * 2.2, 0.0)).r * 0.16;
     light = select(light, 0.0, outside);
     let lin = light * light;
-    let fields = textureSample(fields_tex, fields_sampler, uv);
+    let fields = textureSample(fields_tex, fields_sampler, water_uv);
     let minerals = fields.r;
     let detritus = fields.g;
-    let chem = textureSample(chem_tex, chem_sampler, uv);
+    let chem = textureSample(chem_tex, chem_sampler, water_uv);
     let oxygen = chem.r * 1.5;
     let nutrients = chem.g;
     let toxin = chem.b;
@@ -756,7 +791,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if in_air {
         // Rock above shades the air under it, as it does the water.
         let lit = clamp(lin / max(bg.sun.x, 1e-3), 0.0, 1.0);
-        water = sky_color(wp, sea, px, time) * mix(0.35, 1.0, lit);
+        water = sky_color(wp, sea, surface, px, time) * mix(0.35, 1.0, lit);
     }
 
     // Caves (painted maps): the back wall of a hollow in the rock.
@@ -1132,8 +1167,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         water = mix(water, ice_color(wp, -depth, floe.y, bg.sun.x), inside);
     }
 
+    // Smooth the edge of the waves against the air (in caves it's too dark to need it).
+    if depth < px && !in_air && !outside && cave < 0.01 {
+        let air = sky_color(wp, sea, surface, px, time);
+        water = mix(air, water, clamp(depth / px, 0.0, 1.0));
+    }
+
     let edge = smoothstep(-px, px, sdf);
     var col = mix(rock, water, edge);
+    if wp.y > size.y && bg.land.z > 0.5 {
+        // A wave above the world's top: the land there stands in front of it.
+        col = land_over(water, wp, px, time);
+    }
     if outside {
         col = mix(rock * 0.35, vec3<f32>(0.01, 0.012, 0.02), 0.6);
     }
