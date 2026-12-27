@@ -28,10 +28,11 @@ use crate::stats::EventKind;
 use crate::world::{Budding, Fx, FxBurst, FxKind, MAX_FX, bud, grow, ready_to_bud, regenerate};
 
 /// Chance that `prey`, swallowed whole by `hunter`, survives to live inside it: its resistance
-/// against the hunter's digestion, if the hunter has room for it.
+/// against the hunter's digestion, if the hunter has room for it. Never inside its own species:
+/// cannibals digest what they swallow.
 pub fn survival(prey: &Organism, hunter: &Organism, config: &Config) -> f32 {
     let resist = prey.traits.resist_digestion;
-    if resist <= 0.0 || !has_room(hunter, prey.mass, config) {
+    if resist <= 0.0 || prey.species == hunter.species || !has_room(hunter, prey.mass, config) {
         return 0.0;
     }
     config.symbiosis.survival * resist * (1.0 - hunter.traits.digest)
@@ -728,6 +729,17 @@ mod tests {
         let prey = add(&mut w, |w| w.ancestor, SUNLIT);
         let (h, prey) = (host(&w, h), host(&w, prey));
         assert_eq!(survival(prey, h, &w.config), 0.0);
+    }
+
+    #[test]
+    fn nothing_survives_being_swallowed_by_its_own_species() {
+        let mut w = world();
+        let h = add(&mut w, hunter, SUNLIT);
+        let prey = add(&mut w, |w| alga(w, 0xFF, 0, 0), SUNLIT);
+        assert!(survival(host(&w, prey), host(&w, h), &w.config) > 0.0);
+        let species = host(&w, h).species;
+        w.organisms.iter_mut().find(|o| o.id == prey).unwrap().species = species;
+        assert_eq!(survival(host(&w, prey), host(&w, h), &w.config), 0.0);
     }
 
     #[test]

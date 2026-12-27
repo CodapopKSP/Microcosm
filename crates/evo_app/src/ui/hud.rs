@@ -258,7 +258,7 @@ fn icon_menu(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
 }
 
 /// Three sliders: the rules.
-fn icon_sliders(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
+pub(super) fn icon_sliders(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     for (i, knob) in [0.35f32, -0.4, 0.1].into_iter().enumerate() {
         let y = c.y + (i as f32 - 1.0) * s * 0.6;
         p.line_segment(
@@ -286,7 +286,7 @@ fn icon_pause(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     }
 }
 
-fn icon_play(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
+pub(super) fn icon_play(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     p.add(egui::Shape::convex_polygon(
         vec![
             c + vec2(-s * 0.45, -s * 0.65),
@@ -1054,7 +1054,7 @@ fn game_menu(ui: &mut egui::Ui, ui_state: &mut UiState, settings: &mut ResMut<Se
             .clicked()
         {
             ui_state.game_menu = false;
-            ui_state.to_menu = true;
+            ui_state.leave_to = Some(crate::menu::Page::Splash);
         }
         ui.add_space(2.0);
         if menu_item(ui, w, "Help", |p, c, s, col| icon_text(p, c, s, col, "?"))
@@ -1073,6 +1073,14 @@ fn game_menu(ui: &mut egui::Ui, ui_state: &mut UiState, settings: &mut ResMut<Se
             ui_state.show_rules = true;
         }
         ui.add_space(10.0);
+        volume(ui, settings);
+    });
+}
+
+/// The master volume: a speaker that mutes, and a slider.
+pub(super) fn volume(ui: &mut egui::Ui, settings: &mut ResMut<Settings>) {
+    ui.scope(|ui| {
+        let w = ui.available_width();
         ui.horizontal(|ui| {
             // The speaker mutes and unmutes.
             let (rect, speaker) = ui.allocate_exact_size(vec2(24.0, 22.0), egui::Sense::click());
@@ -1128,7 +1136,7 @@ fn game_menu(ui: &mut egui::Ui, ui_state: &mut UiState, settings: &mut ResMut<Se
 
 /// One of the menu's choices: an icon and a name on a dark rounded tile that lights up under the
 /// pointer, like the game's other buttons.
-fn menu_item(
+pub(super) fn menu_item(
     ui: &mut egui::Ui,
     width: f32,
     text: &str,
@@ -1165,7 +1173,7 @@ fn menu_item(
 }
 
 /// A door with an arrow leaving through it (back to the main menu).
-fn icon_door(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
+pub(super) fn icon_door(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     let stroke = Stroke::new(1.5, color);
     let door = Rect::from_center_size(c + vec2(-s * 0.35, 0.0), vec2(s * 1.1, s * 2.0));
     p.line_segment([door.right_top(), door.left_top()], stroke);

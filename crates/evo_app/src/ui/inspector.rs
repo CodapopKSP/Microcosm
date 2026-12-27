@@ -739,7 +739,7 @@ fn abilities(world: &World, o: &Organism) -> Vec<(For, String)> {
     let survive = world.config.symbiosis.survival * t.resist_digestion;
     if survive >= 0.01 {
         out.push((For::Company, format!(
-            "Survives {:.0}% of swallowings, to live inside the hunter",
+            "Survives {:.0}% of swallowings by other species, to live inside the hunter",
             survive * 100.0
         )));
     }

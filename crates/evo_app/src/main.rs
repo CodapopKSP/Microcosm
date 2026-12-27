@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod camera;
+mod director;
 mod editor;
 mod gallery;
 mod genome_editor;
@@ -288,7 +289,7 @@ fn direct_world(args: &Args) -> World {
     } else {
         let loaded = resume.as_ref().and_then(|path| {
             eprintln!("resuming {} (use --new for a fresh world)", path.display());
-            match World::load(path) {
+            match paths::load_world(path) {
                 Ok(w) => Some(w),
                 // An autosave picked up implicitly that this version can't read is set aside.
                 Err(e) if args.load.is_none() => {

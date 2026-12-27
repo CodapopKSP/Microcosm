@@ -2464,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "evo_app"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -2482,7 +2482,7 @@ dependencies = [
 
 [[package]]
 name = "evo_core"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "clap",
  "glam",

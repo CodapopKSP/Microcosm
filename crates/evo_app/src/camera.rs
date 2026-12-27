@@ -1,4 +1,4 @@
-//! Camera: pan, zoom, follow, click-to-select, and the stream-mode director.
+//! Camera: pan, zoom, follow, and click-to-select (`director.rs` moves it on its own).
 
 use bevy::camera::Hdr;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
@@ -21,14 +21,11 @@ pub struct CameraState {
     /// Smoothed targets.
     target_center: Vec2,
     target_zoom: f32,
-    /// Stream mode: the camera wanders between interesting organisms on its own.
+    /// The auto camera is on: `director.rs` chooses the view.
     pub director: bool,
-    director_timer: f32,
     drag_origin: Option<Vec2>,
     /// Where a right-button press started (a release close by is a click, not a pan).
     right_origin: Option<Vec2>,
-    /// Events already seen by the director (so it only reacts to new ones).
-    seen_events: u64,
 }
 
 impl CameraState {
@@ -40,10 +37,8 @@ impl CameraState {
             target_center: center,
             target_zoom: zoom,
             director: false,
-            director_timer: 0.0,
             drag_origin: None,
             right_origin: None,
-            seen_events: 0,
         }
     }
 
@@ -133,7 +128,13 @@ impl Plugin for CameraPlugin {
             )
             .add_systems(
                 Update,
-                (camera_input, director, follow_selection, play_move, apply_camera)
+                (
+                    camera_input.run_if(crate::ui::pause::closed),
+                    crate::director::direct,
+                    follow_selection,
+                    play_move,
+                    apply_camera,
+                )
                     .chain()
                     .after(crate::sim::SimStep)
                     .run_if(in_state(crate::AppState::Running)),
@@ -288,11 +289,13 @@ fn start_camera(
         target_center: center,
         target_zoom: zoom,
         director: options.stream,
-        director_timer: 0.0,
         drag_origin: None,
         right_origin: None,
-        seen_events: state.world.events.count,
     });
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    commands.insert_resource(crate::director::Director::new(seed));
     for mut t in &mut cameras {
         t.translation = Vec3::new(center.x, center.y, 100.0);
     }
@@ -359,12 +362,6 @@ pub(crate) fn camera_input(
             cam.focus(bounds.center(), Some(zoom));
             selection.follow = false;
             cam.director = false;
-        }
-        if keys.just_pressed(KeyCode::Escape) {
-            selection.organism = None;
-            selection.species = None;
-            selection.follow = false;
-            selection.probe = None;
         }
     }
 
@@ -444,81 +441,6 @@ pub(crate) fn camera_input(
                 // Empty water lets go of the highlighted species too.
                 selection.species = None;
             }
-        }
-    }
-}
-
-/// Stream mode: periodically pick something interesting and glide to it.
-fn director(
-    mut cam: ResMut<CameraState>,
-    mut selection: ResMut<Selection>,
-    state: Res<SimState>,
-    time: Res<Time<Real>>,
-) {
-    if !cam.director {
-        cam.seen_events = state.world.events.count;
-        return;
-    }
-    cam.director_timer -= time.delta_secs();
-    // New events with a place (meteor, rock wall, upwelling, vent) take priority.
-    let new_events = state.world.events.count.saturating_sub(cam.seen_events) as usize;
-    cam.seen_events = state.world.events.count;
-    let located = state
-        .world
-        .events
-        .entries
-        .iter()
-        .rev()
-        .take(new_events)
-        .find_map(|e| e.pos);
-    if let Some(p) = located {
-        selection.organism = None;
-        selection.follow = false;
-        cam.focus(Vec2::new(p.x, p.y), Some(2.5));
-        cam.director_timer = 30.0;
-        return;
-    }
-    let current_alive = selection
-        .organism
-        .and_then(|id| state.world.find(id))
-        .is_some();
-    if cam.director_timer > 0.0 && (current_alive || selection.organism.is_none()) {
-        return;
-    }
-    cam.director_timer = 25.0;
-    let world = &state.world;
-    if world.organisms.is_empty() {
-        return;
-    }
-    // Prefer rare and large organisms, hunters, and members of young species.
-    let mut best: Option<(f32, u64)> = None;
-    let seed = (time.elapsed_secs_f64() * 1000.0) as u64;
-    let mut rng = evo_core::rng::Rng::new(seed);
-    for _ in 0..400 {
-        let o = &world.organisms[rng.below(world.organisms.len() as u32) as usize];
-        let species = world.species.get(o.species);
-        let pop = species.map(|s| s.population).unwrap_or(1).max(1) as f32;
-        let young = species
-            .map(|s| 1.0 / (1.0 + (world.tick - s.founded) as f32 / 20_000.0))
-            .unwrap_or(0.0);
-        let score = o.radius.ln_1p() * 2.0
-            + o.traits.hunt * 2.0
-            + o.traits.is_motile() as u32 as f32
-            + (o.traits.part_count as f32).min(12.0) * 0.25
-            + (o.traits.lure > 0.0) as u32 as f32
-            + 3.0 / pop.sqrt()
-            + young * 2.0
-            + rng.f32();
-        if best.is_none_or(|(s, _)| score > s) {
-            best = Some((score, o.id));
-        }
-    }
-    if let Some((_, id)) = best {
-        selection.organism = Some(id);
-        selection.follow = true;
-        if let Some(o) = world.find(id) {
-            let zoom = (o.radius / 12.0).clamp(0.15, 3.0);
-            cam.focus(Vec2::new(o.pos.x, o.pos.y), Some(zoom));
         }
     }
 }

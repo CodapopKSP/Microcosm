@@ -24,6 +24,7 @@ pub struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Menu>()
+            .init_resource::<OpenPage>()
             .add_systems(
                 OnEnter(AppState::Menu),
                 (
@@ -31,14 +32,15 @@ impl Plugin for MenuPlugin {
                     create_backdrop.before(crate::render::WorldViewSetup),
                 ),
             )
-            // Leaving a world goes back to the title screen, not the page last open. (Coming
+            // Leaving a world goes to the title screen (or the page asked for), not the page
+            // last open. (Coming
             // back from an editor keeps it: "Edit in genome editor" returns to New world.)
             .add_systems(
                 OnTransition {
                     exited: AppState::Running,
                     entered: AppState::Menu,
                 },
-                back_to_title,
+                leave_world,
             )
             .add_systems(
                 Update,
@@ -55,8 +57,12 @@ impl Plugin for MenuPlugin {
     }
 }
 
+/// The page to open on leaving a world (then the title screen again).
+#[derive(Resource, Default)]
+pub(crate) struct OpenPage(pub Page);
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Page {
+pub(crate) enum Page {
     #[default]
     Splash,
     NewWorld,
@@ -428,8 +434,8 @@ fn drift(
     }
 }
 
-fn back_to_title(mut menu: ResMut<Menu>) {
-    menu.page = Page::Splash;
+fn leave_world(mut menu: ResMut<Menu>, mut open: ResMut<OpenPage>) {
+    menu.page = std::mem::take(&mut open.0);
     menu.error = None;
 }
 
@@ -950,7 +956,7 @@ fn splash(
         let autosave = launch.0.save_dir.join("autosave.bin");
         if let Some(save) = menu.saves.iter().find(|s| s.path == autosave) {
             if big_button(ui, "Continue").clicked() {
-                match World::load(&save.path) {
+                match crate::paths::load_world(&save.path) {
                     Ok(w) => *start = Some(w),
                     Err(e) => menu.error = Some(e),
                 }
@@ -1193,7 +1199,7 @@ fn load(ui: &mut egui::Ui, menu: &mut Menu, start: &mut Option<World>) {
             }
         });
         if let Some(i) = chosen {
-            match World::load(&menu.saves[i].path) {
+            match crate::paths::load_world(&menu.saves[i].path) {
                 Ok(w) => *start = Some(w),
                 Err(e) => menu.error = Some(e),
             }

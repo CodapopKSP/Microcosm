@@ -193,7 +193,9 @@ impl Plugin for SimPlugin {
             .add_systems(
                 Update,
                 (
-                    speed_keys.run_if(in_state(crate::AppState::Running)),
+                    speed_keys
+                        .run_if(in_state(crate::AppState::Running))
+                        .run_if(crate::ui::pause::closed),
                     run_simulation.run_if(resource_exists::<SimState>),
                 )
                     .chain()

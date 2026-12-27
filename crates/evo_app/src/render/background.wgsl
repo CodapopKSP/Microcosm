@@ -12,19 +12,11 @@ struct Background {
     effects: vec4<f32>, // impact-winter darkness, event count, map mode
     air: vec4<f32>, // air oxygen, air CO2 (1 = today), storm strength 0..1
     events: array<vec4<f32>, 8>, // x, width, kind (1 upwelling, 2 wall), param
-    land: vec4<f32>,      // mountain outline: first sample x, spacing, sample count, on
-    land_profile: array<vec4<f32>, 64>, // its height at each sample (4 per entry)
+    land: vec4<f32>,      // land texture: its bottom edge (world y), height, on
     sky: vec4<f32>,  // year phase (0 = start of spring), surface ice 0..1, moon phase (0 = full), snowfall 0..1
     orbit: vec4<f32>, // sun and moon path: center x, half width, height above the surface; sea level
     vent_ceilings: array<vec4<f32>, MAX_VENTS>, // rock over each vent: height (1e4 = none), reach left, right
 };
-
-fn land_sample(k: i32) -> f32 {
-    let i = clamp(k, 0, i32(bg.land.z) - 1);
-    let v = bg.land_profile[i / 4];
-    let j = i % 4;
-    return select(select(select(v.x, v.y, j == 1), v.z, j == 2), v.w, j == 3);
-}
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> bg: Background;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var terrain_tex: texture_2d<f32>;
@@ -35,6 +27,8 @@ fn land_sample(k: i32) -> f32 {
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var fields_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(7) var chem_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(8) var chem_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(9) var land_tex: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(10) var land_sampler: sampler;
 
 fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(123.34, 456.21));
@@ -90,6 +84,15 @@ fn specks(wp: vec2<f32>, cell: f32, drift: vec2<f32>, density: f32, size: f32, p
     let r = max(size, 0.8 * px) / cell;
     let d = length(sp - c - j);
     return (1.0 - smoothstep(r * 0.4, r, d)) * select(0.0, 1.0, cell_hash(c, salt + 2u) < density);
+}
+
+// For weather that looks about the same size on screen at any zoom, yet stays put in the world
+// while the camera zooms (scaling its pattern by `px` directly would sweep it past the camera).
+// Draw it twice, sized in world units by `x` and by `2x` (`x` is a power of two, at most `px`),
+// and blend from the first to the second by `y`.
+fn weather_scale(px: f32) -> vec2<f32> {
+    let level = log2(px);
+    return vec2<f32>(exp2(floor(level)), fract(level));
 }
 
 fn fbm(p: vec2<f32>) -> f32 {
@@ -405,17 +408,63 @@ fn sdf_at(uv: vec2<f32>) -> f32 {
     return (textureSample(terrain_tex, terrain_sampler, uv).r - 0.5) * 128.0;
 }
 
+// The same for the land above the water (`uv` in its own texture).
+fn land_sdf_at(uv: vec2<f32>) -> f32 {
+    return (textureSampleLevel(land_tex, land_sampler, uv, 0.0).r - 0.5) * 128.0;
+}
+
+// How much of a cave is at `uv` in a terrain texture, `sdf` from the rock. The rock's edge is
+// roughened, so it can stand back from the cave's edge into the rock cell: right against rock,
+// the cave reaches a cell further, so nothing behind the cave shows through between them.
+fn cave_at(tex: texture_2d<f32>, samp: sampler, uv: vec2<f32>, sdf: f32) -> f32 {
+    let cell = 1.0 / vec2<f32>(textureDimensions(tex));
+    let reach = max(
+        max(textureSampleLevel(tex, samp, uv + vec2<f32>(cell.x, 0.0), 0.0).g,
+            textureSampleLevel(tex, samp, uv - vec2<f32>(cell.x, 0.0), 0.0).g),
+        max(textureSampleLevel(tex, samp, uv + vec2<f32>(0.0, cell.y), 0.0).g,
+            textureSampleLevel(tex, samp, uv - vec2<f32>(0.0, cell.y), 0.0).g));
+    let here = textureSampleLevel(tex, samp, uv, 0.0).g;
+    return max(here, reach * (1.0 - smoothstep(2.0, 8.0, sdf)));
+}
+
+// The back wall of a cave: the same stone as the terrain but far darker. `to_rock`: distance
+// from the rock around it, `above`: the same 70 units further up.
+fn cave_wall(wp: vec2<f32>, px: f32, to_rock: f32, above: f32) -> vec3<f32> {
+    var wall = rock_albedo(wp, px);
+    // Deep shadow near the rock (an overhang's shade), a little lighter toward the middle.
+    let open = smoothstep(0.0, 90.0, to_rock);
+    // Under a ceiling the rock overhead casts the deepest shade.
+    let ceiling = 1.0 - smoothstep(-20.0, 60.0, above);
+    wall *= (0.3 + 0.25 * open) * (1.0 - 0.45 * ceiling);
+    // Faint, wavering streaks of sediment trickling down it.
+    let wave = fbm(vec2<f32>(wp.y * 0.01, wp.x * 0.002)) * 40.0;
+    let streak = smoothstep(0.65, 0.9, value_noise(vec2<f32>((wp.x + wave) * 0.03, wp.y * 0.003)));
+    return mix(wall, vec3<f32>(0.05, 0.038, 0.024), streak * 0.2);
+}
+
+// Roughens the rock's edge (added to its distance) so the terrain grid doesn't show.
+fn edge_roughness(wp: vec2<f32>) -> f32 {
+    return (fbm(wp * 0.04) - 0.5) * 10.0 + (value_noise(wp * 0.2) - 0.5) * 2.5;
+}
+
 // Impact winter's dust pall, churning brown-grey.
 fn dust_pall(wp: vec2<f32>, time: f32) -> vec3<f32> {
     let dust = fbm(vec2<f32>(wp.x * 0.0008 + time * 0.02, wp.y * 0.002));
     return mix(vec3<f32>(0.09, 0.075, 0.06), vec3<f32>(0.2, 0.16, 0.12), dust);
 }
 
-// The sky at `wp`, above a sea whose surface is at `sea`: by season and time of day, with the
-// sun, moon and stars, winter snow, impact dust and the tops of ice floes.
-// One layer of rain: thin streaks slanting with the wind, sized on screen (it's weather close
-// to the viewer). `cell`: spacing of the streaks' lanes and `len` their length, in pixels.
-fn rain_layer(p: vec2<f32>, time: f32, cell: f32, len: f32, speed: f32, density: f32, salt: u32) -> f32 {
+// Falling snow in two layers, near and far. `scale`: world units its spacing goes by (see
+// `weather_scale`); the flakes themselves keep their size on screen.
+fn snow_at(wp: vec2<f32>, scale: f32, px: f32, time: f32, snowfall: f32) -> f32 {
+    let near = vec2<f32>(sin(time * 0.5 + wp.y / (60.0 * scale)) * 6.0, time * 45.0) * scale;
+    let far = vec2<f32>(sin(time * 0.3 + 2.0) * 4.0, time * 22.0) * scale;
+    return specks(wp, 34.0 * scale, near, snowfall * 0.3, 1.6 * px, px, 5.5)
+        + 0.6 * specks(wp, 21.0 * scale, far, snowfall * 0.25, 1.0 * px, px, 6.5);
+}
+
+// One layer of rain: thin streaks slanting with the wind. `cell`: spacing of the streaks' lanes
+// and `len` their length, in the units of `p`; `pixel`: a screen pixel in those units.
+fn rain_layer(p: vec2<f32>, pixel: f32, time: f32, cell: f32, len: f32, speed: f32, density: f32, salt: u32) -> f32 {
     // Falling, a drop drifts right (with the wind): it keeps to a slanted lane.
     let x = p.x + 0.3 * p.y;
     let lane = floor(x / cell);
@@ -426,9 +475,17 @@ fn rain_layer(p: vec2<f32>, time: f32, cell: f32, len: f32, speed: f32, density:
     let v = fract(along / period) * period;
     let on = select(0.0, 1.0, cell_hash(vec2<f32>(lane, drop), salt + 1u) < density);
     let centre = (0.3 + 0.4 * cell_hash(vec2<f32>(lane, drop), salt + 2u)) * cell;
-    let across = 1.0 - smoothstep(0.35, 0.9, abs(x - lane * cell - centre));
+    let across = 1.0 - smoothstep(0.35 * pixel, 0.9 * pixel, abs(x - lane * cell - centre));
     let streak = smoothstep(0.0, len * 0.3, v) * (1.0 - smoothstep(len * 0.7, len, v));
     return on * across * streak;
+}
+
+// Rain in two layers, near and far, spaced by `scale` (see `weather_scale`).
+fn rain_at(wp: vec2<f32>, scale: f32, px: f32, time: f32, s: f32) -> f32 {
+    let p = wp / scale;
+    let pixel = px / scale;
+    return rain_layer(p, pixel, time, 9.0, 26.0, 1300.0, 0.55 * s, 31u)
+        + 0.6 * rain_layer(p, pixel, time, 5.0, 12.0, 800.0, 0.5 * s, 47u);
 }
 
 // A storm over the sky (`s`: its strength, 0..1): the sky turns grey, a dark cloud deck rolls
@@ -479,21 +536,21 @@ fn storm_sky(sky_in: vec3<f32>, wp: vec2<f32>, sea: f32, px: f32, time: f32, s: 
 
     // Rain, from under the clouds down to the sea.
     if wp.y > sea {
-        let p = wp / px;
-        let rain = rain_layer(p, time, 9.0, 26.0, 1300.0, 0.55 * s, 31u)
-            + 0.6 * rain_layer(p, time, 5.0, 12.0, 800.0, 0.5 * s, 47u);
+        let w = weather_scale(px);
+        let rain = mix(rain_at(wp, w.x, px, time, s), rain_at(wp, 2.0 * w.x, px, time, s), w.y);
         let rain_col = mix(vec3<f32>(0.15, 0.16, 0.2), vec3<f32>(0.62, 0.66, 0.72), day);
         sky = mix(sky, rain_col, clamp(rain * under, 0.0, 1.0) * 0.45);
 
         // Splashes: little flicks up off the surface where drops land.
         let h = (wp.y - sea) / px;
         if h < 7.0 {
-            let lane = floor(p.x / 6.0);
+            let across = wp.x / (6.0 * w.x);
+            let lane = floor(across);
             let phase = time * 2.3 + cell_hash(vec2<f32>(lane, 0.0), 61u);
             let life = fract(phase);
             let on = select(0.0, 1.0, cell_hash(vec2<f32>(lane, floor(phase)), 67u) < 0.45 * s);
             let tall = 6.0 * (1.0 - life / 0.2);
-            let thin = 1.0 - smoothstep(0.3, 0.9, abs(fract(p.x / 6.0) - 0.5) * 6.0);
+            let thin = 1.0 - smoothstep(0.3, 0.9, abs(fract(across) - 0.5) * 6.0 * w.x / px);
             let splash = on * step(life, 0.2) * thin * (1.0 - smoothstep(tall - 1.0, tall, h));
             sky = mix(sky, rain_col * 1.2, splash * 0.6);
         }
@@ -501,6 +558,8 @@ fn storm_sky(sky_in: vec3<f32>, wp: vec2<f32>, sea: f32, px: f32, time: f32, s: 
     return sky;
 }
 
+// The sky at `wp`, above a sea whose surface is at `sea`: by season and time of day, with the
+// sun, moon and stars, winter snow, impact dust and the tops of ice floes.
 fn sky_color(wp: vec2<f32>, sea: f32, px: f32, time: f32) -> vec3<f32> {
     let year = bg.sky.x;
     let ice = bg.sky.y;
@@ -583,12 +642,8 @@ fn sky_color(wp: vec2<f32>, sea: f32, px: f32, time: f32) -> vec3<f32> {
     // Winter: snow drifting down (only in winter, however much ice there is).
     let snowfall = bg.sky.w;
     if snowfall > 0.0 {
-        // Sized and spaced on screen (it's weather close to the viewer), in two layers.
-        let near_cell = 34.0 * px;
-        let flurry = vec2<f32>(sin(time * 0.5 + wp.y / (60.0 * px)) * 6.0 * px, time * 45.0 * px);
-        var snow = specks(wp, near_cell, flurry, snowfall * 0.3, 1.6 * px, px, 5.5);
-        let far_flurry = vec2<f32>(sin(time * 0.3 + 2.0) * 4.0 * px, time * 22.0 * px);
-        snow += 0.6 * specks(wp, 21.0 * px, far_flurry, snowfall * 0.25, 1.0 * px, px, 6.5);
+        let w = weather_scale(px);
+        let snow = mix(snow_at(wp, w.x, px, time, snowfall), snow_at(wp, 2.0 * w.x, px, time, snowfall), w.y);
         sky += vec3<f32>(0.8, 0.83, 0.88) * snow * (0.3 + 0.7 * clamp(bg.sun.x * 2.0, 0.0, 1.0));
     }
 
@@ -630,22 +685,36 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         var sky = sky_color(wp, sea, px, time);
         let winter = bg.effects.x;
         let pall = dust_pall(wp, time);
-        // The mountain above sea level (same profile as the terrain below the surface). Only
-        // above the world's top: below it (when the sea has fallen) the terrain itself shows.
-        let f = (wp.x - bg.land.x) / max(bg.land.y, 1e-3);
-        if bg.land.w > 0.5 && f >= 0.0 && f <= bg.land.z - 1.0 {
-            let k = i32(floor(f));
-            let ridge = mix(land_sample(k), land_sample(k + 1), fract(f))
-                + 4.0 * (fbm(vec2<f32>(wp.x * 0.05, 0.0)) - 0.5);
-            let inside = 1.0 - smoothstep(-px, px, wp.y - ridge);
+        // Land standing above the water. Only above the world's top: below it (when the sea has
+        // fallen) the terrain itself shows.
+        let land_y = 1.0 - (wp.y - bg.land.x) / max(bg.land.y, 1.0);
+        if bg.land.z > 0.5 && land_y > 0.0 && !(wp.x < 0.0 || wp.x > size.x) {
+            let land_uv = vec2<f32>(uv.x, land_y);
+            let shore_uv = vec2<f32>(uv.x, 0.0);
+            let to_rock = land_sdf_at(land_uv);
+            // Right at the water it starts from the terrain's own edge, so the two meet exactly.
+            let shore = (textureSampleLevel(terrain_tex, terrain_sampler, shore_uv, 0.0).r - 0.5) * 128.0;
+            let up = smoothstep(0.0, 12.0, wp.y - size.y);
+            let rough = edge_roughness(wp);
+            let sdf = mix(shore, to_rock, up) + rough;
+            // A little brighter by day than below the waterline; darker in storms and dust.
+            let daylight = (0.55 + 0.55 * clamp(bg.sun.x, 0.0, 1.0)) * (1.0 - 0.5 * bg.air.z);
+            let dust = clamp(winter * 1.2, 0.0, 0.9);
+            let cave = mix(cave_at(terrain_tex, terrain_sampler, shore_uv, shore),
+                textureSampleLevel(land_tex, land_sampler, land_uv, 0.0).g, up);
+            // Its edge against the open air, roughened like the rock's.
+            let soft = clamp(0.03 * px, 0.03, 0.4);
+            let hollow = smoothstep(0.5 - soft, 0.5 + soft, cave + 0.02 * rough);
+            if hollow > 0.0 {
+                let above = land_sdf_at(land_uv - vec2<f32>(0.0, 70.0 / bg.land.y));
+                let wall = cave_wall(wp, px, to_rock, above) * daylight;
+                sky = mix(sky, mix(wall, pall * 0.3, dust), hollow);
+            }
+            let inside = 1.0 - smoothstep(-px, px, sdf);
             if inside > 0.0 {
-                // The same rock as below the waterline, a little brighter by day.
-                var land = rock_albedo(wp, px);
-                let daylight = 0.55 + 0.55 * clamp(bg.sun.x, 0.0, 1.0);
-                let crest = 1.0 - smoothstep(0.0, 30.0, ridge - wp.y);
-                land *= daylight * (1.0 + 0.4 * crest) * (1.0 - 0.5 * bg.air.z);
-                land = mix(land, pall * 0.8, clamp(winter * 1.2, 0.0, 0.9));
-                sky = mix(sky, land, inside);
+                let crest = smoothstep(-30.0, 0.0, sdf);
+                let land = rock_albedo(wp, px) * daylight * (1.0 + 0.4 * crest);
+                sky = mix(sky, mix(land, pall * 0.8, dust), inside);
             }
         }
         return vec4<f32>(sky, 1.0);
@@ -690,33 +759,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         water = sky_color(wp, sea, px, time) * mix(0.35, 1.0, lit);
     }
 
-    // Caves (painted maps): the back wall of a hollow in the rock, the same stone as the
-    // terrain but far darker, and darker still in the shadow of the rock around it.
-    var cave = textureSample(terrain_tex, terrain_sampler, uv).g;
-    // The rock's edge is roughened (below), so it can stand back from the cave's edge into
-    // the rock cell: right against rock, the cave reaches a cell further, so nothing behind
-    // the cave shows through between them.
-    let cell = 1.0 / vec2<f32>(textureDimensions(terrain_tex));
-    let reach = max(
-        max(textureSample(terrain_tex, terrain_sampler, uv + vec2<f32>(cell.x, 0.0)).g,
-            textureSample(terrain_tex, terrain_sampler, uv - vec2<f32>(cell.x, 0.0)).g),
-        max(textureSample(terrain_tex, terrain_sampler, uv + vec2<f32>(0.0, cell.y)).g,
-            textureSample(terrain_tex, terrain_sampler, uv - vec2<f32>(0.0, cell.y)).g));
-    cave = max(cave, reach * (1.0 - smoothstep(2.0, 8.0, sdf_at(uv))));
+    // Caves (painted maps): the back wall of a hollow in the rock.
+    let to_rock = sdf_at(uv);
+    let ceiling_sdf = sdf_at(uv + vec2<f32>(0.0, -70.0 / size.y));
+    let cave = cave_at(terrain_tex, terrain_sampler, uv, to_rock);
     if cave > 0.01 && !outside {
-        var wall = rock_albedo(wp, px);
-        // Distance into the cave from its rock walls: deep shadow near them (an overhang's
-        // shade), a little lighter toward the middle; most shadow under ceilings.
-        let to_rock = sdf_at(uv);
-        let open = smoothstep(0.0, 90.0, to_rock);
-        // Under a ceiling the rock overhead casts the deepest shade.
-        let above = sdf_at(uv + vec2<f32>(0.0, -70.0 / size.y));
-        let ceiling = 1.0 - smoothstep(-20.0, 60.0, above);
-        wall *= (0.3 + 0.25 * open) * (1.0 - 0.45 * ceiling);
-        // Faint, wavering streaks of sediment trickling down the back wall.
-        let wave = fbm(vec2<f32>(wp.y * 0.01, wp.x * 0.002)) * 40.0;
-        let streak = smoothstep(0.65, 0.9, value_noise(vec2<f32>((wp.x + wave) * 0.03, wp.y * 0.003)));
-        wall = mix(wall, vec3<f32>(0.05, 0.038, 0.024), streak * 0.2);
+        var wall = cave_wall(wp, px, to_rock, ceiling_sdf);
         wall *= mix(1.0, 0.7, clamp(depth / size.y, 0.0, 1.0));
         // (A cave the sea has left: dry, so barely any of the open air's light gets in; its
         // wall runs right up to the rock, so the bright air doesn't show as a rim.)
@@ -1029,9 +1077,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    // Rock. The edge is roughened with noise so the terrain grid doesn't show.
-    let rough = (fbm(wp * 0.04) - 0.5) * 10.0 + (value_noise(wp * 0.2) - 0.5) * 2.5;
-    let sdf = sdf_at(uv) + rough;
+    // Rock.
+    let sdf = sdf_at(uv) + edge_roughness(wp);
     let texel = 1.0 / vec2<f32>(textureDimensions(terrain_tex));
     let gx = sdf_at(uv + vec2<f32>(texel.x, 0.0)) - sdf_at(uv - vec2<f32>(texel.x, 0.0));
     let gy = sdf_at(uv - vec2<f32>(0.0, texel.y)) - sdf_at(uv + vec2<f32>(0.0, texel.y));

@@ -6,7 +6,6 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy_egui::egui::{self, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, vec2};
 use evo_core::parts::BodyShape;
-use evo_core::traits::format_game_duration;
 use evo_core::{Organism, World};
 
 use super::*;
@@ -39,7 +38,7 @@ pub(super) fn show(ui: &mut egui::Ui, world: &World, o: &Organism, gap: f32) {
     moves(ui, at(0.0, 0.0), world, o);
     senses(ui, at(1.0, 0.0), world, o);
     defences(ui, at(0.0, 1.0), world, o);
-    breeding(ui, at(1.0, 1.0), world, o);
+    breeding(ui, at(1.0, 1.0), o);
 }
 
 /// A card's frame, title and text (the first line biggest), and its tooltip. Returns where the
@@ -261,17 +260,12 @@ fn defences(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
 }
 
 /// How many young it has at once and how big they're born, drawn round it to scale.
-fn breeding(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
+fn breeding(ui: &mut egui::Ui, r: Rect, o: &Organism) {
     let t = &o.traits;
-    let life = format_game_duration(t.lifespan, &world.config.time);
-    // ("5 years, 1 day" is too long for the card.)
-    let years = t.lifespan / (world.config.time.day_length * world.config.time.year_length);
-    let short = if years >= 1.0 { format!("{years:.1} years") } else { life.clone() };
     let lines = [
         Line(format!("{} young", t.brood), TEXT),
         Line(format!("born {} grown", pct(t.birth_fraction)), MUTED),
         Line(format!("at {} energy", pct(t.repro_threshold)), MUTED),
-        Line(format!("lives ~{short}"), MUTED),
     ];
     let about = vec![
         format!(
@@ -281,7 +275,6 @@ fn breeding(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
             pct(t.birth_fraction),
             pct(t.repro_threshold)
         ),
-        format!("Lives about {life}."),
     ];
     let c = card(ui, r, "Breeds", &lines, about);
     let p = ui.painter();

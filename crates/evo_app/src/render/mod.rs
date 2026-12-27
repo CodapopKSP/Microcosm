@@ -119,11 +119,9 @@ pub struct BackgroundUniform {
     /// Active visible events: x, width, kind (1 upwelling, 2 wall), param
     /// (upwelling: remaining strength; wall: top y, negative while rising).
     pub events: [Vec4; MAX_EVENTS],
-    /// The mountain above sea level: first sample's x, spacing, sample count, and whether
-    /// there is one.
+    /// The land texture's lowest edge (world y) and height, and whether there's land above the
+    /// water, 0.
     pub land: Vec4,
-    /// Its height at each sample (4 per entry), taken from the terrain.
-    pub land_profile: [Vec4; LAND_SAMPLES / 4],
     /// Year phase (0 = start of spring), surface ice (0..1), moon phase (0..1, 0 = full),
     /// snowfall (0..1, winter only)
     pub sky: Vec4,
@@ -144,16 +142,12 @@ impl Default for BackgroundUniform {
             air: Vec4::ZERO,
             events: [Vec4::ZERO; _],
             land: Vec4::ZERO,
-            land_profile: [Vec4::ZERO; _],
             sky: Vec4::ZERO,
             orbit: Vec4::ZERO,
             vent_ceilings: [Vec4::ZERO; _],
         }
     }
 }
-
-/// Height samples of the mountain's outline passed to the background shader.
-pub const LAND_SAMPLES: usize = 256;
 
 pub const MAX_EVENTS: usize = 8;
 
@@ -174,6 +168,10 @@ pub struct BackgroundMaterial {
     #[texture(7)]
     #[sampler(8)]
     pub chem: Handle<Image>,
+    /// The land above the water: its SDF and caves, encoded like the terrain's.
+    #[texture(9)]
+    #[sampler(10)]
+    pub land: Handle<Image>,
 }
 
 impl Material2d for BackgroundMaterial {
@@ -195,6 +193,61 @@ struct RenderHandles {
     frame: u64,
 }
 
+/// A distance to rock as a texture holds it: ±64 units around the surface.
+fn sdf_byte(distance: f32) -> u8 {
+    ((distance / 128.0 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Caves as a soft share (0..1) of the open space around each cell, so that their edge against
+/// the open air can be drawn smooth. It carries on into the rock beside them, so nothing shows
+/// between the two.
+fn soft_caves(land: &evo_core::terrain::LandView) -> Vec<f32> {
+    let (nx, ny) = (land.sdf.nx, land.sdf.ny);
+    // (cave, open) in each cell, blurred together.
+    let mut cells: Vec<(f32, f32)> = land
+        .cave
+        .iter()
+        .zip(&land.sdf.data)
+        .map(|(&cave, &d)| (cave as u32 as f32, (cave || d > 0.0) as u32 as f32))
+        .collect();
+    for _ in 0..4 {
+        let from = cells.clone();
+        for (i, cell) in cells.iter_mut().enumerate() {
+            let (x, y) = (i % nx, i / nx);
+            let mut add = |j: usize| {
+                cell.0 += from[j].0;
+                cell.1 += from[j].1;
+            };
+            if x > 0 { add(i - 1) }
+            if x + 1 < nx { add(i + 1) }
+            if y > 0 { add(i - nx) }
+            if y + 1 < ny { add(i + nx) }
+        }
+    }
+    cells
+        .iter()
+        .map(|&(cave, open)| if open > 0.0 { cave / open } else { 0.0 })
+        .collect()
+}
+
+/// The land above the water as a texture (encoded like the terrain's), and the uniform that
+/// places it.
+fn land_image(terrain: &evo_core::terrain::Terrain) -> (Image, Vec4) {
+    let Some(land) = terrain.land_view() else {
+        return (empty_image(1, 1, TextureFormat::Rg8Unorm, 2), Vec4::ZERO);
+    };
+    let sdf = &land.sdf;
+    let caves = soft_caves(&land);
+    let mut image = empty_image(sdf.nx as u32, sdf.ny as u32, TextureFormat::Rg8Unorm, 2);
+    let top_down = (0..sdf.ny).rev().flat_map(|y| y * sdf.nx..(y + 1) * sdf.nx);
+    image.data = Some(
+        top_down
+            .flat_map(|i| [sdf_byte(sdf.data[i]), (caves[i] * 255.0).round() as u8])
+            .collect(),
+    );
+    (image, Vec4::new(land.bottom, sdf.ny as f32 * sdf.cell, 1.0, 0.0))
+}
+
 /// Encode the terrain into an RG8 texture: the SDF (±64 units around the surface) in red, and
 /// caves in green.
 fn write_terrain(image: &mut Image, terrain: &evo_core::terrain::Terrain) {
@@ -203,9 +256,8 @@ fn write_terrain(image: &mut Image, terrain: &evo_core::terrain::Terrain) {
         for y in 0..sdf.ny {
             for x in 0..sdf.nx {
                 let i = sdf.index(x, y);
-                let v = (sdf.data[i] / 128.0 + 0.5).clamp(0.0, 1.0);
                 let o = 2 * ((sdf.ny - 1 - y) * sdf.nx + x);
-                data[o] = (v * 255.0).round() as u8;
+                data[o] = sdf_byte(sdf.data[i]);
                 data[o + 1] = if terrain.cave.get(i).copied().unwrap_or(false) {
                     255
                 } else {
@@ -301,13 +353,15 @@ fn setup(
         4,
     ));
     let terrain = images.add(terrain);
+    let (land_image, land) = land_image(&world.terrain);
 
     let background_material = background_materials.add(BackgroundMaterial {
-        uniform: BackgroundUniform::default(),
+        uniform: BackgroundUniform { land, ..default() },
         terrain: terrain.clone(),
         light: light_image.clone(),
         fields: fields_image.clone(),
         chem: chem_image.clone(),
+        land: images.add(land_image),
     });
     // A little larger than the world so the edges don't show a seam.
     let margin = 4000.0;
@@ -512,46 +566,6 @@ fn update_background(
         // Rising out of the sea partway across the ocean and setting further along.
         let ocean = cfg.ocean_width();
         u.orbit = Vec4::new(ocean * 0.5, ocean * 0.22, SUN_HEIGHT, world.sea_level());
-        let tc = &cfg.terrain;
-        let land = &world.terrain.land;
-        if !land.is_empty() {
-            // A painted map: land wherever rock stands above the water, across the whole width.
-            let (w, h) = (cfg.world.width, cfg.world.height);
-            let spacing = w / (LAND_SAMPLES - 1) as f32;
-            let cell = world.terrain.sdf.cell;
-            let at = |i: usize| {
-                let top = land[((i as f32 * spacing / cell) as usize).min(land.len() - 1)];
-                // Nothing above the water: keep the ridge just under the surface.
-                if top > 0.0 { h + top } else { h - 20.0 }
-            };
-            u.land = Vec4::new(
-                0.0,
-                spacing,
-                LAND_SAMPLES as f32,
-                if land.iter().any(|&l| l > 0.0) {
-                    1.0
-                } else {
-                    0.0
-                },
-            );
-            for (k, entry) in u.land_profile.iter_mut().enumerate() {
-                *entry = Vec4::new(at(4 * k), at(4 * k + 1), at(4 * k + 2), at(4 * k + 3));
-            }
-        } else {
-            let (peak_x, half) = evo_core::terrain::mountain(tc, cfg.ocean_width());
-            let start = peak_x - half;
-            let spacing = 2.0 * half / (LAND_SAMPLES - 1) as f32;
-            u.land = Vec4::new(
-                start,
-                spacing,
-                LAND_SAMPLES as f32,
-                if tc.mountain_width > 0.0 { 1.0 } else { 0.0 },
-            );
-            for (k, entry) in u.land_profile.iter_mut().enumerate() {
-                let at = |j: usize| world.terrain.floor_at(start + (4 * k + j) as f32 * spacing);
-                *entry = Vec4::new(at(0), at(1), at(2), at(3));
-            }
-        }
     }
 }
 

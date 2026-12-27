@@ -39,6 +39,28 @@ pub struct Terrain {
     /// the rock mask; empty when there are none.
     #[serde(default)]
     pub cave: Vec<bool>,
+    /// The shape of the land above the water, for drawing it (painted maps; empty in worlds
+    /// saved before it was kept, until `restore_land`).
+    #[serde(default)]
+    pub above: LandShape,
+}
+
+/// Rock and caves above the water, row by row from the surface up, in the terrain's columns.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LandShape {
+    pub rock: Vec<bool>,
+    pub cave: Vec<bool>,
+}
+
+/// The land above the water as it's drawn: starting a little below the water's usual surface,
+/// so that it meets the terrain there.
+pub struct LandView {
+    /// Signed distance to rock, made just as the terrain's own is.
+    pub sdf: Field,
+    /// Cave cells, laid out as `sdf`.
+    pub cave: Vec<bool>,
+    /// World height of the lowest row's bottom edge.
+    pub bottom: f32,
 }
 
 /// Where a generated cave is: its x, the top of its mound, and its chamber (center and radii).
@@ -205,6 +227,68 @@ fn edt_1d(f: &[f32], out: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     }
 }
 
+/// How high a painted map's land stands above the water in each terrain column, and its shape.
+fn land_of(map: &crate::map::PaintedMap, nx: usize, cell: f32) -> (Vec<f32>, LandShape) {
+    let heights = map.land_heights();
+    let land: Vec<f32> = (0..nx)
+        .map(|x| {
+            let px = (x as f32 + 0.5) * cell;
+            heights[((px / map.cell) as usize).min(heights.len() - 1)]
+        })
+        .collect();
+    // Up to the highest rock: a cave with none over it is open to the sky.
+    let tallest = land.iter().cloned().fold(0.0, f32::max);
+    let rows = (tallest / cell).ceil() as usize;
+    let cells = |test: &dyn Fn(Vec2) -> bool| -> Vec<bool> {
+        (0..rows * nx)
+            .map(|i| {
+                let (x, y) = ((i % nx) as f32, (i / nx) as f32);
+                test(Vec2::new((x + 0.5) * cell, map.water_level + (y + 0.5) * cell))
+            })
+            .collect()
+    };
+    let shape = LandShape {
+        rock: cells(&|p| map.rock_at(p)),
+        cave: cells(&|p| map.cave_at(p)),
+    };
+    (land, shape)
+}
+
+/// Signed distance to the surface of the rock in `mask` (by column and row), negative inside it.
+fn signed_distance(nx: usize, ny: usize, cell: f32, mask: impl Fn(usize, usize) -> bool) -> Vec<f32> {
+    let dist_to_rock = distance_transform(nx, ny, |i| mask(i % nx, i / nx));
+    let dist_to_water = distance_transform(nx, ny, |i| !mask(i % nx, i / nx));
+    let mut data: Vec<f32> = (0..nx * ny)
+        .map(|i| {
+            if mask(i % nx, i / nx) {
+                -(dist_to_water[i].sqrt() - 0.5) * cell
+            } else {
+                (dist_to_rock[i].sqrt() - 0.5) * cell
+            }
+        })
+        .collect();
+    // Soften the cell staircase: a few box-blur passes round corners without moving edges much.
+    let mut tmp = data.clone();
+    for _ in 0..3 {
+        for y in 0..ny {
+            for x in 0..nx {
+                let mut sum = 0.0;
+                let mut n = 0.0;
+                for (dx, dy) in [(0i32, 0i32), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (xx, yy) = (x as i32 + dx, y as i32 + dy);
+                    if xx >= 0 && yy >= 0 && (xx as usize) < nx && (yy as usize) < ny {
+                        sum += data[yy as usize * nx + xx as usize];
+                        n += 1.0;
+                    }
+                }
+                tmp[y * nx + x] = sum / n;
+            }
+        }
+        std::mem::swap(&mut data, &mut tmp);
+    }
+    data
+}
+
 /// Squared distance (in cells) from every cell to the nearest `target` cell.
 fn distance_transform(nx: usize, ny: usize, target: impl Fn(usize) -> bool) -> Vec<f32> {
     const INF: f32 = 1e20;
@@ -263,13 +347,7 @@ impl Terrain {
         let floor = (0..nx)
             .map(|x| (0..ny).take_while(|&y| solid[y * nx + x]).count() as f32 * cell)
             .collect();
-        let land_cells = map.land_heights();
-        let land = (0..nx)
-            .map(|x| {
-                let px = (x as f32 + 0.5) * cell;
-                land_cells[((px / map.cell) as usize).min(land_cells.len() - 1)]
-            })
-            .collect();
+        let (land, above) = land_of(map, nx, cell);
         let point = |v: &[f32; 2]| Vec2::new(v[0], v[1]);
         let mut cave = vec![false; nx * ny];
         for y in 0..ny {
@@ -293,6 +371,7 @@ impl Terrain {
             vent_spawns: Some(map.vent_spawns.iter().map(point).collect()),
             land,
             cave,
+            above,
         };
         terrain.recompute_sdf(0, nx);
         terrain
@@ -694,9 +773,71 @@ impl Terrain {
             vent_spawns: None,
             land: Vec::new(),
             cave: Vec::new(),
+            above: LandShape::default(),
         };
         terrain.recompute_sdf(0, nx);
         terrain
+    }
+
+    /// Take the shape of the land from the map a world was made with, if it was saved without
+    /// it. Does nothing if the map has changed since (its land isn't the same).
+    pub fn restore_land(&mut self, map: &crate::map::PaintedMap) {
+        if self.land.is_empty() || !self.above.rock.is_empty() || map.water_level != self.height {
+            return;
+        }
+        let (land, above) = land_of(map, self.sdf.nx, self.sdf.cell);
+        if land == self.land {
+            self.above = above;
+        }
+    }
+
+    /// The land standing above the water, for drawing it. `None` if there isn't any.
+    pub fn land_view(&self) -> Option<LandView> {
+        const BELOW: usize = 16;
+        const ABOVE: usize = 12;
+        let (nx, ny, cell) = (self.sdf.nx, self.sdf.ny, self.sdf.cell);
+        // Without its shape, the land is solid up to its height in each column.
+        let rows = |x: usize| {
+            let height = if self.land.is_empty() {
+                self.floor[x] - self.height
+            } else {
+                self.land[x]
+            };
+            (height / cell).round().max(0.0) as usize
+        };
+        let shape = &self.above;
+        let tallest = if shape.rock.is_empty() {
+            (0..nx).map(rows).max().unwrap_or(0)
+        } else {
+            shape.rock.len() / nx
+        };
+        if tallest == 0 {
+            return None;
+        }
+        let below = BELOW.min(ny);
+        let first = ny - below;
+        let height = (below + tallest + ABOVE) as f32 * cell;
+        let mut sdf = Field::new(nx as f32 * cell, height, cell, 0.0);
+        let at = |cells: &[bool], i: usize| cells.get(i).copied().unwrap_or(false);
+        sdf.data = signed_distance(nx, sdf.ny, cell, |x, y| {
+            if y < below {
+                self.base_mask[(first + y) * nx + x]
+            } else if shape.rock.is_empty() {
+                y - below < rows(x)
+            } else {
+                at(&shape.rock, (y - below) * nx + x)
+            }
+        });
+        let cave = (0..nx * sdf.ny)
+            .map(|i| {
+                if i < below * nx {
+                    at(&self.cave, first * nx + i)
+                } else {
+                    at(&shape.cave, i - below * nx)
+                }
+            })
+            .collect();
+        Some(LandView { sdf, cave, bottom: first as f32 * cell })
     }
 
     /// Recompute the signed distance field for terrain columns `x0..x1` (with padding so the
@@ -708,36 +849,7 @@ impl Terrain {
         let wx1 = (x1 + PAD).min(nx);
         let wnx = wx1 - wx0;
         let mask = |lx: usize, y: usize| self.mask[y * nx + wx0 + lx];
-        let dist_to_rock = distance_transform(wnx, ny, |i| mask(i % wnx, i / wnx));
-        let dist_to_water = distance_transform(wnx, ny, |i| !mask(i % wnx, i / wnx));
-        let mut data: Vec<f32> = (0..wnx * ny)
-            .map(|i| {
-                if mask(i % wnx, i / wnx) {
-                    -(dist_to_water[i].sqrt() - 0.5) * cell
-                } else {
-                    (dist_to_rock[i].sqrt() - 0.5) * cell
-                }
-            })
-            .collect();
-        // Soften the cell staircase: a few box-blur passes round corners without moving edges much.
-        let mut tmp = data.clone();
-        for _ in 0..3 {
-            for y in 0..ny {
-                for x in 0..wnx {
-                    let mut sum = 0.0;
-                    let mut n = 0.0;
-                    for (dx, dy) in [(0i32, 0i32), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                        let (xx, yy) = (x as i32 + dx, y as i32 + dy);
-                        if xx >= 0 && yy >= 0 && (xx as usize) < wnx && (yy as usize) < ny {
-                            sum += data[yy as usize * wnx + xx as usize];
-                            n += 1.0;
-                        }
-                    }
-                    tmp[y * wnx + x] = sum / n;
-                }
-            }
-            std::mem::swap(&mut data, &mut tmp);
-        }
+        let data = signed_distance(wnx, ny, cell, mask);
         // Write back the interior (the padding near a window edge is less accurate).
         let keep0 = if wx0 == 0 {
             0
@@ -981,5 +1093,78 @@ mod tests {
         assert_eq!(d[12], 0.0);
         assert_eq!(d[0], 8.0);
         assert_eq!(d[13], 1.0);
+    }
+
+    #[test]
+    fn land_meets_the_rock_below_the_water() {
+        let terrain = Terrain::generate(&Config::default());
+        let view = terrain.land_view().expect("the default map has a mountain");
+        let (land, bottom) = (view.sdf, view.bottom);
+        let row = ((terrain.height - bottom) / land.cell) as usize;
+        let top = terrain.sdf.ny - 1;
+        let mut shores = 0;
+        for x in 1..land.nx {
+            // Where the shore crosses the row just above the water, the row just below crosses
+            // within a few cells (the slope of the ground).
+            let above = |x: usize| land.data[row * land.nx + x] < 0.0;
+            let below = |x: usize| terrain.sdf.data[top * land.nx + x] < 0.0;
+            if above(x) != above(x - 1) {
+                shores += 1;
+                let near = x.saturating_sub(4).max(1)..(x + 5).min(land.nx);
+                assert!(near.clone().any(|k| below(k) != below(k - 1)), "no shore below column {x}");
+            }
+        }
+        assert!(shores >= 2);
+    }
+
+    #[test]
+    fn caves_and_overhangs_above_the_water_keep_their_shape() {
+        let mut map = crate::map::PaintedMap::flat(2000.0, 1600.0, 1000.0, 100.0);
+        for y in 0..175 {
+            for x in 80..160 {
+                map.set(x, y, true);
+            }
+        }
+        // A cave inside the island, and a hollow under an overhang on its side.
+        for x in 100..120 {
+            for y in 140..155 {
+                map.set_cave(x, y);
+            }
+        }
+        for x in 140..160 {
+            for y in 135..150 {
+                map.set(x, y, false);
+            }
+        }
+        let mut config = Config::default();
+        config.world.width = map.width;
+        config.world.height = map.water_level;
+        config.terrain.generator = TerrainGenerator::Painted;
+        config.terrain.painted = Some(map.clone().into());
+        let mut terrain = Terrain::generate(&config);
+        let look = |t: &Terrain, x: f32, y: f32| {
+            let view = t.land_view().unwrap();
+            let i = view.sdf.index_at(Vec2::new(x, y - view.bottom));
+            (view.sdf.data[i] < 0.0, view.cave[i])
+        };
+        let shapes = |t: &Terrain| [
+            look(t, 880.0, 1180.0),  // the cave
+            look(t, 1200.0, 1140.0), // under the overhang
+            look(t, 1200.0, 1300.0), // the overhang
+            look(t, 720.0, 1180.0),  // solid rock
+            look(t, 300.0, 1180.0),  // open air
+        ];
+        let expected = [(false, true), (false, false), (true, false), (true, false), (false, false)];
+        assert_eq!(shapes(&terrain), expected);
+
+        // A world saved without the shape gets it back from its map, but not from a changed one.
+        terrain.above = LandShape::default();
+        assert_eq!(look(&terrain, 880.0, 1180.0), (true, false));
+        let mut changed = map.clone();
+        changed.set(90, 180, true);
+        terrain.restore_land(&changed);
+        assert!(terrain.above.rock.is_empty());
+        terrain.restore_land(&map);
+        assert_eq!(shapes(&terrain), expected);
     }
 }

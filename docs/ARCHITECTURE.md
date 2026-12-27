@@ -67,7 +67,8 @@ The main techniques:
 |--------|----------------|
 | `main.rs` | CLI, Bevy app setup, `--screenshot` for automated captures |
 | `sim.rs` | Runs ticks inside the frame loop at the chosen speed, within a 13 ms budget; autosave. If the next frame is more than 0.25 s late (monitor off, window hidden), a background thread runs the world until frames return |
-| `camera.rs` | Pan/zoom/follow, click-to-select, the auto-camera "director" for streaming |
+| `camera.rs` | Pan/zoom/follow, click-to-select |
+| `director.rs` | The auto camera, for streaming: picks a lively spot and holds or pans slowly, visits up to four organisms there (30 s each, different species), then travels on; world events interrupt it, each framed to fit (`event_scene`) |
 | `render/` | One dynamic mesh with a quad per visible body and one oriented quad per body part, shaded procedurally in `organism.wgsl` (each part kind has its own art that grows more elaborate with its size). Parts are laid out once per genome and cached, and only drawn once a body is a few pixels across. A world-sized quad with `background.wgsl` draws water, light, shadows, rock, vents, marine snow, dead zones, red tides and oxygen bubbles from field textures, plus the chemistry map (M). HDR + bloom. |
 | (effects) | `World::fx` holds short-lived visual events from the last few seconds (gulps, bites, carcass bites, impact shockwaves); the renderer draws them as extra quads. Organisms also carry `ate_tick`/`hurt_tick` for feeding and hurt flashes. |
 | `menu.rs` | The main menu (a live backdrop world behind it) and the New world screen: map, start area, seed, population, rules, and the ancestor (built-in presets and the player's saved organisms) |
@@ -75,7 +76,7 @@ The main techniques:
 | `editor.rs` | The map editor (`--editor`). Export shows a map's file to share (`paths::export_map`, `paths::reveal`); the Import window (a drop zone and a path field, also on the New world screen) adds a `.map` file to the player's maps (`paths::import_map`) |
 | `genome_editor.rs` | The genome editor (`--genome-editor`): every gene as a slider and hex value, part-slot pickers, the organism drawn live by the renderer in a small paused world, saved as presets (`paths.rs`) |
 | `paths.rs` | Where files live: the user data folder (saves, maps, organisms, rules), the built-in config and maps |
-| `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar: vitals as dials, a wheel of its drives, its diet and tiles that unfold in `inspector/dashboard.rs`, and small cards with drawings in `inspector/cards.rs`), species list, charts, event ticker, Acts of God (`acts.rs`, with the organism maker in `create.rs`, which shares the genome editor's sliders), field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
+| `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar: vitals as dials, a wheel of its drives, its diet and tiles that unfold in `inspector/dashboard.rs`, and small cards with drawings in `inspector/cards.rs`), species list, charts, event ticker, the pause menu (`pause.rs`, Esc), Acts of God (`acts.rs`, with the organism maker in `create.rs`, which shares the genome editor's sliders), field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
 
 The viewer interpolates organism positions between ticks, so motion stays smooth at any speed.
 

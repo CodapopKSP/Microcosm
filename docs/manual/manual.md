@@ -253,7 +253,7 @@ See *Living inside a host*.
 
 | Gene | Name | Meaning | Upkeep |
 |---|---|---|---|
-| S0 | Resist digestion | Chance of surviving being swallowed whole, to live inside the hunter: 15% × f, less the hunter's digestion | 0.15 f |
+| S0 | Resist digestion | Chance of surviving being swallowed whole, to live inside the hunter: 15% × f, less the hunter's digestion. None inside its own species | 0.15 f |
 | S1 | Share | Living inside a host: the share of what it makes, and of the nitrogen it fixes, that it gives the host | — |
 | S2 | Take | Living inside a host: draws up to 2 × f × its own basal metabolism per second from the host's reserves | — |
 | S3 | Digest | As a host: a 5% × f chance per second of digesting each thing inside it, less that thing's resistance | 0.15 f |
@@ -546,13 +546,13 @@ Tentacles don't eat. Each tentacle grabs one thing (prey or a carcass) within it
 
 Something swallowed whole can survive inside its hunter and live on in there, helping it, harming it, or anything between. All four symbiosis genes start at `00`, which means none of this happens: it has to evolve.
 
-- **Getting in.** A swallowed prey survives with a chance of 15% × Resist digestion (S0) × (1 − the hunter's Digest gene, S3), but only if its radius is at most 60% of the hunter's (as for being swallowed whole at all) and the hunter has room for it. A host holds at most 4 organisms, weighing at most 35% of its own mass in all, so a single one can be up to 59% of its radius. Anything there's no room for is always digested. A hunter gains nothing from prey that survives.
+- **Getting in.** A swallowed prey survives with a chance of 15% × Resist digestion (S0) × (1 − the hunter's Digest gene, S3), but only if its radius is at most 60% of the hunter's (as for being swallowed whole at all) and the hunter has room for it. A host holds at most 4 organisms, weighing at most 35% of its own mass in all, so a single one can be up to 59% of its radius. Anything there's no room for is always digested, and so is anything swallowed by its own species. A hunter gains nothing from prey that survives.
 - **Inside.** It is still an organism of its own species (it counts in the species list and the family tree), drawn faintly inside its host, tinted by the host's colour, as if seen through its body. Around it you can see how it's treating its host right now: one that helps glows warm gold, with specks drifting out of it into the host; one that harms leaves a dark bruise around itself, with crimson threads reaching into the host and specks drawn in. The bigger the effect for the host, the stronger the sign (a sharing alga dims at night, when it makes little). It photosynthesizes by the light where its host is, dimmed by the host's body: a pale host with no pigment of its own lets most of the light through, a green one very little. It takes minerals for chemosynthesis from the water around the host. It can't hunt, scavenge or move. It fixes nitrogen as it would living free (if it has N-fixation), takes whatever nutrients it still lacks from its host's store, and pays its own upkeep, heals, grows and ages as usual. It can't grow past 60% of its host's radius or the room left inside, though: one whose adult size is bigger never grows up inside, so it can't breed there.
 - **Share and take.** It gives its host Share (S1) of everything it makes and of the nitrogen it fixes, and draws up to 2 × Take (S2) × its own basal metabolism per second from its host's reserves. A sharing nitrogen fixer feeds its host nutrients, as cyanobacteria living inside some diatoms do. The inspector shows the energy and nutrients going each way.
 - **Digestion.** A host digests each organism inside it with a chance of 5% × Digest (S3) × (1 − its Resist digestion) per second, and gains its energy and nutrients. One that dies inside of anything else is absorbed the same way.
 - **Handed down.** When a host buds, each organism inside it goes with one of the offspring or stays, at random. It only goes with an offspring big enough to hold it.
 - **Bursting out.** An organism ready to breed inside its host buds there while there's room. When there isn't, its offspring burst out into the water, wounding the host by 0.75 × their mass ÷ the host's mass of its HP. A host can die of it (*disease*). You can see it happen: the newborn pushes the host's wall out from inside until it tears, slips out in a spurt of the host's fluid, and the wall heals behind it.
-- **Escaping.** When its host dies, it gets out into the water and lives free again. If the host was swallowed whole, it gets a chance to survive inside the new hunter instead.
+- **Escaping.** When its host dies, it gets out into the water and lives free again. If the host was swallowed whole, it gets a chance to survive inside the new hunter instead (unless that is its own species).
 
 ![Pale hosts carrying others inside: one alga helping a little, four algae helping more (gold), a parasite harming its host (dark bruise and crimson threads), and algae with a parasite. A green host's own pigment shades what it carries.](figures/strip-symbiosis.png)
 
@@ -740,6 +740,12 @@ Under *Company*, a host and its guests are listed with the energy they give or t
 
 Right-clicking the water opens the water inspector for that spot: light, temperature and the amount of every substance.
 
+## The automatic camera
+
+The camera button in the toolbar (or C) lets the camera find its own way, for watching without steering. It settles on a lively spot, holding still or panning slowly for 14 seconds, then visits up to four organisms there for 30 seconds each, of different species if it can. Then it pulls back and travels to another spot.
+
+It also goes to events, each framed to fit: a rock wall is shown from the seafloor to the surface, a meteor with the water around its blast, a new vent from close by. Meteors, walls, vents, upwellings, plagues, storms and a falling sea interrupt what it's showing; new species wait until it has finished with the spot it's at. Clicking an organism makes it stay with that one for 30 seconds. Panning or zooming takes the camera back.
+
 ## Acts of God
 
 The lightning-bolt button at the bottom of the right-hand toolbar opens Acts of God: tools that change the world where you point. Pick a tool (or press Ctrl+1–8 for the disasters, in the panel's order), then click in the world. The cursor becomes a crosshair and a label beside it says what a click will do. Tools that act on one place outline the area they will reach; Sea level draws the waterline the sea will fall to. Heat waves, cold snaps and storms cover the whole sea, so they outline nothing. Escape, or clicking the tool again, puts it down.
@@ -768,9 +774,15 @@ Almost every number the world runs on is a *rule*: how much light there is and h
 
 **Before a world starts**, the *Rules* row on the New world screen picks a set of rules: the standard ones, or any you have saved. *Edit rules* opens every rule, grouped as in this guide (light, temperature, chemistry, feeding, mutation and so on), each with a note on what it does. Changed rules are highlighted, with a *reset* beside them, and the list can be searched or narrowed to the changed rules.
 
-**In a running world**, *Rules* in the settings menu (the round button at the top of the toolbar) opens the same editor for that world. Changes take effect when *Apply to this world* is pressed, and the event log notes what changed. A few rules can only be set when a world is made, and are shown greyed out: the sizes of the grids the water is measured in, the length of a tick, day and year, the number of vents, and the air at the start.
+**In a running world**, *Rules* in the settings menu (the round button at the top of the toolbar) or the pause menu (Esc) opens the same editor for that world. Changes take effect when *Apply to this world* is pressed, and the event log notes what changed. A few rules can only be set when a world is made, and are shown greyed out: the sizes of the grids the water is measured in, the length of a tick, day and year, the number of vents, and the air at the start.
 
 **Sharing rules.** A set of rules can be given a name and a note and saved. It is kept as a small text file in the game's `rules` folder (*Folder* opens it) that holds only the rules that differ from the standard ones. To share rules, send the file, or press *Copy* and paste the text anywhere. To try someone else's, drop their file on the game window, or copy their text and press *Paste*. Rules from an older or newer version of the game still load: rules added since take their standard values, and rules that no longer exist are skipped, with a note saying which. A rules file is also a configuration file, so it works with `--config` too.
+
+## The pause menu
+
+Esc pauses the world and opens a menu: save, load another world, start a new one, change the rules, help, volume, the main menu, and quit. Esc again, *Resume*, or a click outside the menu goes back, at the speed the world was running. If the world was already paused, it stays paused.
+
+*Save* writes the quicksave, as F5 does. *Load*, *New world* and *Main menu* first save the world as the autosave. There is one quicksave and one autosave, each with the copy before it kept, so another world's saves replace them.
 
 ## Controls
 
@@ -779,12 +791,13 @@ Almost every number the world runs on is a *rule*: how much light there is and h
 | Drag, WASD, arrow keys | Pan |
 | Scroll | Zoom toward the cursor |
 | Home | Show the whole world |
-| Click | Inspect and follow an organism (F toggles following). Clicking empty water, or Esc, lets go of it and of any highlighted species |
+| Click | Inspect and follow an organism (F toggles following). Clicking empty water lets go of it and of any highlighted species |
 | Right-click | Inspect the water |
 | Space | Pause and resume |
+| Esc | Pause and open the pause menu, or close it (see above) |
 | 1–7, + and − | Speed, from ½× to 64× |
 | Tab | Hide the interface |
-| C | Automatic camera |
+| C | Automatic camera (see above) |
 | L | Species list |
 | G | Charts and family tree |
 | E | Event history |

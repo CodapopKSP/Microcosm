@@ -8,6 +8,7 @@ pub(crate) mod god;
 pub(crate) mod hud;
 pub(crate) mod inspector;
 mod notebook;
+pub(crate) mod pause;
 mod probe;
 mod sketch;
 mod species;
@@ -89,8 +90,8 @@ pub struct UiState {
     styled: bool,
     /// The handwriting font is usable (fonts take effect the frame after they're set).
     fonts_ready: bool,
-    /// The Menu button was pressed: save and go back to the menus.
-    to_menu: bool,
+    /// Leaving the world: save, and go to this page of the menus.
+    leave_to: Option<crate::menu::Page>,
     /// The Acts of God panel is open, and where its toolbar button is (it opens beside it).
     pub show_acts: bool,
     pub acts_button: Option<egui::Rect>,
@@ -121,7 +122,7 @@ impl Default for UiState {
             fps: 0.0,
             styled: false,
             fonts_ready: false,
-            to_menu: false,
+            leave_to: None,
             show_acts: false,
             acts_button: None,
             show_rules: false,
@@ -136,12 +137,19 @@ impl Plugin for UiPlugin {
         app.init_resource::<UiState>()
             .init_resource::<god::GodMode>()
             .init_resource::<acts::ActsOfGod>()
+            .init_resource::<pause::PauseMenu>()
             .add_systems(Startup, apply_stream_option)
             .add_systems(
                 Update,
-                (ui_keys, god::god_keys, acts::acts_keys)
+                (
+                    pause::pause_keys,
+                    (ui_keys, god::god_keys, acts::acts_keys).run_if(pause::closed),
+                )
+                    .chain()
+                    .before(crate::sim::SimStep)
                     .run_if(in_state(crate::AppState::Running)),
             )
+            .add_systems(OnExit(crate::AppState::Running), pause::reset)
             .add_systems(
                 Update,
                 (god::god_pointer, acts::acts_pointer)
@@ -156,6 +164,7 @@ impl Plugin for UiPlugin {
                     god::god_panel,
                     acts::acts_panel,
                     crate::rules::rules_panel,
+                    pause::draw,
                 )
                     .chain()
                     .run_if(in_state(crate::AppState::Running)),
@@ -278,11 +287,13 @@ fn draw_ui(
     mut cam: ResMut<CameraState>,
     time: Res<Time<Real>>,
     mut next: ResMut<NextState<crate::AppState>>,
+    mut menu_page: ResMut<crate::menu::OpenPage>,
     mut sound: ResMut<crate::ui_sfx::UiSoundRequest>,
     mut settings: ResMut<crate::settings::Settings>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
-    if std::mem::take(&mut ui_state.to_menu) {
+    if let Some(page) = ui_state.leave_to.take() {
+        menu_page.0 = page;
         sim.save("autosave.bin");
         next.set(crate::AppState::Menu);
     }
@@ -877,7 +888,6 @@ fn help(ui: &mut egui::Ui) {
             "Inspect an organism and follow it",
         );
         help_row(ui, &[K("F")], "Follow on / off");
-        help_row(ui, &[K("Esc")], "Stop inspecting");
         help_row(
             ui,
             &[Mouse("Right click")],
@@ -889,6 +899,7 @@ fn help(ui: &mut egui::Ui) {
         help_row(ui, &[K("1"), To, K("7")], "Speed, from ½× up to 64×");
         help_row(ui, &[K("+"), Or, K("-")], "Faster / slower");
         help_row(ui, &[K("F5")], "Quicksave");
+        help_row(ui, &[K("Esc")], "Pause, with a menu: save, load, new world, rules…");
 
         let ui = &mut cols[1];
         // Short keys here, so a narrower key column.

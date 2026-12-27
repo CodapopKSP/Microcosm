@@ -367,6 +367,16 @@ pub fn find_map(name: &str, config_dir: Option<&Path>) -> Result<Option<MapSourc
     }
 }
 
+/// Load a saved world. If it was saved before worlds kept the shape of their land (caves and
+/// overhangs above the water), that comes from its map, if that's still around unchanged.
+pub fn load_world(path: &Path) -> Result<evo_core::World, String> {
+    let mut world = evo_core::World::load(path)?;
+    if let Ok(Some(MapSource::Painted(map))) = find_map(&world.config.world.map, None) {
+        world.terrain.restore_land(&map);
+    }
+    Ok(world)
+}
+
 /// A painted map by name (the player's, else built in), for the editor.
 pub fn load_painted(name: &str) -> Result<PaintedMap, String> {
     match find_map(name, None)? {

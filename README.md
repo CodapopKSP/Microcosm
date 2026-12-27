@@ -56,8 +56,9 @@ cargo run --release -- --stream
 | Drag / WASD / arrows | Pan |
 | Scroll | Zoom toward the cursor |
 | Home | Whole world |
-| Click | Inspect and follow an organism (F toggles follow, Esc clears) |
+| Click | Inspect and follow an organism (F toggles follow) |
 | Space | Pause / resume |
+| Esc | Pause, with a menu: save, load, new world, rules, help, volume, main menu, quit |
 | 1–7, +/- | Speed (½× … 64×) |
 | Tab | Hide the UI (stream view) |
 | C | Auto camera |
