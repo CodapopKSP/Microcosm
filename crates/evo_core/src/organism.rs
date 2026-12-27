@@ -142,16 +142,75 @@ impl Grasp {
     }
 }
 
+/// The part of an [`Organism`] only needed now and then: at births and deaths, for drawing and
+/// for the inspector. Saved as if it were part of the organism.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Organism {
-    pub id: u64,
+pub struct Details {
     pub parent: u64,
-    pub species: u32,
     pub generation: u32,
     pub genome: Genome,
     /// Genes that differ from the parent's (bit i = gene i).
     #[serde(with = "crate::genome::gene_mask_serde")]
     pub mutations: GeneMask,
+    /// Tick this organism was last bitten, and the direction (world angle) the bite came from
+    /// (for the hurt animation).
+    #[serde(default)]
+    pub hurt_tick: u64,
+    #[serde(default)]
+    pub hurt_dir: f32,
+    pub born: u64,
+    /// Where it budded off its parent: offset from the parent's center at birth (zero for
+    /// founders). Used for the budding animation.
+    #[serde(default)]
+    pub bud_offset: Vec2,
+    /// Tick it last budded off offspring, and how much it shrank doing so (radius before ÷
+    /// after). Used for the budding animation.
+    #[serde(default)]
+    pub budded_tick: u64,
+    #[serde(default)]
+    pub bud_scale: f32,
+    pub offspring: u32,
+    pub kills: u32,
+    /// Living inside a host: the tick it was swallowed into it (0 if it got there another way,
+    /// or lives free).
+    #[serde(default)]
+    pub inside_since: u64,
+    /// Living inside a host: the energy it gives the host per second (less what it takes).
+    #[serde(default)]
+    pub host_flow: f32,
+    /// Living inside a host: the nutrients it gives the host per second, of those it fixes
+    /// (less what it draws from the host's store).
+    #[serde(default)]
+    pub host_nutrient_flow: f32,
+}
+
+impl std::ops::Deref for Organism {
+    type Target = Details;
+
+    #[inline]
+    fn deref(&self) -> &Details {
+        &self.details
+    }
+}
+
+impl std::ops::DerefMut for Organism {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Details {
+        &mut self.details
+    }
+}
+
+/// The simulation goes through all of these many times a tick, and together they're much bigger
+/// than the CPU's cache, so every byte here slows it down. What isn't read for most organisms
+/// every tick belongs in [`Details`] (or [`crate::traits::TraitDetails`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Organism {
+    /// What's rarely needed, kept out of the way (see [`Details`]). Its fields read as if they
+    /// were the organism's own: `o.genome`, `o.kills`.
+    #[serde(flatten)]
+    pub details: Box<Details>,
+    pub id: u64,
+    pub species: u32,
     /// Decoded from the genome; not saved (re-decoded on load).
     #[serde(skip)]
     pub traits: Traits,
@@ -191,29 +250,10 @@ pub struct Organism {
     /// Tick this organism last ate (for the feeding animation).
     #[serde(default)]
     pub ate_tick: u64,
-    /// Tick this organism was last bitten, and the direction (world angle) the bite came from
-    /// (for the hurt animation).
-    #[serde(default)]
-    pub hurt_tick: u64,
-    #[serde(default)]
-    pub hurt_dir: f32,
-    pub born: u64,
-    /// Where it budded off its parent: offset from the parent's center at birth (zero for
-    /// founders). Used for the budding animation.
-    #[serde(default)]
-    pub bud_offset: Vec2,
-    /// Tick it last budded off offspring, and how much it shrank doing so (radius before ÷
-    /// after). Used for the budding animation.
-    #[serde(default)]
-    pub budded_tick: u64,
-    #[serde(default)]
-    pub bud_scale: f32,
     /// What each tentacle is holding, by grasp (`traits.grasps`), for drawing them wrapped
     /// around it. Empty until a tentacle first grabs something.
     #[serde(default)]
     pub grasps: Vec<Grasp>,
-    pub offspring: u32,
-    pub kills: u32,
     /// Last-tick diagnostics (energy/s), for the inspector.
     pub gain_rate: f32,
     pub cost_rate: f32,
@@ -229,17 +269,6 @@ pub struct Organism {
     /// light and water where it is and on its stores.
     #[serde(default)]
     pub inclusions: Vec<Organism>,
-    /// Living inside a host: the tick it was swallowed into it (0 if it got there another way,
-    /// or lives free).
-    #[serde(default)]
-    pub inside_since: u64,
-    /// Living inside a host: the energy it gives the host per second (less what it takes).
-    #[serde(default)]
-    pub host_flow: f32,
-    /// Living inside a host: the nutrients it gives the host per second, of those it fixes
-    /// (less what it draws from the host's store).
-    #[serde(default)]
-    pub host_nutrient_flow: f32,
     /// Swallowed whole this tick: by the organism at this index, and whether it survived
     /// (to live inside it) or was digested.
     #[serde(skip)]
@@ -265,12 +294,25 @@ impl Organism {
     ) -> Self {
         let traits = Traits::decode(&genome, config);
         let mut o = Self {
+            details: Box::new(Details {
+                parent,
+                generation,
+                genome,
+                mutations,
+                hurt_tick: 0,
+                hurt_dir: 0.0,
+                born: tick,
+                bud_offset: Vec2::ZERO,
+                budded_tick: 0,
+                bud_scale: 1.0,
+                offspring: 0,
+                kills: 0,
+                inside_since: 0,
+                host_flow: 0.0,
+                host_nutrient_flow: 0.0,
+            }),
             id,
-            parent,
             species,
-            generation,
-            genome,
-            mutations,
             traits,
             pos,
             prev_pos: pos,
@@ -291,15 +333,7 @@ impl Organism {
             steer_heading: 0.0,
             steer_throttle: 0.0,
             ate_tick: 0,
-            hurt_tick: 0,
-            hurt_dir: 0.0,
-            born: tick,
-            bud_offset: Vec2::ZERO,
-            budded_tick: 0,
-            bud_scale: 1.0,
             grasps: Vec::new(),
-            offspring: 0,
-            kills: 0,
             gain_rate: 0.0,
             cost_rate: 0.0,
             temperature: 0.0,
@@ -307,9 +341,6 @@ impl Organism {
             water: Vec2::ZERO,
             dead: None,
             inclusions: Vec::new(),
-            inside_since: 0,
-            host_flow: 0.0,
-            host_nutrient_flow: 0.0,
             swallowed: None,
         };
         o.heading = o.rng.angle();

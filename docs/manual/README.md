@@ -34,4 +34,4 @@ The world scenes (`shot-*`) were taken from a saved world (fourth game year) wit
 | `shot-world.jpg`, `shot-oxygen.jpg` | `--view 10200,3100,13.2` (and `--map oxygen`), interface hidden, cropped to the water |
 | `shot-vent.jpg` | `--view 13345,5170,0.22`, interface hidden |
 | `shot-tree.png` | `--tree`, cropped to the charts window |
-| `shot-inspector.png` | `--view <organism> --select`, then the Genome tab and its B row clicked; cropped |
+| `shot-inspector.png` | `--view <organism> --select`, all tiles folded; cropped |

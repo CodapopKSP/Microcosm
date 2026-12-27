@@ -43,6 +43,9 @@ const CURRENT_INTERVAL: u64 = 4;
 /// Ticks between light updates (bodies move a fraction of a unit per tick, so their shade
 /// can lag a tick).
 const LIGHT_INTERVAL: u64 = 2;
+/// Ticks between looks at what's touching an organism that can neither move nor hunt (staggered
+/// by id): all it does about it is get pushed away, by as much more each time.
+const REST_CONTACT_INTERVAL: u64 = 2;
 /// Ticks between re-sorting organisms into spatial order (neighbours close in memory).
 const SORT_INTERVAL: u64 = 100;
 /// Drives weaker than this are ignored (skips sensing work for genes that drifted near neutral).
@@ -259,6 +262,8 @@ struct Scratch {
     uptakes: Vec<Uptake>,
     /// Light has been computed since the world was made or loaded.
     lit: bool,
+    /// Whether any organism may be latched onto another (else there's no need to look).
+    latched: bool,
     /// Strikes as (prey, hunter), grouped by prey; and what each took.
     strikes: Vec<(u32, u32)>,
     taken: Vec<Taken>,
@@ -282,6 +287,7 @@ impl Scratch {
             carcass_entries: Vec::new(),
             uptakes: Vec::new(),
             lit: false,
+            latched: true,
             strikes: Vec::new(),
             taken: Vec::new(),
             demand: Default::default(),
@@ -511,8 +517,10 @@ fn strike(
         ..Default::default()
     };
     if prey.radius <= fc.engulf_ratio * r {
-        // Holding on with a holdfast makes it hard to swallow.
-        let hold = if prey.anchored {
+        // Holding on with a holdfast makes it hard to swallow, by what it's holding.
+        let hold = if prey.latch.is_some() {
+            fc.latch_engulf_resist.max(1e-3)
+        } else if prey.anchored {
             fc.anchor_engulf_resist.max(1e-3)
         } else {
             1.0
@@ -686,22 +694,27 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     };
     let mut push = Vec2::ZERO;
     let latched = o.latch.map_or(NONE, |l| l.index);
-    let latch_size = cfg.symbiosis.max_radius;
+    let latch_size = cfg.symbiosis.latch_max_radius;
     let mut latch_radius = 0.0;
-    ctx.grid.query(pos, reach.extent().max(r), 0.0, |e| {
+    let resting = !hunts && !t.is_motile();
+    let looks = !resting || (o.id + ctx.tick).is_multiple_of(REST_CONTACT_INTERVAL);
+    let mut touch = |e: &Entry| {
         if e.index as usize == i {
             return true;
         }
         let d = e.pos - pos;
         let dist2 = d.length_squared();
         let min = r + e.radius;
-        // Bodies held together by a holdfast don't push each other apart.
-        let held = latched == e.index
-            || e.radius <= latch_size * r
-                && ctx.organisms[e.index as usize]
-                    .latch
-                    .is_some_and(|l| l.index as usize == i);
-        if dist2 < min * min && !held {
+        // Bodies held together by a holdfast don't push each other apart. (Checked only for
+        // those that overlap: it reads the other organism, which is likely not in the cache.)
+        let held = || {
+            latched == e.index
+                || e.radius <= latch_size * r
+                    && ctx.organisms[e.index as usize]
+                        .latch
+                        .is_some_and(|l| l.index as usize == i)
+        };
+        if dist2 < min * min && !held() {
             if t.anchor > 0.0 && r <= latch_size * e.radius && e.radius > latch_radius {
                 latch_radius = e.radius;
                 intent.latch = e.index;
@@ -729,8 +742,16 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
             }
         }
         true
-    });
-    intent.push = saturate(push * cfg.physics.push_stiffness / r.max(1e-3)) * r;
+    };
+    if looks {
+        ctx.grid.query(pos, reach.extent().max(r), 0.0, &mut touch);
+    }
+    let stiffness = if resting {
+        cfg.physics.push_stiffness * REST_CONTACT_INTERVAL as f32
+    } else {
+        cfg.physics.push_stiffness
+    };
+    intent.push = saturate(push * stiffness / r.max(1e-3)) * r;
     if let Some((j, _)) = prey {
         intent.attack = j;
     }
@@ -873,18 +894,18 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
             }
             seen < PERCEPTION_LIMIT
         });
-        if d[drive::CARRION].abs() > MIN_DRIVE && !ctx.carcass_grid.is_empty() {
-            let mut best = f32::MAX;
-            ctx.carcass_grid.query(pos, range, 0.0, |e| {
-                let delta = e.pos - pos;
-                let dist = delta.length();
-                if dist < best && dist > 1e-4 && dist < range + e.radius {
-                    best = dist;
-                    carrion = delta / dist;
-                }
-                true
-            });
-        }
+    }
+    if range > r && d[drive::CARRION].abs() > MIN_DRIVE && !ctx.carcass_grid.is_empty() {
+        let mut best = f32::MAX;
+        ctx.carcass_grid.query(pos, range, 0.0, |e| {
+            let delta = e.pos - pos;
+            let dist = delta.length();
+            if dist < best && dist > 1e-4 && dist < range + e.radius {
+                best = dist;
+                carrion = delta / dist;
+            }
+            true
+        });
     }
     let hunting = d[drive::SMALLER] * food * hunting;
     let fleeing = d[drive::LARGER] * saturate(fleeing);
@@ -979,15 +1000,15 @@ fn find_latched_hosts(organisms: &mut [Organism]) {
 /// Organisms with a holdfast latch onto bigger ones they touch, and those latched are carried
 /// along on the outside of their hosts (which have just moved): pressed against the outline,
 /// holdfast inward, jostled along it by their neighbours. One that has outgrown its host lets
-/// go.
+/// go. Returns whether any are latched now.
 fn carry_latched(
     organisms: &mut [Organism],
     intents: &[Intent],
     terrain: &Terrain,
     sea: f32,
     config: &Config,
-) {
-    let (dt, largest) = (config.time.dt, config.symbiosis.max_radius);
+) -> bool {
+    let (dt, largest) = (config.time.dt, config.symbiosis.latch_max_radius);
     let carried: Vec<(u32, Option<(Latch, Vec2, f32)>)> = organisms
         .par_iter()
         .zip(intents.par_iter())
@@ -1041,6 +1062,7 @@ fn carry_latched(
             Some((i as u32, Some((l, pos, wrap_angle(host.heading + l.turn)))))
         })
         .collect();
+    let mut any = false;
     for (i, to) in carried {
         let o = &mut organisms[i as usize];
         let Some((latch, pos, heading)) = to else {
@@ -1048,6 +1070,7 @@ fn carry_latched(
             o.anchored = o.touching;
             continue;
         };
+        any = true;
         o.latch = Some(latch);
         o.anchored = true;
         o.heading = heading;
@@ -1056,6 +1079,7 @@ fn carry_latched(
         terrain.collide(&mut o.pos, &mut o.vel, o.radius);
         o.vel = Vec2::ZERO;
     }
+    any
 }
 
 fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
@@ -1065,7 +1089,7 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     let phys = &cfg.physics;
     let cc = &cfg.chemistry;
     let env = ctx.env;
-    let t = o.traits;
+    let t = &o.traits;
 
     o.age += dt;
     o.repro_cooldown -= dt;
@@ -1078,8 +1102,13 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     // Movement. Bodies with legs or holdfasts check whether they touch rock: legs walk on it,
     // grip resists the current, and a holdfast anchors unless the organism is swimming off.
     let r = o.radius;
-    o.touching =
-        t.uses_contact() && ctx.terrain.distance(o.pos) < 1.5 * r + cfg.parts.contact_margin;
+    let start = o.pos;
+    let clearance = if t.uses_contact() {
+        ctx.terrain.distance(start)
+    } else {
+        0.0
+    };
+    o.touching = t.uses_contact() && clearance < 1.5 * r + cfg.parts.contact_margin;
     let holds_on = t.anchor > 0.0 && intent.throttle < 0.3;
     if !holds_on {
         o.latch = None;
@@ -1102,7 +1131,7 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     // Organs only allow movement in some directions relative to the body; head whichever
     // allowed way gets closest to where it wants to go.
     let (direction, speed, walking) = if intent.throttle > 0.0 && t.is_motile() {
-        best_move(&t, o.heading, intent.heading, o.touching)
+        best_move(t, o.heading, intent.heading, o.touching)
     } else {
         (o.heading, 0.0, false)
     };
@@ -1151,7 +1180,10 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
         }
         o.pos += (o.vel + (drift + brownian + o.water) * (1.0 - grip)) * dt + intent.push;
     }
-    ctx.terrain.collide(&mut o.pos, &mut o.vel, r);
+    // (Those that stayed put clear of the rock, like most held by a holdfast, still are.)
+    if o.pos != start || clearance < r || !ctx.terrain.in_bounds(o.pos, r) {
+        ctx.terrain.collide(&mut o.pos, &mut o.vel, r);
+    }
     // In the water it stays under the surface, carried down as the sea falls, unless rock
     // leaves no room (then it's left out of the water).
     if !out_of_water && o.pos.y > sea - r {
@@ -1278,7 +1310,7 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     }
     o.chem = chem;
 
-    if o.age > t.lifespan && o.rng.chance(met.old_age_death_rate * dt) {
+    if o.age > o.traits.lifespan && o.rng.chance(met.old_age_death_rate * dt) {
         o.dead = Some(DeathCause::OldAge);
     } else if o.hp <= 0.0 {
         let causes = [
@@ -1300,6 +1332,55 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     // What lives inside it.
     if !o.inclusions.is_empty() && o.dead.is_none() {
         crate::symbiosis::carry(o, cfg, env);
+    }
+}
+
+/// Who has something happening in their life this tick, by index in ascending order. Few do, so
+/// they're all found in one pass over the organisms.
+#[derive(Default)]
+pub(crate) struct LifeEvents {
+    /// Ready to bud.
+    ready: Vec<u32>,
+    /// Living hosts with something inside that's ready to divide.
+    pub breeding: Vec<u32>,
+    dead: Vec<u32>,
+    /// Hosts with something dead inside.
+    absorbing: Vec<u32>,
+}
+
+impl LifeEvents {
+    pub fn find(organisms: &[Organism]) -> LifeEvents {
+        let found: Vec<(u32, [bool; 4])> = organisms
+            .par_iter()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                let due = [
+                    ready_to_bud(o),
+                    Self::breeds_inside(o),
+                    o.dead.is_some(),
+                    o.inclusions.iter().any(|i| i.dead.is_some()),
+                ];
+                due.contains(&true).then_some((i as u32, due))
+            })
+            .collect();
+        let mut events = LifeEvents::default();
+        for (i, [ready, breeding, dead, absorbing]) in found {
+            for (due, list) in [
+                (ready, &mut events.ready),
+                (breeding, &mut events.breeding),
+                (dead, &mut events.dead),
+                (absorbing, &mut events.absorbing),
+            ] {
+                if due {
+                    list.push(i);
+                }
+            }
+        }
+        events
+    }
+
+    fn breeds_inside(o: &Organism) -> bool {
+        o.dead.is_none() && o.inclusions.iter().any(ready_to_bud)
     }
 }
 
@@ -1333,7 +1414,7 @@ pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> 
     let rc = &config.reproduction;
     let cc = &config.chemistry;
     let min_mass = config.genes.min_radius * config.genes.min_radius;
-    let t = o.traits;
+    let t = o.traits.clone();
     let child_mass = (t.adult_mass * t.birth_fraction).max(min_mass);
     let child_reserves = child_mass * t.reserve_factor * rc.newborn_reserves;
     let child_store = 0.25 * child_mass * cc.nutrient_store;
@@ -1619,13 +1700,19 @@ fn sort_spatially(organisms: &mut Vec<Organism>) {
         })
         .collect();
     order.par_sort_unstable();
-    let mut slots: Vec<Option<Organism>> =
-        std::mem::take(organisms).into_iter().map(Some).collect();
-    organisms.extend(
-        order
-            .iter()
-            .map(|&(_, i)| slots[i as usize].take().unwrap()),
-    );
+    // Move them in place, a cycle of the permutation at a time: a new array would be tens of
+    // megabytes to allocate, and again when the next births outgrow it.
+    for start in 0..order.len() {
+        let mut to = start;
+        loop {
+            let from = std::mem::replace(&mut order[to].1, to as u32) as usize;
+            if from == start || from == to {
+                break;
+            }
+            organisms.swap(to, from);
+            to = from;
+        }
+    }
 }
 
 impl Organism {
@@ -1930,7 +2017,9 @@ impl World {
             sort_spatially(&mut self.organisms);
         }
 
-        find_latched_hosts(&mut self.organisms);
+        if scratch.latched {
+            find_latched_hosts(&mut self.organisms);
+        }
 
         // 2. Grids and light. One parallel pass over the (large) organism structs builds a
         // compact entry array; everything else in this phase reads only that.
@@ -1950,18 +2039,21 @@ impl World {
                 }
             })
             .collect_into_vec(&mut scratch.entries);
-        self.env.rebuild_glow(
-            scratch
-                .entries
-                .iter()
-                .filter(|e| e.lure > 0.0)
-                .map(|e| (e.pos, e.lure)),
-            config,
-        );
+        // Light, the lures' included, is worked out anew every few ticks.
+        let lit_now = tick.is_multiple_of(LIGHT_INTERVAL) || !scratch.lit;
+        if lit_now {
+            self.env.rebuild_glow(
+                scratch
+                    .entries
+                    .iter()
+                    .filter(|e| e.lure > 0.0)
+                    .map(|e| (e.pos, e.lure)),
+                config,
+            );
+        }
         lap(&mut timings.staging);
         // The spatial grids (serial) build alongside the light (parallel): neither needs the
         // other.
-        let lit_now = tick.is_multiple_of(LIGHT_INTERVAL) || !scratch.lit;
         scratch.lit = true;
         let Scratch {
             grid,
@@ -2032,7 +2124,7 @@ impl World {
             .par_iter_mut()
             .zip(scratch.intents.par_iter())
             .for_each(|(o, intent)| act(o, intent, &act_ctx));
-        carry_latched(
+        scratch.latched = carry_latched(
             &mut self.organisms,
             &scratch.intents,
             &self.terrain,
@@ -2054,8 +2146,9 @@ impl World {
 
         // 6. Carcasses, reproduction, deaths. If everything dies, the world goes on empty.
         self.update_carcasses();
-        self.reproduce();
-        self.remove_dead();
+        let mut due = LifeEvents::find(&self.organisms);
+        self.reproduce(&mut due);
+        self.remove(due.dead, due.absorbing);
 
         // 7. Events and statistics.
         for e in env_events {
@@ -2871,21 +2964,14 @@ impl World {
         });
     }
 
-    fn reproduce(&mut self) {
+    /// `due` gains what changes on the way: hosts among the newborn, and hosts killed.
+    fn reproduce(&mut self, due: &mut LifeEvents) {
         let max_population = self.config.population.max_population as usize;
         let tick = self.tick;
         let mut births: Vec<Organism> = Vec::new();
         let mut population = self.organisms.len();
 
-        // Find who's ready in parallel (most aren't), then bud them in order.
-        let ready: Vec<u32> = self
-            .organisms
-            .par_iter()
-            .enumerate()
-            .filter(|(_, o)| ready_to_bud(o))
-            .map(|(i, _)| i as u32)
-            .collect();
-        for i in ready {
+        for &i in &due.ready {
             if population >= max_population {
                 break;
             }
@@ -2908,19 +2994,31 @@ impl World {
             population += children.len();
             births.extend(children);
         }
+        let old = self.organisms.len();
         self.organisms.extend(births);
-        self.breed_inclusions();
+        // (The newborn may have been handed something ready to divide.)
+        due.breeding.extend(
+            (old..self.organisms.len())
+                .filter(|&i| LifeEvents::breeds_inside(&self.organisms[i]))
+                .map(|i| i as u32),
+        );
+        let killed = self.breed_inclusions(&due.breeding);
+        if !killed.is_empty() {
+            due.dead.extend(killed);
+            due.dead.sort_unstable();
+            // (A host can be burst out of more than once.)
+            due.dead.dedup();
+        }
     }
 
     pub(crate) fn remove_dead(&mut self) {
-        let mut dead: Vec<u32> = self
-            .organisms
-            .par_iter()
-            .enumerate()
-            .filter(|(_, o)| o.dead.is_some())
-            .map(|(i, _)| i as u32)
-            .collect();
-        let freed = self.settle_inclusions(&mut dead);
+        let due = LifeEvents::find(&self.organisms);
+        self.remove(due.dead, due.absorbing);
+    }
+
+    /// Take out the `dead`; the hosts `absorbing` take in what died inside them first.
+    fn remove(&mut self, mut dead: Vec<u32>, absorbing: Vec<u32>) {
+        let freed = self.settle_inclusions(&mut dead, &absorbing);
         let config = &self.config;
         let body_energy = config.metabolism.body_energy;
         let detritus = &mut self.env.detritus;
@@ -3789,15 +3887,22 @@ mod tests {
         let ahead = world.organisms[hunter].radius;
         world.organisms[hunter].heading = 0.0;
         world.organisms[prey].pos.x += ahead;
-        let mut swallowed = |anchored: bool| {
+        world.config.feeding.anchor_engulf_resist = 3.0;
+        world.config.feeding.latch_engulf_resist = 6.0;
+        let on_host = Latch { host: 0, index: 0, at: 0.0, offset: Vec2::ZERO, turn: 0.0 };
+        let mut swallowed = |anchored: bool, latch: Option<Latch>| {
             world.organisms[prey].anchored = anchored;
+            world.organisms[prey].latch = latch;
             let (hunter, prey) = (&world.organisms[hunter], &world.organisms[prey]);
             (0..200_000)
                 .filter(|&tick| strike(hunter, 0, prey, 1, &world.config, tick).engulf)
                 .count() as f32
         };
-        let (free, held) = (swallowed(false), swallowed(true));
-        assert!(held > 0.0 && (free / held - 3.0).abs() < 0.4, "free {free}, held {held}");
+        let free = swallowed(false, None);
+        // Rock and a bigger organism each have their own rule.
+        let (rock, host) = (swallowed(true, None), swallowed(true, Some(on_host)));
+        assert!(rock > 0.0 && (free / rock - 3.0).abs() < 0.4, "free {free}, on rock {rock}");
+        assert!(host > 0.0 && (free / host - 6.0).abs() < 0.9, "free {free}, on a host {host}");
     }
 
     /// A big sessile cell and a small one with a holdfast touching its side.
@@ -3822,7 +3927,7 @@ mod tests {
     fn holdfasts_latch_onto_much_bigger_organisms() {
         let (mut world, host, rider) = latch_pair(0x10);
         let ratio = world.find(rider).unwrap().radius / world.find(host).unwrap().radius;
-        assert!(ratio < world.config.symbiosis.max_radius, "small enough: {ratio}");
+        assert!(ratio < world.config.symbiosis.latch_max_radius, "small enough: {ratio}");
         for _ in 0..120 {
             world.step();
         }
@@ -3856,7 +3961,7 @@ mod tests {
     fn holdfasts_only_latch_onto_much_bigger_organisms() {
         let (mut world, host, rider) = latch_pair(0x70);
         let ratio = world.find(rider).unwrap().radius / world.find(host).unwrap().radius;
-        assert!(ratio > world.config.symbiosis.max_radius && ratio < 1.0, "{ratio}");
+        assert!(ratio > world.config.symbiosis.latch_max_radius && ratio < 1.0, "{ratio}");
         for _ in 0..120 {
             world.step();
             assert!(world.find(rider).unwrap().latch.is_none());
@@ -3867,7 +3972,7 @@ mod tests {
             world.step();
         }
         assert!(world.find(rider).unwrap().latch.is_some());
-        world.config.symbiosis.max_radius = 0.01;
+        world.config.symbiosis.latch_max_radius = 0.01;
         world.step();
         assert!(world.find(rider).unwrap().latch.is_none(), "too big now");
     }
@@ -3998,7 +4103,7 @@ mod tests {
         let pos = Vec2::new(2000.0, h - 300.0);
         let hunter = add(&mut world, g, pos);
         world.organisms[hunter].heading = 0.0;
-        let t = world.organisms[hunter].traits;
+        let t = world.organisms[hunter].traits.clone();
         assert_eq!(t.grasp_count, 3);
         let r = world.organisms[hunter].radius;
         let mut prey = world.ancestor;
@@ -4137,7 +4242,7 @@ mod tests {
             o.energy = o.max_energy();
             o.nutrients = o.max_nutrients(&world.config);
             let (mass, energy) = (o.mass, o.energy);
-            world.reproduce();
+            world.reproduce(&mut LifeEvents::find(&world.organisms));
             assert_eq!(world.organisms.len(), 2, "one child");
             let (p, c) = (&world.organisms[0], &world.organisms[1]);
             // Mass moves from parent to child; no reserves are lost.

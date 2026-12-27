@@ -3,12 +3,12 @@
 
 #import bevy_sprite::mesh2d_vertex_output::VertexOutput
 
-const MAX_VENTS: u32 = 16u;
+const MAX_VENTS: u32 = 64u; // (as in render/mod.rs)
 
 struct Background {
     world: vec4<f32>, // width, height, time, world units per pixel
     sun: vec4<f32>,   // sun (0..1), surface temp, day phase, vent count
-    vents: array<vec4<f32>, 16>, // x, y, strength, how far below it its chimney reaches
+    vents: array<vec4<f32>, MAX_VENTS>, // x, y, strength, how far below it its chimney reaches
     effects: vec4<f32>, // impact-winter darkness, event count, map mode
     air: vec4<f32>, // air oxygen, air CO2 (1 = today), storm strength 0..1
     events: array<vec4<f32>, 8>, // x, width, kind (1 upwelling, 2 wall), param
@@ -16,7 +16,7 @@ struct Background {
     land_profile: array<vec4<f32>, 64>, // its height at each sample (4 per entry)
     sky: vec4<f32>,  // year phase (0 = start of spring), surface ice 0..1, moon phase (0 = full), snowfall 0..1
     orbit: vec4<f32>, // sun and moon path: center x, half width, height above the surface; sea level
-    vent_ceilings: array<vec4<f32>, 16>, // rock over each vent: height (1e4 = none), reach left, right
+    vent_ceilings: array<vec4<f32>, MAX_VENTS>, // rock over each vent: height (1e4 = none), reach left, right
 };
 
 fn land_sample(k: i32) -> f32 {

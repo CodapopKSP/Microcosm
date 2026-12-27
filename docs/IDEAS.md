@@ -28,6 +28,9 @@ Problems found and not yet fixed. Remove an entry when it's fixed.
   v0.7.0). For each column a painted map keeps only the height of the topmost rock above the
   water (`PaintedMap::land_heights`), so gaps under overhangs and floating rocks are filled in.
   Its shadow in the water is right. Fix: give the shader the land's own mask.
+- **Only the first 64 vents are drawn.** The simulation has no cap, but the renderer sends 64 to
+  the shader (`MAX_VENTS` in `render/mod.rs` and `background.wgsl`), so any more work normally
+  without a chimney, smoke or glow. Fix, if a map ever needs more: send only the vents in view.
 
 ---
 

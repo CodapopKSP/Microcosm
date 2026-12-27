@@ -259,7 +259,7 @@ fn start_camera(
                 organism: Some(o.id),
                 species,
                 follow: true,
-                probe: None,
+                ..default()
             });
         } else {
             eprintln!("--follow: no living species matching '{name}'");
@@ -278,7 +278,7 @@ fn start_camera(
                 organism: Some(o.id),
                 species: None,
                 follow: true,
-                probe: None,
+                ..default()
             });
         }
     }
@@ -440,6 +440,9 @@ pub(crate) fn camera_input(
             if selection.organism.is_some() {
                 selection.follow = true;
                 sound.0 = Some(crate::ui_sfx::UiSound::OrganismSelect);
+            } else {
+                // Empty water lets go of the highlighted species too.
+                selection.species = None;
             }
         }
     }

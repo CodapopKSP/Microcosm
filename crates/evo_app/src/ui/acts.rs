@@ -1,6 +1,6 @@
 //! Acts of God: the toolbar's lightning bolt. A panel of tools that act where the player
 //! points: move or kill organisms (one, or every one in a dragged box), put one inside
-//! another, strike with a plague,
+//! another, create new ones (`create.rs`), strike with a plague,
 //! an upwelling, a meteor or a rock wall, and pour substances into the water.
 //!
 //! While a tool is in hand the cursor turns into a crosshair, the area the act will reach is
@@ -11,7 +11,7 @@ use bevy::input::ButtonInput;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::input::EguiWantsInput;
-use bevy_egui::{EguiContexts, egui};
+use bevy_egui::{EguiClipboard, EguiContexts, egui};
 use evo_core::environment::Substance;
 use evo_core::god::SUBSTANCE_RADIUS;
 
@@ -24,6 +24,7 @@ pub enum Act {
     Move,
     Kill,
     Implant,
+    Create,
     Plague,
     Upwelling,
     Meteor,
@@ -41,6 +42,7 @@ impl Act {
             Act::Move => "Move",
             Act::Kill => "Kill",
             Act::Implant => "Implant",
+            Act::Create => "Create",
             Act::Plague => "Plague",
             Act::Upwelling => "Upwelling",
             Act::Meteor => "Meteor",
@@ -62,9 +64,9 @@ impl Act {
             }
             Act::Kill => "Click an organism to kill it, or drag a box to kill everything in it.",
             Act::Implant => {
-                "Click an organism, then one at least about three times as wide to put it \
-                 inside. It lives on in there, as if it had survived being swallowed."
+                "Click an organism, then a bigger one to put it inside. It lives on in there, as if it had survived being swallowed."
             }
+            Act::Create => "Choose an organism in the card beside this, then click in the water.",
             Act::Plague => "Click an organism: its species falls sick.",
             Act::Upwelling => "Click where minerals and nutrients should well up to the surface.",
             Act::Meteor => "Click where the meteor strikes. Everything in the circle dies.",
@@ -109,6 +111,8 @@ pub struct ActsOfGod {
     group: Vec<u64>,
     /// The organism the Implant tool is about to put inside another.
     guest: Option<u64>,
+    /// What the Create tool places.
+    create: super::create::Creation,
     drag: Option<Drag>,
     /// Where the left button went down (screen), to tell a click from a drag.
     press: Option<Vec2>,
@@ -126,6 +130,7 @@ impl Default for ActsOfGod {
             sea_drop: 400.0,
             group: Vec::new(),
             guest: None,
+            create: Default::default(),
             drag: None,
             press: None,
             cursor: egui::CursorIcon::Crosshair,
@@ -135,7 +140,6 @@ impl Default for ActsOfGod {
 }
 
 impl ActsOfGod {
-    /// Put the tool down and let go of everything.
     /// Take up a tool, or put it down if it's the one in hand.
     fn pick(&mut self, tool: Act) {
         let again = self.tool == Some(tool);
@@ -145,10 +149,12 @@ impl ActsOfGod {
         }
     }
 
+    /// Put the tool down and let go of everything.
     fn put_down(&mut self) {
         self.tool = None;
         self.group.clear();
         self.guest = None;
+        self.create.put_down();
         self.drag = None;
         self.press = None;
     }
@@ -244,7 +250,7 @@ pub(crate) fn acts_pointer(
     else {
         return;
     };
-    let free = !egui_input.wants_any_pointer_input();
+    let free = !egui_input.wants_any_pointer_input() && !acts.create.list_open;
     let zoom = cam.zoom;
     let world = &mut sim.world;
     let hovered = world
@@ -442,6 +448,37 @@ pub(crate) fn acts_pointer(
                 }
             }
         }
+        Act::Create => {
+            let c = &mut acts.create;
+            let r = evo_core::Traits::decode(&c.genome, &world.config).adult_radius;
+            let room = world.has_room_at(at, r);
+            let color = if room {
+                Color::srgba(0.55, 1.0, 0.7, 0.9)
+            } else {
+                Color::srgba(1.0, 0.35, 0.3, 0.9)
+            };
+            gizmos.circle_2d(Isometry2d::from_translation(to_bevy(at)), r.max(4.0 * zoom), color);
+            if c.count > 1 {
+                let half = glam::Vec2::splat(evo_core::god::spawn_spread(r, c.count));
+                rect(&mut gizmos, at - half, at + half, color);
+            }
+            if clicked && room {
+                let placed = world.spawn_at(c.genome, at, c.count).len();
+                c.note = Some(if placed == c.count as usize {
+                    format!("Placed {placed}.")
+                } else {
+                    format!("Placed {placed} of {}: no room for the rest.", c.count)
+                });
+            }
+            let label = if !room {
+                "No room here".into()
+            } else if c.count > 1 {
+                format!("Place {} × {}", c.count, c.name)
+            } else {
+                format!("Place {}", c.name)
+            };
+            acts.label = Some(label);
+        }
         Act::Plague => {
             let sick = Color::srgba(1.0, 0.55, 0.25, 0.9);
             if let Some((_, p, r, species)) = hovered {
@@ -557,6 +594,8 @@ pub(super) fn acts_panel(
     mut contexts: EguiContexts,
     mut acts: ResMut<ActsOfGod>,
     mut ui_state: ResMut<super::UiState>,
+    sim: Res<SimState>,
+    mut clipboard: ResMut<EguiClipboard>,
 ) -> Result {
     if !ui_state.show_acts || !ui_state.show_ui {
         return Ok(());
@@ -569,7 +608,7 @@ pub(super) fn acts_panel(
             r.left_top() + egui::vec2(-GAP, 0.0)
         });
     let mut open = true;
-    egui::Area::new(egui::Id::new("acts_of_god"))
+    let panel = egui::Area::new(egui::Id::new("acts_of_god"))
         .fixed_pos(anchor)
         .pivot(egui::Align2::RIGHT_TOP)
         .show(&ctx, |ui| {
@@ -593,7 +632,7 @@ pub(super) fn acts_panel(
 
                 // Tools, two to a row.
                 section(ui, "Organisms");
-                tile_grid(ui, 2, TOOL_HEIGHT, &[Act::Move, Act::Kill, Act::Implant], |ui, rect, &t| {
+                tile_grid(ui, 2, TOOL_HEIGHT, &[Act::Move, Act::Kill, Act::Implant, Act::Create], |ui, rect, &t| {
                     let r = tool_tile(ui, rect, t.label(), acts.tool == Some(t), |p, c, s, color| {
                         tool_icon(t, p, c, s, color)
                     });
@@ -680,6 +719,14 @@ pub(super) fn acts_panel(
         ui_state.show_acts = false;
         acts.put_down();
         return Ok(());
+    }
+
+    if acts.tool == Some(Act::Create) {
+        let corner = panel.response.rect.left_top() + egui::vec2(-GAP, 0.0);
+        let config = &sim.world.config;
+        if !super::create::show(&ctx, corner, &mut acts.create, config, &mut clipboard) {
+            acts.put_down();
+        }
     }
 
     // Over the world: the tool's cursor, and what a click will do.
@@ -814,6 +861,12 @@ fn tool_icon(t: Act, p: &egui::Painter, c: egui::Pos2, s: f32, color: egui::Colo
             p.circle_stroke(c, s, stroke);
             p.circle_filled(pt(0.25, 0.2), s * 0.32, color);
             p.circle_stroke(pt(-0.35, -0.3), s * 0.18, egui::Stroke::new(1.2, color));
+        }
+        Act::Create => {
+            // A cell with a plus in it.
+            p.circle_stroke(c, s, stroke);
+            p.line_segment([pt(-0.5, 0.0), pt(0.5, 0.0)], stroke);
+            p.line_segment([pt(0.0, -0.5), pt(0.0, 0.5)], stroke);
         }
         Act::Plague => {
             p.circle_stroke(c, s * 0.55, stroke);

@@ -803,6 +803,15 @@ impl Terrain {
             && self.distance(pos) >= radius
     }
 
+    /// Whether a circle is wholly inside the world (`collide` keeps it there).
+    #[inline]
+    pub fn in_bounds(&self, pos: Vec2, radius: f32) -> bool {
+        pos.x >= radius
+            && pos.x <= self.width - radius
+            && pos.y >= radius
+            && pos.y <= self.height - radius
+    }
+
     /// Push a circle out of rock and inside the world. Returns true on contact.
     pub fn collide(&self, pos: &mut Vec2, vel: &mut Vec2, radius: f32) -> bool {
         let mut hit = false;

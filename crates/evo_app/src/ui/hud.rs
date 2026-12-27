@@ -60,6 +60,9 @@ fn show_card(
         .show(ctx, |ui| {
             card().show(ui, |ui| {
                 ui.style_mut().visuals.override_text_color = Some(TEXT);
+                // The area only offers as much width as it had last frame. A reading that gets
+                // longer has to widen the card, not wrap to fit it.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 add(ui);
             });
         })
@@ -1221,5 +1224,31 @@ pub(super) fn icon_bolt(p: &egui::Painter, c: egui::Pos2, s: f32, color: egui::C
         [pt(-0.3, 1.0), pt(0.5, -0.15), pt(-0.1, -0.15)],
     ] {
         p.add(egui::Shape::convex_polygon(tri.to_vec(), color, egui::Stroke::NONE));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A card's area remembers its size, which must not squeeze a reading that gets longer.
+    #[test]
+    fn cards_widen_when_a_reading_gets_longer() {
+        let ctx = egui::Context::default();
+        let size_with = |value: &str| {
+            let mut rect = Rect::NOTHING;
+            for _ in 0..3 {
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    rect = show_card(ui.ctx(), "card", Pos2::ZERO, egui::Align2::LEFT_TOP, |ui| {
+                        ui.horizontal_top(|ui| stat(ui, value, "Air", "", |_, _, _| {}));
+                    });
+                });
+            }
+            rect.size()
+        };
+        let short = size_with("99% · 99%");
+        let long = size_with("100% · 100%");
+        assert!(long.x > short.x, "wider: {short} to {long}");
+        assert_eq!(long.y, short.y, "still on one line");
     }
 }

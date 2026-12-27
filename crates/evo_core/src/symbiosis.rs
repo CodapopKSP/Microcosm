@@ -128,7 +128,7 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
     let met = &cfg.metabolism;
     let cc = &cfg.chemistry;
     let sc = &cfg.symbiosis;
-    let t = inc.traits;
+    let t = &inc.traits;
 
     inc.age += dt;
     inc.repro_cooldown -= dt;
@@ -189,7 +189,7 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
     let draw = (t.take * sc.take_rate * met.basal * m75 * dt).min(host.energy.max(0.0));
     host.energy -= draw;
     host.cost_rate += draw / dt;
-    inc.host_flow = give - draw / dt;
+    inc.details.host_flow = give - draw / dt;
     inc.energy += (made - give - basal) * dt + draw;
     inc.gain_rate = made - give + draw / dt;
     inc.cost_rate = basal;
@@ -222,7 +222,7 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
     let drawn = (sc.nutrient_rate * inc.mass * dt).min(want).min(host.nutrients.max(0.0));
     host.nutrients -= drawn;
     inc.nutrients += drawn;
-    inc.host_nutrient_flow = (given - drawn) / dt;
+    inc.details.host_nutrient_flow = (given - drawn) / dt;
 
     let max_hp = inc.max_hp();
     let mut temperature_damage = 0.0;
@@ -241,7 +241,7 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
     inc.hp = inc.hp.min(inc.max_hp());
     inc.nutrients = inc.nutrients.min(inc.max_nutrients(cfg));
 
-    if inc.age > t.lifespan && inc.rng.chance(met.old_age_death_rate * dt) {
+    if inc.age > inc.traits.lifespan && inc.rng.chance(met.old_age_death_rate * dt) {
         inc.dead = Some(DeathCause::OldAge);
     } else if inc.hp <= 0.0 {
         inc.dead = Some(if temperature_damage > starvation {
@@ -311,15 +311,15 @@ pub(crate) fn hand_down(parent: &mut Organism, children: &mut [Organism], config
 impl World {
     /// Inclusions ready to divide do so: inside the host while it has room, else bursting out
     /// of it as free-living offspring.
-    pub(crate) fn breed_inclusions(&mut self) {
+    /// `hosts` are those with something ready; returns those it killed.
+    pub(crate) fn breed_inclusions(&mut self, hosts: &[u32]) -> Vec<u32> {
+        let mut killed = Vec::new();
         let tick = self.tick;
         let max_population = self.config.population.max_population as usize;
         let mut freed: Vec<Organism> = Vec::new();
         let mut breeding: Vec<(u32, u32)> = Vec::new();
-        for h in 0..self.organisms.len() {
-            if self.organisms[h].dead.is_some() || self.organisms[h].inclusions.is_empty() {
-                continue;
-            }
+        for &h in hosts {
+            let h = h as usize;
             let mut k = 0;
             while k < self.organisms[h].inclusions.len() {
                 let mut budding = Budding {
@@ -404,6 +404,7 @@ impl World {
                         host.hurt_dir = out_at;
                         if host.hp <= 0.0 {
                             host.dead = Some(DeathCause::Disease);
+                            killed.push(h as u32);
                         }
                     }
                 }
@@ -419,6 +420,7 @@ impl World {
         for (inside, host) in breeding {
             self.note_symbiont(inside, host);
         }
+        killed
     }
 
     /// The first time a named species breeds inside a host, say so.
@@ -449,10 +451,14 @@ impl World {
     /// the dead let out what they carried, or hand it on to whatever swallowed them (a
     /// catastrophe kills it with them). Returns
     /// those let out into the water, to add once the dead are gone.
-    pub(crate) fn settle_inclusions(&mut self, dead: &mut Vec<u32>) -> Vec<Organism> {
+    pub(crate) fn settle_inclusions(
+        &mut self,
+        dead: &mut Vec<u32>,
+        absorbing: &[u32],
+    ) -> Vec<Organism> {
         let tick = self.tick;
         let mut freed = Vec::new();
-        self.absorb_dead_inclusions();
+        self.absorb_dead_inclusions(absorbing);
         if dead.is_empty() {
             return freed;
         }
@@ -555,13 +561,11 @@ impl World {
 
     /// Inclusions that died inside their hosts (digested, starved, old): the host takes in
     /// what's left of them.
-    fn absorb_dead_inclusions(&mut self) {
+    fn absorb_dead_inclusions(&mut self, hosts: &[u32]) {
         let tick = self.tick;
         let config = &self.config;
-        for host in &mut self.organisms {
-            if !host.inclusions.iter().any(|i| i.dead.is_some()) {
-                continue;
-            }
+        for &h in hosts {
+            let host = &mut self.organisms[h as usize];
             let mut k = 0;
             while k < host.inclusions.len() {
                 let Some(cause) = host.inclusions[k].dead else {
@@ -641,6 +645,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::LifeEvents;
     use crate::genome::{Genome, gene};
     use crate::rng::Rng;
 
@@ -843,14 +848,14 @@ mod tests {
     #[test]
     fn inclusions_breed_inside_while_there_is_room_then_burst_out() {
         let (mut w, h) = ready_inside(4);
-        w.breed_inclusions();
+        w.breed_inclusions(&LifeEvents::find(&w.organisms).breeding);
         assert!(host(&w, h).inclusions.len() > 1);
         assert_eq!(w.organisms.len(), 1);
         assert!(w.stats.symbiosis.born_inside > 0);
 
         let (mut w, h) = ready_inside(1);
         let hp = host(&w, h).hp;
-        w.breed_inclusions();
+        w.breed_inclusions(&LifeEvents::find(&w.organisms).breeding);
         assert_eq!(host(&w, h).inclusions.len(), 1);
         assert!(w.organisms.len() > 1, "offspring should burst out");
         assert!(host(&w, h).hp < hp, "bursting out wounds the host");

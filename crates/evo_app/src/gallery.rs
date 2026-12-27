@@ -363,7 +363,7 @@ fn burst_row(world: &mut World, row: usize, id: &mut u64) {
         let tick = world.tick - (secs / config.time.dt).round() as u64;
         let pos = glam::Vec2::new(LEFT + col as f32 * SPACING, y);
         let mut host = make(host_g, *id, pos, None);
-        let r = host.radius * config.symbiosis.max_radius;
+        let r = host.radius * 0.15;
         let guest = make(world.ancestor, *id + 1, pos, Some(r));
         let shape = BodyShape::new(host.traits.elongation, host.traits.segments);
         let exit = evo_core::symbiosis::rest_offset(0, 0.0, 1.0, &shape).to_angle();

@@ -595,9 +595,8 @@ fn icon_dice(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     }
 }
 
-/// Every chromosome: plain genes as sliders with typed values, the parts as pickers, and the
-/// whole genome as text.
-fn genes_panel(ui: &mut egui::Ui, ed: &mut GenomeEditor, traits: &Traits, config: &Config) {
+/// One line on what a genome makes: its colour, size, whether it moves, and its parts.
+pub(crate) fn summary(ui: &mut egui::Ui, traits: &Traits, size: f32) {
     ui.horizontal(|ui| {
         crate::ui::swatch(ui, traits.color, 16.0);
         let parts = match traits.part_count {
@@ -616,27 +615,43 @@ fn genes_panel(ui: &mut egui::Ui, ed: &mut GenomeEditor, traits: &Traits, config
                 },
                 parts
             ))
-            .size(14.0),
+            .size(size),
         );
     });
+}
+
+/// Every chromosome, in a section that folds: plain genes as sliders with typed values, the
+/// parts as pickers. Those whose letters are in `open` start unfolded.
+pub(crate) fn chromosomes(
+    ui: &mut egui::Ui,
+    genome: &mut Genome,
+    traits: &Traits,
+    config: &Config,
+    open: &str,
+) {
     for c in CHROMOSOMES.iter() {
-        let open = matches!(c.letter, 'B' | 'D' | 'P');
         let section = egui::CollapsingHeader::new(
             egui::RichText::new(format!("{}  {}", c.letter, c.name))
                 .size(15.0)
                 .color(TEXT),
         )
         .id_salt(("chromosome", c.letter))
-        .default_open(open)
+        .default_open(open.contains(c.letter))
         .show(ui, |ui| {
             if c.letter == 'P' {
-                parts_section(ui, &mut ed.genome);
+                parts_section(ui, genome);
             } else {
-                gene_rows(ui, c, &mut ed.genome, traits, config);
+                gene_rows(ui, c, genome, traits, config);
             }
         });
         crate::ui_sfx::silent(&section.header_response);
     }
+}
+
+/// The genes, and the whole genome as text.
+fn genes_panel(ui: &mut egui::Ui, ed: &mut GenomeEditor, traits: &Traits, config: &Config) {
+    summary(ui, traits, 14.0);
+    chromosomes(ui, &mut ed.genome, traits, config, "BDP");
 
     caption(ui, "Whole genome");
     hint(ui, "Copy it to share, or paste one in.");

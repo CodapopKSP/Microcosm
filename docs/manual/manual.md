@@ -394,7 +394,7 @@ Only organisms with legs, tentacles or holdfasts check whether they touch rock (
 - **Legs** walk on rock and the seafloor at up to 20 × √radius units per second, when that is faster than swimming. Walking costs less energy than swimming.
 - **Grip** (legs, tentacles, holdfasts) resists the current and buoyancy while touching rock.
 - **Holdfasts** anchor the organism when it touches rock and isn't swimming off (throttle under 30%). An anchored organism does not move at all. Its offspring settle beside it, which builds reefs and kelp-like forests.
-- **Latching on.** A holdfast also holds on to a much bigger organism: one the holder touches whose radius is at least 6.7 times its own (the same limit as for living inside a host, 15%). It sits on the outside of that body, holdfast inward, and is carried wherever it goes. It lets go when it swims off, when it outgrows the limit, or when the bigger organism dies. It draws no extra nutrients there: only rock gives those.
+- **Latching on.** A holdfast also holds on to a much bigger organism: one the holder touches whose radius is at least 6.7 times its own (`latch_max_radius`, 15% of its radius). It sits on the outside of that body, holdfast inward, and is carried wherever it goes. It lets go when it swims off, when it outgrows the limit, or when the bigger organism dies. It draws no extra nutrients there: only rock gives those.
 - **Hard to swallow.** While attached, to rock or to an organism, it is 3 times harder to swallow whole. Bites hurt it as usual.
 
 ### Sensing
@@ -527,7 +527,7 @@ A hunter attacks organisms of other species that touch it in front of its **mout
 
 ![The mouth, the body, and a tentacle's grasp.](figures/diagram-reach.svg)
 
-- **Engulfing.** Prey with a radius up to 60% of the hunter's is swallowed whole. The chance per second is 1 × hunting capability, reduced by the prey's armor on the side it is attacked from, and to a third if the prey is holding on with a holdfast.
+- **Engulfing.** Prey with a radius up to 60% of the hunter's is swallowed whole. The chance per second is 1 × hunting capability, reduced by the prey's armor on the side it is attacked from, and to a third if the prey is holding on with a holdfast. Holding onto rock (`anchor_engulf_resist`) and onto a bigger organism (`latch_engulf_resist`) have a rule each, both 3 by default.
 - **Biting.** Larger prey is bitten. The hunter tears off 0.3 × hunting × (0.2 + 1.8 × jaws) × radius² of the prey's mass per second, reduced by the prey's armor on that side. Bitten prey loses mass and HP and has to regrow.
 - **Spines.** The prey's spines on the attacked side hurt the hunter in proportion to what it eats.
 - **Digestion.** The hunter gains 80% × (0.4 + 0.6 × hunting) of the prey's energy (1 per unit of mass, plus its reserves) and all of its nutrients. What it can't store becomes detritus and excreted nutrients.
@@ -546,8 +546,8 @@ Tentacles don't eat. Each tentacle grabs one thing (prey or a carcass) within it
 
 Something swallowed whole can survive inside its hunter and live on in there, helping it, harming it, or anything between. All four symbiosis genes start at `00`, which means none of this happens: it has to evolve.
 
-- **Getting in.** A swallowed prey survives with a chance of 15% × Resist digestion (S0) × (1 − the hunter's Digest gene, S3), but only if its radius is at most 15% of the hunter's: a quarter of what can be swallowed whole. Anything bigger is always digested. A host holds at most 4 organisms, weighing at most 35% of its own mass in all. A hunter gains nothing from prey that survives.
-- **Inside.** It is still an organism of its own species (it counts in the species list and the family tree), drawn faintly inside its host, tinted by the host's colour, as if seen through its body. Around it you can see how it's treating its host right now: one that helps glows warm gold, with specks drifting out of it into the host; one that harms leaves a dark bruise around itself, with crimson threads reaching into the host and specks drawn in. The bigger the effect for the host, the stronger the sign (a sharing alga dims at night, when it makes little). It photosynthesizes by the light where its host is, dimmed by the host's body: a pale host with no pigment of its own lets most of the light through, a green one very little. It takes minerals for chemosynthesis from the water around the host. It can't hunt, scavenge or move. It fixes nitrogen as it would living free (if it has N-fixation), takes whatever nutrients it still lacks from its host's store, and pays its own upkeep, heals, grows and ages as usual. It can't grow past 15% of its host's radius, though: one whose adult size is bigger never grows up inside, so it can't breed there.
+- **Getting in.** A swallowed prey survives with a chance of 15% × Resist digestion (S0) × (1 − the hunter's Digest gene, S3), but only if its radius is at most 60% of the hunter's (as for being swallowed whole at all) and the hunter has room for it. A host holds at most 4 organisms, weighing at most 35% of its own mass in all, so a single one can be up to 59% of its radius. Anything there's no room for is always digested. A hunter gains nothing from prey that survives.
+- **Inside.** It is still an organism of its own species (it counts in the species list and the family tree), drawn faintly inside its host, tinted by the host's colour, as if seen through its body. Around it you can see how it's treating its host right now: one that helps glows warm gold, with specks drifting out of it into the host; one that harms leaves a dark bruise around itself, with crimson threads reaching into the host and specks drawn in. The bigger the effect for the host, the stronger the sign (a sharing alga dims at night, when it makes little). It photosynthesizes by the light where its host is, dimmed by the host's body: a pale host with no pigment of its own lets most of the light through, a green one very little. It takes minerals for chemosynthesis from the water around the host. It can't hunt, scavenge or move. It fixes nitrogen as it would living free (if it has N-fixation), takes whatever nutrients it still lacks from its host's store, and pays its own upkeep, heals, grows and ages as usual. It can't grow past 60% of its host's radius or the room left inside, though: one whose adult size is bigger never grows up inside, so it can't breed there.
 - **Share and take.** It gives its host Share (S1) of everything it makes and of the nitrogen it fixes, and draws up to 2 × Take (S2) × its own basal metabolism per second from its host's reserves. A sharing nitrogen fixer feeds its host nutrients, as cyanobacteria living inside some diatoms do. The inspector shows the energy and nutrients going each way.
 - **Digestion.** A host digests each organism inside it with a chance of 5% × Digest (S3) × (1 − its Resist digestion) per second, and gains its energy and nutrients. One that dies inside of anything else is absorbed the same way.
 - **Handed down.** When a host buds, each organism inside it goes with one of the offspring or stays, at random. It only goes with an offspring big enough to hold it.
@@ -723,16 +723,20 @@ Events are random; the times above are averages. Acts of God (see *Observing the
 
 ## The inspector
 
-Clicking an organism opens the inspector and follows it. Its four tabs show:
+Clicking an organism opens the inspector and follows it. From the top, it shows:
 
-- **Overview**: vitals (energy, HP, age), what it is doing now, and its diet. For a host, what lives inside it; for something living inside one, its host. Each is listed with the energy it gives or takes, and clicking one selects it.
-- **Body**: its shape, each part in plain language, and the abilities they add up to.
-- **Chemistry**: how it breathes, what it takes from and gives to the water, and the water around it.
-- **Genome**: every gene with its value and meaning. The Parts chromosome opens to one line per part slot, saying what the slot grows ("Pair of fins on segment 2"); open a slot to see its four genes.
+- **Dials**: energy (a bolt), health (a heart), growth (a sprout: its mass, of its adult mass), age (an hourglass: of its lifespan, in hours, days or years) and nutrients (a molecule). Under each is how much it has, of the most it can have. Hover one for its name and percentage.
+- **How it is faring**: a bar for the energy it gains less what it spends, filling to the right when it is thriving and to the left when it is stressed, and beside it how many offspring it has had. The rate is given in energy per second and as a percentage of a full store per hour of the world's day, which is how far the energy dial will move. Hover the bar for how long its energy will last, or take to fill up.
+- **Desires**: a wheel of its nine drives (see *Drives*). A mint bar is something it is drawn to, a coral one something it keeps away from, and the longer the bar, the stronger the drive. Drives under 10% are drawn but not named. One that can't move has no wheel, since its desires do nothing. In the corner is how restless it is.
+- **Diet**: how well it lives off each kind of food, and any parts that help it feed.
+- **Moves, Senses, Defences, Breeds**: four small cards, each a drawing with its numbers. The drawings show the body facing up: how fast it goes each way; how far it sees (blue) and smells (orange, dashed); the shell and spines on each side, and any poison; and its brood, with the young drawn to scale. Hover a card for more.
+- **Tiles**: breathing, company (its host, or what lives inside it), body and genes. Each gives the gist; click it to unfold the detail, and again to fold it. Breathing turns red when it is suffocating.
+
+Under *Company*, a host and its guests are listed with the energy they give or take, and clicking one selects it. Under *Genes* is every gene with its value and meaning. The Parts chromosome opens to one line per part slot, saying what the slot grows ("Pair of fins on segment 2"); open a slot to see its four genes.
 
 "Record in Field Notebook" sketches the organism under its species in the field notebook (key N).
 
-![The inspector's Genome tab for a *Phylloplasmidium calidus* living at the shelf vent. Each chromosome is a row of bytes; opening one (here B, Body) lists each gene's value and what it means for this organism.](figures/shot-inspector.png)
+![The inspector: dials for its vitals, the wheel of its desires, its diet, the four small cards, and the tiles, which unfold when clicked.](figures/shot-inspector.png)
 
 Right-clicking the water opens the water inspector for that spot: light, temperature and the amount of every substance.
 
@@ -744,7 +748,8 @@ The lightning-bolt button at the bottom of the right-hand toolbar opens Acts of 
 |---|---|
 | Move | Drag an organism to move it. To move several, drag a box around them (hold Shift to start the box on an organism), then drag any of them. Click empty water to let go. |
 | Kill | Click an organism to kill it, or drag a box to kill everything in it. They leave carcasses as usual. |
-| Implant | Click an organism, then a bigger one to put it inside. It lives on inside, as if it had survived being swallowed (see *Living inside a host*). Its radius must be at most 15% of the host's, and the host needs room for it. |
+| Implant | Click an organism, then a bigger one to put it inside. It lives on inside, as if it had survived being swallowed (see *Living inside a host*). Its radius must be at most 60% of the host's, and the host needs room for it. |
+| Create | Opens a card for making an organism: *Load* sets the genes to those of an organism you saved in the genome editor or a built-in one, and *Paste* to a genome you copied. To change them, unfold a group of genes: there is a slider for each. *How many* sets how many each click adds, from 1 to 100. Then click in the water: they appear there fully grown and with half their energy, spread around the click if there are several. All have exactly those genes. Their young can mutate, like any others. They join the living species closest to them, if one is close enough, or found a new one. |
 | Plague | Click an organism: the named species it belongs to falls sick for 10 minutes, whatever its share of all life. |
 | Upwelling | Minerals and nutrients well up to the surface around where you click, for 30 minutes. |
 | Meteor | Strikes where you click: everything within 700 units dies, minerals are released, and the sun dims for 4 days. |
@@ -774,7 +779,7 @@ Almost every number the world runs on is a *rule*: how much light there is and h
 | Drag, WASD, arrow keys | Pan |
 | Scroll | Zoom toward the cursor |
 | Home | Show the whole world |
-| Click | Inspect and follow an organism (F toggles following, Esc clears) |
+| Click | Inspect and follow an organism (F toggles following). Clicking empty water, or Esc, lets go of it and of any highlighted species |
 | Right-click | Inspect the water |
 | Space | Pause and resume |
 | 1–7, + and − | Speed, from ½× to 64× |

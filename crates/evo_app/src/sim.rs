@@ -169,6 +169,8 @@ pub struct Selection {
     pub organism: Option<u64>,
     /// Highlight every member of this species.
     pub species: Option<u32>,
+    /// Scroll the species list, if it's open, to the highlighted species on the next frame.
+    pub reveal_species: bool,
     /// Keep the camera on the selected organism.
     pub follow: bool,
     /// A spot whose water is being inspected (right-click).

@@ -200,7 +200,8 @@ carcass_rate = 0.5             # Carcass mass eaten per second = carcass_rate ×
 assimilation = 0.8             # Fraction of the energy in eaten food that is gained
 engulf_ratio = 0.6             # Prey with radius up to this × the hunter's radius can be swallowed whole
 engulf_rate = 1.0              # Chance per second of swallowing prey in contact, at full hunting gene
-anchor_engulf_resist = 3.0     # Prey held on by a holdfast (to rock or a bigger organism) is this × harder to swallow whole
+anchor_engulf_resist = 3.0     # Prey held onto rock by a holdfast is this × harder to swallow whole
+latch_engulf_resist = 3.0      # Prey held onto a bigger organism by a holdfast is this × harder to swallow whole
 kin_hunger = 0.6               # Hunters attack their own species only when hunger is above this (0 = fed, 1 = starving)
 min_hunt = 0.05                # Hunting gene below this does nothing
 body_contact = 0.0             # Eating rate for food touching the body away from the mouth, relative to at the mouth (0 = not at all)
@@ -215,7 +216,8 @@ hunger_max = 1.7               # Food drive when starving (see hunger_min)
 # Living inside another organism: something swallowed whole that resists digestion.
 [symbiosis]
 max_inclusions = 4             # Most organisms one host can carry inside it
-max_radius = 0.15              # Largest radius of an organism living inside a host, or latched onto it by a holdfast, × the host's radius
+max_radius = 0.6               # Largest radius of an organism living inside a host, × the host's radius (see also room)
+latch_max_radius = 0.15        # Largest radius of an organism latched onto a bigger one's outside by a holdfast, × the bigger one's radius
 room = 0.35                    # Most that everything inside a host can weigh, × the host's mass
 survival = 0.15                # Chance of surviving being swallowed, at full resist-digestion gene in a host that doesn't digest
 take_rate = 2.0                # Energy drawn from the host per second at full take gene, × the organism's own basal upkeep

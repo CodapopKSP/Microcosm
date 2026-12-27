@@ -178,47 +178,55 @@ impl Field {
         if fraction <= 0.0 {
             return;
         }
-        let (nx, ny) = (self.nx, self.ny);
-        let moves = |x: usize| column_mask.is_none_or(|mask| mask[x]);
-        // Row by row (memory order). Each column still shifts in the direction of motion, so
-        // content moves at most one cell per call, exactly as going column by column.
-        if up {
-            for y in (0..ny - 1).rev() {
-                for x in (0..nx).filter(|&x| moves(x)) {
-                    self.shift(x + y * nx, x + (y + 1) * nx, fraction);
-                }
-            }
-        } else {
-            for y in 1..ny {
-                for x in (0..nx).filter(|&x| moves(x)) {
-                    self.shift(x + y * nx, x + (y - 1) * nx, fraction);
-                }
-            }
-        }
+        self.shift_rows(up, |x| match column_mask {
+            Some(mask) if !mask[x] => 0.0,
+            _ => fraction,
+        });
     }
 
     /// Move content up each column by that column's own fraction of a cell (0 = still).
     pub fn rise_columns(&mut self, fractions: &[f32]) {
-        let (nx, ny) = (self.nx, self.ny);
-        for (x, &fraction) in fractions.iter().enumerate().take(nx) {
-            let fraction = fraction.clamp(0.0, 1.0);
-            if fraction <= 0.0 {
-                continue;
-            }
-            for y in (0..ny - 1).rev() {
-                self.shift(x + y * nx, x + (y + 1) * nx, fraction);
-            }
-        }
-    }
-
-    #[inline]
-    fn shift(&mut self, from: usize, to: usize, fraction: f32) {
-        if self.solid[from] || self.solid[to] {
+        if fractions.iter().all(|&f| f <= 0.0) {
             return;
         }
-        let moved = self.data[from] * fraction;
-        self.data[from] -= moved;
-        self.data[to] += moved;
+        self.shift_rows(true, |x| {
+            fractions.get(x).map_or(0.0, |f| f.clamp(0.0, 1.0))
+        });
+    }
+
+    /// Move `fraction(x)` of each cell's content one cell up or down, all at once: what a cell
+    /// gives and gets depends only on the contents before, so the rows can go in parallel.
+    fn shift_rows(&mut self, up: bool, fraction: impl Fn(usize) -> f32 + Sync) {
+        let (nx, ny) = (self.nx, self.ny);
+        let (data, solid) = (&self.data, &self.solid);
+        self.scratch.resize(data.len(), 0.0);
+        self.scratch
+            .par_chunks_mut(nx)
+            .enumerate()
+            .for_each(|(y, out)| {
+                let row = |y: usize| (&data[y * nx..][..nx], &solid[y * nx..][..nx]);
+                let (here, rock) = row(y);
+                out.copy_from_slice(here);
+                let (above, below) = ((y + 1 < ny).then(|| y + 1), y.checked_sub(1));
+                let (to, from) = if up { (above, below) } else { (below, above) };
+                if let Some(to) = to {
+                    let (_, rock_to) = row(to);
+                    for x in 0..nx {
+                        if !rock[x] && !rock_to[x] {
+                            out[x] -= here[x] * fraction(x);
+                        }
+                    }
+                }
+                if let Some(from) = from {
+                    let (content, rock_from) = row(from);
+                    for x in 0..nx {
+                        if !rock[x] && !rock_from[x] {
+                            out[x] += content[x] * fraction(x);
+                        }
+                    }
+                }
+            });
+        std::mem::swap(&mut self.data, &mut self.scratch);
     }
 
     /// Multiply every cell by `factor`.

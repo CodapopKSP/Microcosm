@@ -16,16 +16,31 @@ use crate::traits::Traits;
 /// How far a pour of a substance spreads (units), unless told otherwise: the smallest pour.
 pub const SUBSTANCE_RADIUS: f32 = 20.0;
 
+/// How full of energy placed organisms are. (Full ones would nearly all breed at once, and it
+/// would look as if what was placed came with mutations.)
+const PLACED_ENERGY: f32 = 0.5;
+
+/// How far from the middle `spawn_at` puts `count` organisms of radius `r`, each way.
+pub fn spawn_spread(r: f32, count: u32) -> f32 {
+    r * 2.5 * (count as f32).sqrt()
+}
+
 impl World {
-    /// Place `count` well-fed adults with `genome` around `pos`, wherever there's open water
-    /// (the first right at `pos` if it fits). They join the living species closest to the
-    /// genome if one is close enough to count, else they found a new lineage. Returns the ids
-    /// of those placed.
+    /// Whether a body of radius `r` fits at `pos`: clear of rock, and under the sea's surface
+    /// wherever it is now.
+    pub fn has_room_at(&self, pos: Vec2, r: f32) -> bool {
+        self.terrain.is_free(pos, r) && pos.y <= self.sea_level() - r
+    }
+
+    /// Place `count` adults with `genome`, half full of energy, around `pos`, wherever there's
+    /// open water (the first right at `pos` if it fits). They join the living species closest
+    /// to the genome if one is close enough to count, else they found a new lineage. All have
+    /// exactly this genome. Returns the ids of those placed.
     pub fn spawn_at(&mut self, genome: Genome, pos: Vec2, count: u32) -> Vec<u64> {
         let traits = Traits::decode(&genome, &self.config);
         let r = traits.adult_radius;
         let species = self.species_for(&genome);
-        let spread = r * 2.5 * (count as f32).sqrt();
+        let spread = spawn_spread(r, count);
         let mut placed = Vec::new();
         for n in 0..count {
             let mut rng = self.rng.fork();
@@ -38,7 +53,7 @@ impl World {
                         pos + Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * reach
                     }
                 })
-                .find(|&p| self.terrain.is_free(p, r));
+                .find(|&p| self.has_room_at(p, r));
             let Some(p) = spot else { continue };
             let id = self.next_id;
             self.next_id += 1;
@@ -53,7 +68,7 @@ impl World {
                 &self.config,
                 p,
                 mass,
-                mass * traits.reserve_factor,
+                PLACED_ENERGY * mass * traits.reserve_factor,
                 rng,
                 self.tick,
             );
@@ -333,7 +348,7 @@ mod tests {
         let first = w.find(ids[0]).unwrap().clone();
         assert_eq!(first.pos, at, "the first goes where asked");
         assert_eq!(first.species, w.organisms[0].species);
-        assert_eq!(first.energy, first.max_energy());
+        assert_eq!(first.energy, 0.5 * first.max_energy());
         // A very different genome founds a lineage of its own.
         let other = crate::genome::Genome::parse(
             "B:207060300000 C:10C040 D:00FF0000 G:400080000000 H:2030 \
@@ -346,6 +361,35 @@ mod tests {
         assert_ne!(s, first.species);
         assert!(w.species.get(s).unwrap().established);
         assert_eq!(w.species.get(s).unwrap().population, 1);
+    }
+
+    #[test]
+    fn placed_organisms_are_exact_copies_and_dont_breed_at_once() {
+        let mut w = world();
+        let at = open_water(&w);
+        let ids = w.spawn_at(w.ancestor, at, 30);
+        for _ in 0..10 {
+            w.step();
+        }
+        assert!(!w.organisms.iter().any(|o| ids.contains(&o.parent)), "none bred at once");
+        let alive: Vec<_> = w.organisms.iter().filter(|o| ids.contains(&o.id)).collect();
+        assert!(alive.len() > 20, "{} left", alive.len());
+        assert!(alive.iter().all(|o| o.genome == w.ancestor));
+    }
+
+    #[test]
+    fn organisms_are_only_placed_in_the_water() {
+        let mut w = world();
+        let at = open_water(&w);
+        let r = Traits::decode(&w.ancestor, &w.config).adult_radius;
+        assert!(w.has_room_at(at, r));
+        // The surface falls to below the spot: there's no water there any more.
+        assert!(w.act_sea_level(1000.0));
+        while w.sea_level() > at.y - 100.0 {
+            w.tick += 100;
+        }
+        assert!(w.terrain.is_free(at, r) && !w.has_room_at(at, r));
+        assert!(w.spawn_at(w.ancestor, at, 5).is_empty());
     }
 
     #[test]

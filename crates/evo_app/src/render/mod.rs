@@ -100,7 +100,8 @@ impl Material2d for OrganismMaterial {
     }
 }
 
-pub const MAX_VENTS: usize = 16;
+/// Most vents drawn (as in background.wgsl); the simulation itself has no limit.
+pub const MAX_VENTS: usize = 64;
 
 #[derive(ShaderType, Clone)]
 pub struct BackgroundUniform {

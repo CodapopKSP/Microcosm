@@ -965,9 +965,10 @@ pub struct FeedingConfig {
     pub engulf_ratio: f32,
     /// Engulf success chance per second of contact at full hunting capability.
     pub engulf_rate: f32,
-    /// Prey held on by a holdfast, to rock or to a bigger organism, is this many times less
-    /// likely to be engulfed.
+    /// Prey held onto rock by a holdfast is this many times less likely to be engulfed.
     pub anchor_engulf_resist: f32,
+    /// The same for prey held onto a bigger organism by its holdfast.
+    pub latch_engulf_resist: f32,
     /// Hunters spare their own species unless hungrier than this (0 = fed, 1 = starving).
     pub kin_hunger: f32,
     /// Hunting capability below this does nothing (trace genes from drift don't bite).
@@ -1003,6 +1004,7 @@ impl Default for FeedingConfig {
             engulf_ratio: 0.6,
             engulf_rate: 1.0,
             anchor_engulf_resist: 3.0,
+            latch_engulf_resist: 3.0,
             kin_hunger: 0.6,
             min_hunt: 0.05,
             body_contact: 0.0,
@@ -1023,11 +1025,13 @@ impl Default for FeedingConfig {
 pub struct SymbiosisConfig {
     /// Most organisms one host can carry.
     pub max_inclusions: usize,
-    /// An inclusion's radius may be at most this × its host's: to survive a swallowing (well
-    /// under `feeding.engulf_ratio`, what can be swallowed at all), to be handed down to a
-    /// host's offspring, and to grow inside. Also the largest that can latch onto a bigger
-    /// organism's outside with a holdfast.
+    /// An inclusion's radius may be at most this × its host's: to survive a swallowing (see
+    /// also `feeding.engulf_ratio`, what can be swallowed at all), to be handed down to a
+    /// host's offspring, and to grow inside.
     pub max_radius: f32,
+    /// The largest that can latch onto a bigger organism's outside with a holdfast: its radius
+    /// may be at most this × the bigger one's.
+    pub latch_max_radius: f32,
     /// What it carries may weigh at most this × the host's mass in all.
     pub room: f32,
     /// Chance of surviving being swallowed at full resistance, by a host that doesn't digest.
@@ -1046,7 +1050,8 @@ impl Default for SymbiosisConfig {
     fn default() -> Self {
         Self {
             max_inclusions: 4,
-            max_radius: 0.15,
+            max_radius: 0.6,
+            latch_max_radius: 0.15,
             room: 0.35,
             survival: 0.15,
             take_rate: 2.0,

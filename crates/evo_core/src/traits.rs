@@ -28,17 +28,16 @@ pub struct Zone {
     pub part: u8,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Traits {
+/// The traits only some organisms use, or only now and then: at births, in fights, for tentacles
+/// and legs, inside hosts, and for drawing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TraitDetails {
     pub adult_radius: f32,
-    pub adult_mass: f32,
-
     /// Body shape: 0..1 elongation and 1..6 segments.
     pub elongation: f32,
     pub segments: u8,
     /// Number of part instances on the body (after symmetry and repetition).
     pub part_count: u8,
-
     /// Damage blocked by shell plates, 0..1, averaged over all sides.
     pub armor: f32,
     /// Damage reflected onto attackers by spines, 0..1, averaged over all sides.
@@ -47,6 +46,60 @@ pub struct Traits {
     /// the side they're on; see [`Traits::defense_toward`].
     pub armor_sides: [f32; 4],
     pub spikes_sides: [f32; 4],
+    /// Photosynthesis after the generalist penalty (the simulation goes by `pigment`).
+    pub photo: f32,
+    /// Walking speed multiplier in eight body-relative directions (as [`Traits::swim_dirs`]).
+    pub crawl_dirs: [f32; 8],
+    /// Body-relative direction its holdfasts point (the side it latches on with).
+    pub anchor_dir: f32,
+    /// Newborn mass as a fraction of adult mass.
+    pub birth_fraction: f32,
+    pub brood: u32,
+    /// Eyes and antennae on the body (for descriptions; see the two sense ranges).
+    pub eye_count: u8,
+    pub antenna_count: u8,
+    /// What each tentacle can grasp: a circle around its base. Each holds one thing at a time
+    /// and pulls it toward the mouth with its own strength.
+    pub grasps: [Zone; MAX_GRASPS],
+    /// Symbiosis, 0..1 each: surviving being swallowed whole; living inside a host, the share
+    /// of what it makes that it gives the host, and how hard it draws on the host's stores;
+    /// as a host, how fast it digests what lives inside it.
+    pub resist_digestion: f32,
+    pub share: f32,
+    pub take: f32,
+    pub digest: f32,
+    /// Display color, sRGB 0..1.
+    pub color: [f32; 3],
+    pub saturation: u8,
+    pub pattern: u8,
+}
+
+impl std::ops::Deref for Traits {
+    type Target = TraitDetails;
+
+    #[inline]
+    fn deref(&self) -> &TraitDetails {
+        &self.details
+    }
+}
+
+impl std::ops::DerefMut for Traits {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut TraitDetails {
+        &mut self.details
+    }
+}
+
+/// Those here are read for most organisms every tick; the rest are in [`TraitDetails`], so that
+/// going through all the organisms stays quick.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Traits {
+    /// What's rarely needed (see [`TraitDetails`]). Its fields read as if they were here:
+    /// `t.color`, `t.grasps`.
+    pub details: Box<TraitDetails>,
+
+    pub adult_mass: f32,
+
     /// The mouth: its center's distance ahead of the body center, and its radius (body radii).
     /// Food is eaten only at the mouth, or wherever tentacles reach.
     pub mouth_offset: f32,
@@ -60,8 +113,7 @@ pub struct Traits {
     /// Seconds.
     pub lifespan: f32,
 
-    /// Diet capabilities after the generalist penalty.
-    pub photo: f32,
+    /// The other diet capabilities, after the generalist penalty.
     pub chemo: f32,
     pub scavenge: f32,
     pub hunt: f32,
@@ -81,8 +133,6 @@ pub struct Traits {
     pub swim_dirs: [f32; 8],
     /// Best walking speed multiplier on rock and seafloor (legs); × √radius for units/s.
     pub crawl_coeff: f32,
-    /// Walking speed multiplier in the same eight directions.
-    pub crawl_dirs: [f32; 8],
     /// Body-relative direction it moves best in (0 = forward). It turns so that this points
     /// where it wants to go.
     pub move_axis: f32,
@@ -90,8 +140,6 @@ pub struct Traits {
     pub grip: f32,
     /// Holdfast strength: > 0 means it anchors when it touches rock.
     pub anchor: f32,
-    /// Body-relative direction its holdfasts point (the side it latches on with).
-    pub anchor_dir: f32,
     /// Drag of the body and its parts (multiplies the cost of swimming).
     pub drag: f32,
     /// Radians per second while swimming (0 = no organ to turn with).
@@ -103,15 +151,9 @@ pub struct Traits {
     /// Signed drive weights (see `genome::drive`).
     pub drives: [f32; drive::COUNT],
 
-    /// Newborn mass as a fraction of adult mass.
-    pub birth_fraction: f32,
-    pub brood: u32,
     /// Reserve fullness required to reproduce.
     pub repro_threshold: f32,
 
-    /// Eyes and antennae on the body (for descriptions; see the two sense ranges).
-    pub eye_count: u8,
-    pub antenna_count: u8,
     /// How far it sees, in body radii, the same in every direction: light, other bodies and
     /// carcasses. Eyes widen it.
     pub sight_radii: f32,
@@ -119,9 +161,6 @@ pub struct Traits {
     /// minerals, oxygen, detritus and temperature. Antennae widen it.
     pub smell_radii: f32,
 
-    /// What each tentacle can grasp: a circle around its base. Each holds one thing at a time
-    /// and pulls it toward the mouth with its own strength.
-    pub grasps: [Zone; MAX_GRASPS],
     pub grasp_count: u8,
     /// Extra marine-snow sweep from cilia and tentacles (multiplier − 1).
     pub filter: f32,
@@ -149,14 +188,6 @@ pub struct Traits {
     /// Resistance to toxins, 0..1 (fraction of damage avoided).
     pub resistance: f32,
 
-    /// Symbiosis, 0..1 each: surviving being swallowed whole; living inside a host, the share
-    /// of what it makes that it gives the host, and how hard it draws on the host's stores;
-    /// as a host, how fast it digests what lives inside it.
-    pub resist_digestion: f32,
-    pub share: f32,
-    pub take: f32,
-    pub digest: f32,
-
     /// °C.
     pub temp_pref: f32,
     pub temp_tol: f32,
@@ -168,11 +199,8 @@ pub struct Traits {
     /// Part of the absorptance due to photosynthetic pigment.
     pub pigment: f32,
 
-    /// Display color, sRGB 0..1.
-    pub color: [f32; 3],
+    /// Color hue gene: also the signature of its toxin.
     pub hue: u8,
-    pub saturation: u8,
-    pub pattern: u8,
 }
 
 /// Diet capabilities with the generalist penalty (docs/DESIGN.md §2): each diet is
@@ -593,15 +621,36 @@ impl Traits {
         );
 
         Traits {
-            adult_radius,
+            details: Box::new(TraitDetails {
+                adult_radius,
+                elongation: body.elongation,
+                segments: body.segments,
+                part_count: instances.len() as u8,
+                armor,
+                spikes,
+                armor_sides,
+                spikes_sides,
+                photo,
+                crawl_dirs,
+                anchor_dir: if p.holdfast_dir.length_squared() > 1e-6 {
+                    p.holdfast_dir.to_angle()
+                } else {
+                    0.0
+                },
+                birth_fraction,
+                brood,
+                eye_count: p.eye_count,
+                antenna_count: p.antenna_count,
+                grasps,
+                resist_digestion: f(gene::RESIST_DIGESTION),
+                share: f(gene::SHARE),
+                take: f(gene::TAKE),
+                digest: f(gene::DIGEST),
+                color,
+                saturation,
+                pattern: genome.get(gene::PATTERN),
+            }),
             adult_mass,
-            elongation: body.elongation,
-            segments: body.segments,
-            part_count: instances.len() as u8,
-            armor,
-            spikes,
-            armor_sides,
-            spikes_sides,
             mouth_offset,
             mouth_radius,
             jaws,
@@ -610,7 +659,6 @@ impl Traits {
             lifespan: gc.lifespan_base
                 * adult_radius.sqrt()
                 * lerp(1.0, gc.longevity_max, longevity),
-            photo,
             chemo,
             scavenge,
             hunt,
@@ -620,28 +668,17 @@ impl Traits {
             speed_coeff,
             swim_dirs,
             crawl_coeff,
-            crawl_dirs,
             move_axis,
             grip,
             anchor,
-            anchor_dir: if p.holdfast_dir.length_squared() > 1e-6 {
-                p.holdfast_dir.to_angle()
-            } else {
-                0.0
-            },
             drag,
             turn_rate,
             walk_turn,
             restlessness,
             drives,
-            birth_fraction,
-            brood,
             repro_threshold,
-            eye_count: p.eye_count,
-            antenna_count: p.antenna_count,
             sight_radii,
             smell_radii,
-            grasps,
             grasp_count: grasp_count as u8,
             filter: p.filter,
             light_span: 1.0 + pc.frond_span * p.fronds,
@@ -655,19 +692,12 @@ impl Traits {
             fixation,
             toxin,
             resistance: 0.9 * resistance,
-            resist_digestion: f(gene::RESIST_DIGESTION),
-            share: f(gene::SHARE),
-            take: f(gene::TAKE),
-            digest: f(gene::DIGEST),
             temp_pref: f(gene::TEMP_PREF) * gc.temp_max,
             temp_tol: lerp(gc.tolerance_min, gc.tolerance_max, tolerance) + p.insulation,
             upkeep,
             absorptance,
             pigment,
-            color,
             hue,
-            saturation,
-            pattern: genome.get(gene::PATTERN),
         }
     }
 

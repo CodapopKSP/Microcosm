@@ -51,7 +51,10 @@ The core has **no rendering dependencies**. Headless runs (tuning, benchmarks, l
 The main techniques:
 
 - **Multi-level spatial grid.** Cell sizes 16/64/256/1024. Each body lives in the finest level whose cells fit it, so microbes and giants are both cheap to query. Large organisms don't perceive individual microbes (queries skip levels whose bodies are too small).
-- **Compact staging.** Organisms are big structs. Hot passes read a 28-byte entry array instead.
+- **Small organism records.** Together the organisms are bigger than the CPU's cache, so `Organism` and `Traits` hold only what's read for most organisms every tick. The rest sits behind a pointer in `Details` and `TraitDetails`, and reads as if it were still there (`o.genome`, `o.traits.color`). Put new fields in those unless every organism needs them every tick.
+- **Compact staging.** Even so, organisms are big structs. Hot passes read a small entry array instead.
+- **Not every tick.** Light and the lures' glow, steering, currents and the water's chemistry are each worked out every few ticks (the `*_INTERVAL` constants in `world.rs`), as are the contacts of bodies that can neither move nor hunt.
+- **One pass for life events.** Who is ready to breed, dead, or carrying something that is, is found in a single pass over the organisms (`LifeEvents`).
 - **No per-tick allocation** in the hot paths. Scratch buffers are reused.
 - **rayon** for think/act and light propagation.
 - **Counting sort** grid rebuild. `swap_remove` for deaths.
@@ -72,7 +75,7 @@ The main techniques:
 | `editor.rs` | The map editor (`--editor`). Export shows a map's file to share (`paths::export_map`, `paths::reveal`); the Import window (a drop zone and a path field, also on the New world screen) adds a `.map` file to the player's maps (`paths::import_map`) |
 | `genome_editor.rs` | The genome editor (`--genome-editor`): every gene as a slider and hex value, part-slot pickers, the organism drawn live by the renderer in a small paused world, saved as presets (`paths.rs`) |
 | `paths.rs` | Where files live: the user data folder (saves, maps, organisms, rules), the built-in config and maps |
-| `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar with Overview / Body / Chemistry / Genome tabs), species list, charts, event ticker, field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
+| `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar: vitals as dials, a wheel of its drives, its diet and tiles that unfold in `inspector/dashboard.rs`, and small cards with drawings in `inspector/cards.rs`), species list, charts, event ticker, Acts of God (`acts.rs`, with the organism maker in `create.rs`, which shares the genome editor's sliders), field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
 
 The viewer interpolates organism positions between ticks, so motion stays smooth at any speed.
 

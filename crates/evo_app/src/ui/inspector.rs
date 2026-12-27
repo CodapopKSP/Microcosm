@@ -1,10 +1,16 @@
-//! Organism inspector: a card beside the toolbar with the organism's name and actions, and
-//! tabs for an overview (vitals, stats, diet), its body plan, its chemistry and its genome.
+//! Organism inspector: a card beside the toolbar with the organism's name and actions, and what
+//! it is and does (`inspector/dashboard.rs`): dials, drives, diet, and tiles that unfold.
+
+mod cards;
+mod dashboard;
+
+use dashboard::CORAL;
+pub use dashboard::Topic;
 
 use bevy_egui::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, vec2};
 use evo_core::genome::{CHROMOSOMES, gene_code, gene_info};
 use evo_core::parts::{self, BodyShape};
-use evo_core::traits::{describe_gene, describe_slot, format_game_duration};
+use evo_core::traits::{describe_gene, describe_slot};
 use evo_core::{Organism, World};
 
 use super::hud::{self, ACCENT, CARD_FILL, MUTED, TEXT, round_button};
@@ -17,22 +23,6 @@ pub const WIDTH: f32 = 380.0;
 const MUTATED: Color32 = Color32::from_rgb(255, 170, 60);
 const TRACK: Color32 = Color32::from_rgba_premultiplied(14, 16, 18, 18);
 const DANGER: Color32 = Color32::from_rgb(235, 105, 95);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    Overview,
-    Body,
-    Chemistry,
-    Genome,
-}
-
-const TABS: [(Tab, &str); 4] = [
-    (Tab::Overview, "Overview"),
-    (Tab::Body, "Body"),
-    (Tab::Chemistry, "Chemistry"),
-    (Tab::Genome, "Genome"),
-];
 
 /// What the viewer asked for from the inspector.
 pub enum Action {
@@ -237,21 +227,16 @@ fn bullet(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) {
     });
 }
 
-/// The tab bar: one rounded track with the open tab lit.
-fn tabs(ui: &mut egui::Ui, tab: &mut Tab) {
-    hud::tab_bar(ui, tab, &TABS);
-}
-
 // ---- The card ----
 
-/// Show the inspector for organism `id` inside `rect`.
+/// Show the inspector for organism `id` inside `rect`, with the tile `open` unfolded.
 pub fn show(
     ctx: &egui::Context,
     rect: Rect,
     world: &World,
     id: u64,
     selection: &mut Selection,
-    tab: &mut Tab,
+    open: &mut Option<Topic>,
 ) -> Option<Action> {
     let mut action = None;
     egui::Area::new(egui::Id::new("inspector"))
@@ -269,7 +254,7 @@ pub fn show(
                 };
                 action = header(ui, world, o, selection);
                 ui.add_space(8.0);
-                tabs(ui, tab);
+                dashboard::gauges(ui, world, o);
                 ui.add_space(4.0);
                 // Down to the bottom of the card's space, less its margin.
                 let room = rect.bottom() - ui.cursor().top() - 10.0;
@@ -278,12 +263,7 @@ pub fn show(
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.set_width(inner_w - 10.0);
-                        match tab {
-                            Tab::Overview => overview(ui, world, o, selection),
-                            Tab::Body => body(ui, world, o),
-                            Tab::Chemistry => chemistry(ui, world, o),
-                            Tab::Genome => genome(ui, world, o),
-                        }
+                        dashboard::show(ui, world, o, selection, open);
                         ui.add_space(4.0);
                     });
             });
@@ -314,10 +294,23 @@ fn header(
     o: &Organism,
     selection: &mut Selection,
 ) -> Option<Action> {
+    title_row(ui, world, o, selection);
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        chip(ui, o.activity.label(), None);
+        let diet = o.traits.main_diet();
+        chip(ui, DIET_NAMES[diet], Some(diet_color(diet)));
+        chip(ui, if o.is_adult() { "Adult" } else { "Juvenile" }, None);
+    });
+    ui.add_space(6.0);
+    actions(ui, world, o, selection)
+}
+
+/// Its colour, species, number and generation, and the button that closes the card.
+fn title_row(ui: &mut egui::Ui, world: &World, o: &Organism, selection: &mut Selection) {
     let t = &o.traits;
-    let species = world.species.get(o.species);
     let title = species_title(world, o.species);
-    let mut action = None;
     ui.horizontal(|ui| {
         // The body colour, as a cell.
         let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
@@ -353,15 +346,17 @@ fn header(
             }
         });
     });
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-        chip(ui, o.activity.label(), None);
-        let diet = t.main_diet();
-        chip(ui, DIET_NAMES[diet], Some(diet_color(diet)));
-        chip(ui, if o.is_adult() { "Adult" } else { "Juvenile" }, None);
-    });
-    ui.add_space(6.0);
+}
+
+/// The buttons: follow it, highlight its species, sketch it in the notebook.
+fn actions(
+    ui: &mut egui::Ui,
+    world: &World,
+    o: &Organism,
+    selection: &mut Selection,
+) -> Option<Action> {
+    let species = world.species.get(o.species);
+    let mut action = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         if pill(
@@ -386,6 +381,7 @@ fn header(
                 .clicked()
             {
                 selection.species = if on { None } else { Some(s.id) };
+                selection.reveal_species = !on;
             }
         }
         // A species' entry holds only so many sketches: once it's full, the rest of the
@@ -556,92 +552,8 @@ fn symbiosis(ui: &mut egui::Ui, world: &World, o: &Organism, selection: &mut Sel
     }
 }
 
-fn overview(ui: &mut egui::Ui, world: &World, o: &Organism, selection: &mut Selection) {
-    let t = &o.traits;
-    let tc = &world.config.time;
-    section(ui, "Vitals");
-    meter(
-        ui,
-        "Energy",
-        o.energy / o.max_energy().max(1e-6),
-        &format!("{:.2} / {:.2}", o.energy, o.max_energy()),
-        Color32::from_rgb(225, 190, 80),
-    );
-    meter(
-        ui,
-        "Health",
-        o.hp / o.max_hp().max(1e-6),
-        &format!("{:.2} / {:.2}", o.hp, o.max_hp()),
-        Color32::from_rgb(220, 95, 95),
-    );
-    meter(
-        ui,
-        "Growth",
-        o.mass / t.adult_mass,
-        &format!("radius {:.1} / {:.1}", o.radius, t.adult_radius),
-        Color32::from_rgb(95, 165, 225),
-    );
-    let max_n = o.max_nutrients(&world.config).max(1e-6);
-    meter(
-        ui,
-        "Nutrients",
-        o.nutrients / max_n,
-        &format!("{:.2} / {:.2}", o.nutrients, max_n),
-        Color32::from_rgb(105, 195, 115),
-    );
-    meter(
-        ui,
-        "Age",
-        o.age / t.lifespan,
-        &format!(
-            "{} / {}",
-            format_game_duration(o.age, tc),
-            format_game_duration(t.lifespan, tc)
-        ),
-        Color32::from_rgb(150, 150, 195),
-    );
-
-    section(ui, "Now");
-    stats(
-        ui,
-        "inspector_stats",
-        &[
-            ("Gaining", format!("{:.3}/s", o.gain_rate)),
-            ("Spending", format!("{:.3}/s", o.cost_rate)),
-            ("Water", format!("{:.1} °C", o.temperature)),
-            (
-                "Comfort",
-                format!("{:.0} ± {:.0} °C", t.temp_pref, t.temp_tol),
-            ),
-            (
-                "Depth",
-                format!("{:.0}", world.sea_level() - o.pos.y),
-            ),
-            ("Upkeep", format!("×{:.2}", t.upkeep)),
-            ("Offspring", o.offspring.to_string()),
-            ("Kills", o.kills.to_string()),
-        ],
-    );
-    symbiosis(ui, world, o, selection);
-
-    section(ui, "Diet");
-    let caps = [t.photo, t.chemo, t.scavenge, t.hunt];
-    let names = ["Sunlight", "Minerals", "Dead matter", "Prey"];
-    for (i, cap) in caps.iter().enumerate() {
-        meter(
-            ui,
-            names[i],
-            *cap,
-            &format!("{:.0}%", cap * 100.0),
-            diet_color(i),
-        );
-    }
-}
-
 pub(crate) fn body(ui: &mut egui::Ui, world: &World, o: &Organism) {
     let t = &o.traits;
-    let shape = BodyShape::from_genome(&o.genome);
-    let list = parts::decode_parts(&o.genome);
     let aspect = 1.0 + 3.0 * t.elongation;
     let form = if aspect < 1.15 {
         "Round".to_string()
@@ -662,6 +574,18 @@ pub(crate) fn body(ui: &mut egui::Ui, world: &World, o: &Organism) {
     ui.label(RichText::new(format!("{form} body{segments}, with {count}.")).size(12.5));
 
     section(ui, "Parts");
+    part_list(ui, o);
+
+    section(ui, "Abilities");
+    for (_, line) in abilities(world, o) {
+        bullet(ui, line, ACCENT.gamma_multiply(0.8));
+    }
+}
+
+/// Each kind of part on its body, in words.
+fn part_list(ui: &mut egui::Ui, o: &Organism) {
+    let shape = BodyShape::from_genome(&o.genome);
+    let list = parts::decode_parts(&o.genome);
     if list.is_empty() {
         ui.label(
             RichText::new("No body parts: it drifts, sensing only what's right around it.")
@@ -685,17 +609,23 @@ pub(crate) fn body(ui: &mut egui::Ui, world: &World, o: &Organism) {
                 .on_hover_text(p.kind.role());
         });
     }
+}
 
-    section(ui, "Abilities");
-    for line in abilities(world, o) {
-        bullet(ui, line, ACCENT.gamma_multiply(0.8));
-    }
+/// What an ability is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum For {
+    Moving,
+    Sensing,
+    Feeding,
+    Defence,
+    /// Living inside others, or having others inside.
+    Company,
 }
 
 /// What its body lets it do, one line each.
-fn abilities(world: &World, o: &Organism) -> Vec<String> {
+fn abilities(world: &World, o: &Organism) -> Vec<(For, String)> {
     let t = &o.traits;
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<(For, String)> = Vec::new();
     // Organs only allow movement in some directions relative to the body.
     let directions = |at: &dyn Fn(f32) -> f32| {
         let pi = std::f32::consts::PI;
@@ -711,34 +641,34 @@ fn abilities(world: &World, o: &Organism) -> Vec<String> {
         format!("{} u/s", v.join(", "))
     };
     if t.speed_coeff > 0.0 {
-        out.push(format!("Swims {}", directions(&|a| t.swim_toward(a))));
+        out.push((For::Moving, format!("Swims {}", directions(&|a| t.swim_toward(a)))));
     }
     if t.crawl_coeff > 0.0 {
-        out.push(format!(
+        out.push((For::Moving, format!(
             "Walks on rock {}",
             directions(&|a| t.crawl_toward(a))
-        ));
+        )));
     }
     if t.turn_rate > 0.0 {
-        out.push(format!("Turns {:.0}°/s", t.turn_rate.to_degrees()));
+        out.push((For::Moving, format!("Turns {:.0}°/s", t.turn_rate.to_degrees())));
     } else if t.walk_turn > 0.0 {
-        out.push(format!(
+        out.push((For::Moving, format!(
             "Turns {:.0}°/s while walking",
             t.walk_turn.to_degrees()
-        ));
+        )));
     } else if t.is_motile() {
-        out.push("Can't turn".into());
+        out.push((For::Moving, "Can't turn".into()));
     }
     if t.anchor > 0.0 {
-        out.push(if o.latch.is_some() {
+        out.push((For::Moving, if o.latch.is_some() {
             "Latched onto a bigger organism".into()
         } else if o.anchored {
             "Anchored to rock".into()
         } else {
             "Anchors to rock, or to much bigger organisms, when it touches them".into()
-        });
+        }));
     } else if t.grip > 0.05 {
-        out.push(format!("Grips rock ({:.0}%)", t.grip * 100.0));
+        out.push((For::Moving, format!("Grips rock ({:.0}%)", t.grip * 100.0)));
     }
     let cap = world.config.genes.sense_cap;
     let widened = |n: u8, one: &str, many: &str| match n {
@@ -747,31 +677,31 @@ fn abilities(world: &World, o: &Organism) -> Vec<String> {
         n => format!(", widened by {n} {many}"),
     };
     // (The rings are drawn by `draw_overlays` in render/mod.rs.)
-    out.push(format!(
+    out.push((For::Sensing, format!(
         "Sees light, creatures and carcasses {:.0} u around (blue ring){}",
         (t.sight_radii * o.radius).min(cap),
         widened(t.eye_count, "eye", "eyes"),
-    ));
-    out.push(format!(
+    )));
+    out.push((For::Sensing, format!(
         "Smells chemicals and feels temperature {:.0} u around (dashed orange ring){}",
         (t.smell_radii * o.radius).min(cap),
         widened(t.antenna_count, "antenna", "antennae"),
-    ));
+    )));
     if t.grasp_count > 0 {
         let reach = t.grasps[..t.grasp_count as usize]
             .iter()
             .map(|z| z.radius)
             .fold(0.0, f32::max);
-        out.push(format!(
+        out.push((For::Feeding, format!(
             "Tentacles grab within {:.0} u and pull to the mouth",
             reach * o.radius
-        ));
+        )));
     }
     if t.light_span > 1.01 {
-        out.push(format!("Catches light ×{:.1} wide", t.light_span));
+        out.push((For::Feeding, format!("Catches light ×{:.1} wide", t.light_span)));
     }
     if t.filter > 0.01 {
-        out.push(format!("Filters marine snow ×{:.1}", 1.0 + t.filter));
+        out.push((For::Feeding, format!("Filters marine snow ×{:.1}", 1.0 + t.filter)));
     }
     // Plates and spines guard the side they're on.
     let sides = |v: &[f32; 4], scale: f32| {
@@ -789,32 +719,32 @@ fn abilities(world: &World, o: &Organism) -> Vec<String> {
         }
     };
     if t.armor > 0.01 {
-        out.push(format!(
+        out.push((For::Defence, format!(
             "Shell blocks {}",
             sides(&t.armor_sides, world.config.feeding.armor_protection)
-        ));
+        )));
     }
     if t.spikes > 0.01 {
-        out.push(format!(
+        out.push((For::Defence, format!(
             "Spines hurt attackers: {}",
             sides(&t.spikes_sides, 1.0)
-        ));
+        )));
     }
     if t.jaws > 0.01 {
-        out.push(format!("Bite ×{:.1}", 0.2 + 1.8 * t.jaws));
+        out.push((For::Feeding, format!("Bite ×{:.1}", 0.2 + 1.8 * t.jaws)));
     }
     if t.lure > 0.01 {
-        out.push(format!("Glowing lure ({:.0}%)", t.lure * 100.0));
+        out.push((For::Feeding, format!("Glowing lure ({:.0}%)", t.lure * 100.0)));
     }
     let survive = world.config.symbiosis.survival * t.resist_digestion;
     if survive >= 0.01 {
-        out.push(format!(
+        out.push((For::Company, format!(
             "Survives {:.0}% of swallowings, to live inside the hunter",
             survive * 100.0
-        ));
+        )));
     }
     if t.digest > 0.02 {
-        out.push(format!("Digests what lives inside it ({:.0}%)", t.digest * 100.0));
+        out.push((For::Company, format!("Digests what lives inside it ({:.0}%)", t.digest * 100.0)));
     }
     out
 }

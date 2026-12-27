@@ -109,7 +109,11 @@ pub fn show(
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let w = inner_w - 10.0;
-                        for s in living.iter().take(200) {
+                        for (i, s) in living.iter().enumerate() {
+                            // The most numerous, and the highlighted one however rare.
+                            if i >= 200 && selection.species != Some(s.id) {
+                                continue;
+                            }
                             row(ui, world, s, w, total, selection, cam);
                         }
                     });
@@ -132,6 +136,9 @@ fn row(
     let selected = selection.species == Some(s.id);
     let (r, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
     crate::ui_sfx::silent(&response);
+    if selected && selection.reveal_species {
+        response.scroll_to_me(Some(egui::Align::Center));
+    }
     let p = ui.painter();
     let hovered = response.hovered();
     // Background: lit when highlighted on the map.

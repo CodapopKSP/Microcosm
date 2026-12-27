@@ -999,22 +999,44 @@ impl Environment {
         self.any_glow = false;
         let pc = &config.parts;
         let brightness = pc.lure_brightness * config.light.surface_intensity;
-        for (pos, lure) in lures {
-            self.any_glow = true;
-            let radius = (pc.lure_radius * lure).max(self.glow.cell);
-            let inv = 1.0 / radius;
-            let glow = &mut self.glow;
-            let (x0, y0) = glow.coords(pos - Vec2::splat(radius));
-            let (x1, y1) = glow.coords(pos + Vec2::splat(radius));
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    let c = Vec2::new((x as f32 + 0.5) * glow.cell, (y as f32 + 0.5) * glow.cell);
-                    let t = (1.0 - c.distance(pos) * inv).max(0.0);
-                    let i = glow.index(x, y);
-                    glow.data[i] += brightness * lure * t * t;
-                }
+        let lures: Vec<(Vec2, f32)> = lures.collect();
+        if lures.is_empty() {
+            return;
+        }
+        self.any_glow = true;
+        // In parallel by rows, each adding the lures that reach it in the same order.
+        let (nx, cell) = (self.glow.nx, self.glow.cell);
+        let mut data = std::mem::take(&mut self.glow.data);
+        let glow = &self.glow;
+        let mut by_row: Vec<Vec<u32>> = vec![Vec::new(); glow.ny];
+        for (k, &(pos, lure)) in lures.iter().enumerate() {
+            let radius = Vec2::splat((pc.lure_radius * lure).max(cell));
+            let (_, y0) = glow.coords(pos - radius);
+            let (_, y1) = glow.coords(pos + radius);
+            for row in &mut by_row[y0..=y1] {
+                row.push(k as u32);
             }
         }
+        data.par_chunks_mut(nx)
+            .zip(by_row.par_iter())
+            .enumerate()
+            .with_max_len(1)
+            .for_each(|(y, (row, reaching))| {
+                let cy = (y as f32 + 0.5) * cell;
+                for &k in reaching {
+                    let (pos, lure) = lures[k as usize];
+                    let radius = (pc.lure_radius * lure).max(cell);
+                    let (x0, _) = glow.coords(pos - Vec2::splat(radius));
+                    let (x1, _) = glow.coords(pos + Vec2::splat(radius));
+                    let inv = 1.0 / radius;
+                    for (x, v) in (x0..).zip(&mut row[x0..=x1]) {
+                        let c = Vec2::new((x as f32 + 0.5) * cell, cy);
+                        let t = (1.0 - c.distance(pos) * inv).max(0.0);
+                        *v += brightness * lure * t * t;
+                    }
+                }
+            });
+        self.glow.data = data;
     }
 
     fn update_temperature(&mut self, config: &Config) {

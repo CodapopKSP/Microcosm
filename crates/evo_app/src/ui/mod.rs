@@ -3,6 +3,7 @@
 
 pub(crate) mod acts;
 mod charts;
+mod create;
 pub(crate) mod god;
 pub(crate) mod hud;
 pub(crate) mod inspector;
@@ -71,7 +72,8 @@ pub struct UiState {
     pub ticker_expanded: bool,
     pub show_notebook: bool,
     notebook: notebook::NotebookState,
-    inspector_tab: inspector::Tab,
+    /// The inspector's unfolded tile (kept from one organism to the next).
+    inspector_tile: Option<inspector::Topic>,
     /// A short message in the corner (e.g. "recorded in the notebook") and when it appeared.
     pub toast: Option<(String, std::time::Instant)>,
     history_filter: [bool; 4],
@@ -108,7 +110,7 @@ impl Default for UiState {
             ticker_expanded: false,
             show_notebook: false,
             notebook: Default::default(),
-            inspector_tab: Default::default(),
+            inspector_tile: None,
             toast: None,
             history_filter: [true; 4],
             show_senses: true,
@@ -372,6 +374,8 @@ fn draw_ui(
             ui_state.show_species = false;
         }
     }
+    // (Only a list that's open now jumps to it.)
+    selection.reveal_species = false;
 
     let mut record = None;
     if let (Some(id), Some(rect)) = (selection.organism, inspector_rect) {
@@ -381,7 +385,7 @@ fn draw_ui(
             &sim.world,
             id,
             &mut selection,
-            &mut ui_state.inspector_tab,
+            &mut ui_state.inspector_tile,
         ) {
             Some(inspector::Action::Record) => record = Some(id),
             Some(inspector::Action::OpenNotebook) => {
