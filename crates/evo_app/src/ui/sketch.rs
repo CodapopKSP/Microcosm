@@ -160,6 +160,14 @@ impl<'a> Pencil<'a> {
         }
     }
 
+    /// Solid dark paint over a body-local polygon (convex), with a wash on top for its texture.
+    fn fill_dark(&mut self, pts: &[Vec2], color: Color32) {
+        let screen: Vec<Pos2> = pts.iter().map(|&p| self.to_screen(p)).collect();
+        let solid = color.gamma_multiply(0.75 * self.weight);
+        self.painter.add(Shape::convex_polygon(screen, solid, Stroke::NONE));
+        self.wash_polygon(pts, color, 0.8);
+    }
+
     fn wash_polygon(&mut self, pts: &[Vec2], color: Color32, strength: f32) {
         let screen: Vec<Pos2> = pts.iter().map(|&p| self.to_screen(p)).collect();
         let bounds = Rect::from_points(&screen);
@@ -169,8 +177,8 @@ impl<'a> Pencil<'a> {
     }
 
     /// A watercolour wash over `bounds` (screen), as much paint as `cover` says (body-local
-    /// point → 0..1): translucent, a little blotchy, darker where it pooled at the edges as it
-    /// dried, and drifting a pixel or so off the pencil line.
+    /// point → 0..1): translucent, blotchy, with a broad dark border where it pooled at the edges
+    /// as it dried, and drifting a pixel or so off the pencil line.
     fn wash(&mut self, bounds: Rect, color: Color32, strength: f32, cover: &dyn Fn(Vec2) -> f32) {
         let bounds = bounds.expand(2.0);
         if !bounds.is_positive() {
@@ -203,7 +211,8 @@ impl<'a> Pencil<'a> {
                     - sum[j * (nx + 1) + i];
             }
         }
-        let r = ((2.5 / cell).round() as usize).max(1);
+        let r = ((3.5 / cell).round() as usize).max(1);
+        let pooled = deeper(color, 0.78);
         let mut mesh = egui::Mesh::default();
         for j in 0..ny {
             for i in 0..nx {
@@ -214,13 +223,15 @@ impl<'a> Pencil<'a> {
                     - sum[j1 * (nx + 1) + i0]
                     + sum[j0 * (nx + 1) + i0];
                 let average = total / ((i1 - i0) * (j1 - j0)) as f32;
-                let edge = ((paint[k] - average) * 2.2).clamp(0.0, 1.0);
+                let edge = ((paint[k] - average) * 2.6).clamp(0.0, 1.0);
                 let rel = at(i, j) - self.origin;
                 let blotch = 0.85
+                    + 0.12 * (rel.x * 0.045 + phase[3]).sin() * (rel.y * 0.05 + phase[2]).cos()
                     + 0.15 * (rel.x * 0.11 + phase[2]).sin() * (rel.y * 0.13 + phase[3]).sin()
                     + 0.1 * (hash(i as f32 + grain_seed, j as f32) - 0.5);
-                let alpha = paint[k] * strength * self.weight * (0.7 * blotch + 0.5 * edge);
-                mesh.colored_vertex(at(i, j), color.gamma_multiply(alpha.clamp(0.0, 1.0)));
+                let alpha = paint[k] * strength * self.weight * (0.74 * blotch + 0.5 * edge);
+                let paint_color = color.lerp_to_gamma(pooled, edge);
+                mesh.colored_vertex(at(i, j), paint_color.gamma_multiply(alpha.clamp(0.0, 1.0)));
             }
         }
         for j in 0..ny - 1 {
@@ -329,6 +340,13 @@ impl<'a> Pencil<'a> {
             let outline: Vec<Vec2> = a.iter().chain(b.iter().rev()).copied().collect();
             self.wash_polygon(&outline, color, 0.8);
         }
+        // A painted border under the pencil lines, on limbs broad enough for one.
+        if let Some(color) = self.tint {
+            let border = (widest * 0.45).min(line_w * 1.9);
+            for edge in [&a, &b] {
+                self.path_colored(edge, border, 0.7, deeper(color, 0.6));
+            }
+        }
         self.path(&a, line_w, darkness);
         self.path(&b, line_w, darkness);
         // Close the end.
@@ -338,6 +356,15 @@ impl<'a> Pencil<'a> {
             darkness * 0.8,
         );
     }
+}
+
+/// The same paint laid on thicker: darker (by `k`, 1 = unchanged) and richer.
+fn deeper(color: Color32, k: f32) -> Color32 {
+    let c = [color.r(), color.g(), color.b()].map(|c| c as f32 / 255.0);
+    let most = c.iter().copied().fold(1e-3, f32::max);
+    // The weaker channels darken more, which keeps it from going grey.
+    let [r, g, b] = c.map(|c| (c * k * (0.75 + 0.25 * c / most) * 255.0) as u8);
+    Color32::from_rgb(r, g, b)
 }
 
 fn polar(angle: f32) -> Vec2 {
@@ -610,7 +637,7 @@ pub fn draw_specimen(
     pen.scale = scale;
     let mid = bounds.center();
     pen.origin = rect.center() - vec2(mid.x, -mid.y) * scale;
-    let line_w = (scale * 0.03).clamp(0.9, 1.7);
+    let line_w = (scale * 0.03).clamp(1.0, 1.8);
 
     // Parts behind the body first, as the game draws them.
     for inst in &instances {
@@ -632,47 +659,42 @@ pub fn draw_specimen(
         pen.to_screen(vec2(shape.nose().max(hl) * 1.2, -hw * 1.3)),
     );
     let tint = super::color32(t.color);
-    pen.wash(screen_bounds, tint, 0.85, &|p| if body.inside(p) { 1.0 } else { 0.0 });
-    organelles(&mut pen, &body, t, organism_seed, screen_bounds);
-    pattern(&mut pen, &body, t, line_w, screen_bounds);
-    // Lit centre, darker rim (per bead), in graphite.
-    let rim = |p: Vec2| -> f32 {
+    pen.wash(screen_bounds, tint, 1.0, &|p| if body.inside(p) { 1.0 } else { 0.0 });
+    // A second, deeper glaze toward the rim (per bead) and underneath, leaving the middle lit.
+    let glaze = |p: Vec2| -> f32 {
         let d = body.distance(p);
         if d > 1.0 {
             return 0.0;
         }
-        let lower = (-p.y / hw).max(0.0) * 0.25;
-        (smoothstep(0.55, 1.0, d) * 0.8 + lower * smoothstep(0.2, 1.0, d)).max(0.0)
+        smoothstep(0.45, 1.0, d) * (0.75 + 0.25 * (-p.y / hw).clamp(-1.0, 1.0))
     };
+    pen.wash(screen_bounds, deeper(tint, 0.8), 0.45, &glaze);
+    organelles(&mut pen, &body, t, organism_seed, screen_bounds);
+    pattern(&mut pen, &body, t, organism_seed, line_w, screen_bounds);
+    // A little pencil shading in the shadow of the rim.
     pen.hatch(
         screen_bounds,
         0.8,
-        (scale * 0.065).clamp(1.8, 3.2),
+        (scale * 0.08).clamp(2.4, 4.0),
         GRAPHITE,
-        0.3,
-        &rim,
+        0.1,
+        &|p| (glaze(p) - 0.45).max(0.0),
     );
-    pen.hatch(
-        screen_bounds,
-        -0.75,
-        (scale * 0.08).clamp(2.2, 3.8),
-        GRAPHITE,
-        0.2,
-        &|p| (rim(p) - 0.5).max(0.0),
-    );
-    nucleus(&mut pen, &body, organism_seed, line_w);
-    mouth(&mut pen, &body, t, line_w);
+    nucleus(&mut pen, &body, tint, organism_seed, line_w);
     for (k, c) in subject.inside.iter().enumerate() {
         inclusion(&mut pen, c, k, &body.shape, line_w);
     }
-    // Membrane: the outline, and a faint inner line just inside it.
+    // Membrane: the outline.
+    // A broad painted border under the pencil line.
+    let border = deeper(tint, 0.55);
     for o in &outlines {
+        let mut around = o.clone();
+        around.push(o[0]);
+        pen.path_colored(&around, line_w * 2.8, 0.85, border);
         pen.closed(o, line_w * 1.2, 0.95);
     }
-    if body.shape.segments <= 1 {
-        let inner: Vec<Vec2> = outlines[0].iter().map(|&p| p * 0.93).collect();
-        pen.closed(&inner, line_w * 0.5, 0.25);
-    }
+    // The mouth opens through the membrane.
+    mouth(&mut pen, &body, t, line_w);
 
     // Toxin: the game's faint red haze, as a dotted red-pencil halo.
     if t.toxin > 0.05 {
@@ -855,7 +877,7 @@ fn inclusion(
     }
 }
 
-fn nucleus(pen: &mut Pencil, body: &Body, seed: f32, line_w: f32) {
+fn nucleus(pen: &mut Pencil, body: &Body, tint: Color32, seed: f32, line_w: f32) {
     let b = &body.shape;
     let c = vec2(-0.15, 0.1 * (seed * 20.0).sin());
     let (center, rx, ry) = if b.segments > 1 {
@@ -877,24 +899,18 @@ fn nucleus(pen: &mut Pencil, body: &Body, seed: f32, line_w: f32) {
             center + vec2(a.cos() * rx, a.sin() * ry) * (1.0 + 0.05 * (a * 3.0).sin())
         })
         .collect();
-    pen.closed(&ring, line_w * 0.8, 0.7);
     // Darker inside, as in the game.
-    let bounds = Rect::from_two_pos(
-        pen.to_screen(center - vec2(rx, ry)),
-        pen.to_screen(center + vec2(rx, ry)),
-    );
-    pen.hatch(bounds, 0.4, 1.8, GRAPHITE, 0.35, &|p| {
-        if ((p - center) / vec2(rx, ry)).length() < 0.9 {
-            0.8
-        } else {
-            0.0
-        }
-    });
+    pen.wash_polygon(&ring, deeper(tint, 0.5), 0.75);
+    pen.closed(&ring, line_w * 0.8, 0.6);
 }
 
 /// Hunters' oral groove (a pore when small) and scavengers' proboscis, at the front.
 fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
     let (hunt, scav) = (t.hunt, t.scavenge);
+    // The dark inside, and the fold of membrane round it.
+    let skin = super::color32(t.color);
+    let gullet = deeper(skin, 0.16).lerp_to_gamma(Color32::from_rgb(48, 14, 24), 0.6);
+    let lip = deeper(skin, 0.5);
     if hunt > 0.04 {
         if hunt < 0.35 {
             // Cytostome: a small dark oval near the front edge.
@@ -906,36 +922,30 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
                     body.denorm(c + vec2(a.cos() * rx, a.sin() * ry))
                 })
                 .collect();
-            pen.closed(&ring, line_w * 0.8, 0.8);
+            pen.fill_dark(&ring, gullet);
+            pen.closed(&ring, line_w, 0.85);
         }
         if hunt > 0.25 {
             // Oral groove: a funnel from the front edge into the cell.
             let half = 0.08 + 0.26 * hunt;
             let depth = 0.3 + 0.3 * hunt;
-            for sign in [1.0f32, -1.0] {
-                let edge: Vec<Vec2> = (0..=10)
+            let wall = |sign: f32| -> Vec<Vec2> {
+                (0..=14)
                     .map(|i| {
-                        let u = depth * i as f32 / 10.0;
+                        // (Closer together at the tip, where it curves most.)
+                        let u = depth * (1.0 - (1.0 - i as f32 / 14.0).powi(2));
                         let w = half * (1.0 - u / depth).max(0.0).sqrt();
-                        body.denorm(vec2(1.02 - u, w * sign))
+                        body.denorm(vec2(1.03 - u, w * sign))
                     })
-                    .collect();
-                pen.path(&edge, line_w, 0.9);
+                    .collect()
+            };
+            let (upper, lower) = (wall(1.0), wall(-1.0));
+            let opening: Vec<Vec2> = upper.iter().chain(lower.iter().rev()).copied().collect();
+            pen.fill_dark(&opening, gullet);
+            for edge in [&upper, &lower] {
+                pen.path_colored(edge, line_w * 2.0, 0.8, lip);
+                pen.path(edge, line_w, 0.9);
             }
-            // The gullet is dark.
-            let tip = body.denorm(vec2(1.0 - depth, 0.0));
-            let a = body.denorm(vec2(1.0, half * 0.8));
-            let b = body.denorm(vec2(1.0, -half * 0.8));
-            let bounds = Rect::from_two_pos(pen.to_screen(a), pen.to_screen(b))
-                .union(Rect::from_center_size(pen.to_screen(tip), vec2(2.0, 2.0)));
-            let (tri_a, tri_b, tri_c) = (a, b, tip);
-            pen.hatch(bounds.expand(2.0), 1.2, 1.6, GRAPHITE, 0.6, &|p| {
-                if in_triangle(p, tri_a, tri_b, tri_c) {
-                    1.0
-                } else {
-                    0.0
-                }
-            });
         }
     }
     if scav > 0.12 && hunt < 0.3 {
@@ -948,6 +958,9 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
             let tube = [vec2(x0, rr), vec2(x1, rr), vec2(x1, -rr), vec2(x0, -rr)];
             pen.blank(&tube);
             pen.wash_polygon(&tube, srgb(base_linear(t) * 1.35 + Vec3::splat(0.08)), 0.7);
+            for y in [rr, -rr] {
+                pen.path_colored(&[vec2(x0, y), vec2(x1, y)], line_w * 1.8, 0.75, lip);
+            }
             pen.path(&[vec2(x0, rr), vec2(x1, rr)], line_w, 0.9);
             pen.path(&[vec2(x0, -rr), vec2(x1, -rr)], line_w, 0.9);
             // Rings along the tube, and the opening.
@@ -959,7 +972,7 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
             pen.dot(
                 vec2(x1, 0.0),
                 rr * 0.6,
-                GRAPHITE.gamma_multiply(0.85 * pen.weight),
+                gullet.gamma_multiply(pen.weight),
             );
             if scav > 0.35 {
                 for k in 0..5 {
@@ -980,71 +993,75 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
             pen.dot(
                 body.denorm(vec2(0.9, 0.0)),
                 0.08 * body.shape.half_width,
-                GRAPHITE.gamma_multiply(0.8),
+                gullet.gamma_multiply(pen.weight),
             );
         }
     }
 }
 
-fn in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
-    let cross = |u: Vec2, v: Vec2| u.x * v.y - u.y * v.x;
-    let (d1, d2, d3) = (
-        cross(b - a, p - a),
-        cross(c - b, p - b),
-        cross(a - c, p - c),
-    );
-    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    !(neg && pos)
+/// How strongly stripes or rings mark a point of the body (0..1): the shader's `markings`.
+fn marking(gene: u8, body: &Body, p: Vec2, seed: f32) -> f32 {
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let fine = (gene & 63) as f32 / 63.0;
+    let q = body.norm(p);
+    if gene >> 6 == 2 {
+        let k = mix(6.0, 13.0, fine);
+        let v = q.y;
+        let wander = 0.55 * (v * 2.9 + p.x * 1.7 + seed * 20.0).sin()
+            + 0.35 * (v * 6.1 - p.x * 2.3 + seed * 41.0).sin();
+        let band = ((p.x + 0.2 * v * v) * k + wander + seed * 9.0).sin();
+        let flank = (v + 0.12 * (p.x * 3.1 + seed * 17.0).sin()).abs();
+        let taper = mix(0.72, -0.1, smoothstep(0.0, 0.75, flank));
+        smoothstep(taper - 0.24, taper + 0.24, band)
+    } else {
+        let nucleus = vec2(-0.15, 0.1 * (seed * 20.0).sin());
+        let r = if body.shape.segments > 1 {
+            body.distance(p)
+        } else {
+            (q - nucleus * (1.0 - q.length().min(1.0))).length()
+        };
+        let a = q.y.atan2(q.x);
+        let uneven = 0.045 * (a * 2.0 + r * 2.0 + seed * 23.0).sin()
+            + 0.022 * (a * 5.0 - r * 3.0 + seed * 37.0).sin();
+        let out = r + uneven * smoothstep(0.1, 0.5, r);
+        let band = (out * (0.65 + 0.35 * out) * mix(2.0, 5.5, fine) * TAU - 1.2).sin();
+        let strength = 0.78 + 0.22 * (a * 2.0 + r * 9.0 + seed * 29.0).sin();
+        smoothstep(-0.15, 0.65, band) * strength
+    }
 }
 
-/// Spots, stripes or rings, as the shader lays them out.
-fn pattern(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32, bounds: Rect) {
-    let style = t.pattern >> 6;
-    let scale = 2.0 + (t.pattern & 63) as f32 / 10.0;
-    let ext = vec2(body.shape.half_length, body.shape.half_width) * 1.1;
-    let dark = super::color32(t.color).gamma_multiply(0.55);
-    match style {
+/// Spots, stripes or rings, as the shader lays them out (see `markings` there), in washes of a
+/// deeper shade of its colour.
+fn pattern(pen: &mut Pencil, body: &Body, t: &Traits, seed: f32, line_w: f32, bounds: Rect) {
+    let dark = deeper(super::color32(t.color), 0.68);
+    // Fading out under the membrane.
+    let under = |d: f32| 1.0 - 0.75 * smoothstep(0.78, 1.0, d);
+    match t.pattern >> 6 {
         1 => {
-            for p in grid_dots(scale, 13.0, ext) {
-                if body.distance(p) < 0.85 {
-                    pen.dot(p, 0.35 * 0.8 / scale, dark.gamma_multiply(0.7 * pen.weight));
-                    pen.circle(p, 0.35 * 0.8 / scale, line_w * 0.5, 0.4);
+            let scale = 1.7 + 3.3 * (t.pattern & 63) as f32 / 63.0;
+            let ext = vec2(body.shape.half_length, body.shape.half_width) * 1.1;
+            let (nx, ny) = ((ext.x * scale).ceil() as i32 + 1, (ext.y * scale).ceil() as i32 + 1);
+            for j in -ny..=ny {
+                for i in -nx..=nx {
+                    let c = vec2(i as f32, j as f32);
+                    let random = |k: f32| {
+                        let s = seed * 13.0 + k;
+                        hash(c.x + s, c.y + s)
+                    };
+                    let p = (c + Vec2::splat(0.2) + 0.6 * vec2(random(0.0), random(17.0))) / scale;
+                    let r = (0.17 + 0.2 * random(31.0)) / scale;
+                    let d = body.distance(p);
+                    if d < 0.93 {
+                        pen.dot(p, r, dark.gamma_multiply(0.6 * under(d) * pen.weight));
+                        pen.circle(p, r, line_w * 0.5, 0.4 * under(d));
+                    }
                 }
             }
         }
-        2 => {
-            // Bands across the body where sin(x · scale · 3) > 0 (darkest in the middle of
-            // each, soft at the edges, as the shader shades them), washed in the darker
-            // colour; a light pencil line marks each band's edges, kept inside the outline.
-            let f = scale * 3.0;
-            let band = |x: f32| smoothstep(-0.2, 0.2, (x * f).sin());
-            pen.wash(bounds, dark, 1.0, &|p| if body.inside(p) { band(p.x) } else { 0.0 });
-            let k0 = (-body.shape.half_length * f / PI).floor() as i32;
-            let k1 = (body.shape.nose() * f / PI).ceil() as i32;
-            for k in k0..=k1 {
-                let x = k as f32 * PI / f;
-                let w = body.shape.width_at(x) * 1.05;
-                let across: Vec<Vec2> = (0..=24)
-                    .map(|i| vec2(x, -w + 2.0 * w * i as f32 / 24.0))
-                    .collect();
-                for run in across.split(|&p| !body.inside(p)).filter(|r| r.len() > 1) {
-                    pen.path_colored(run, line_w * 0.8, 0.45, dark);
-                }
-            }
-        }
-        3 => {
-            // Concentric rings.
-            let step = TAU / (scale * 4.0);
-            let mut r = step;
-            while r < 0.95 {
-                let ring: Vec<Vec2> = (0..=36)
-                    .map(|i| body.denorm(polar(i as f32 / 36.0 * TAU) * r))
-                    .collect();
-                pen.path_colored(&ring, line_w * 1.6, 0.5, dark);
-                r += step;
-            }
-        }
+        2 | 3 => pen.wash(bounds, dark, 0.8, &|p| {
+            let d = body.distance(p);
+            if d > 1.0 { 0.0 } else { marking(t.pattern, body, p, seed) * under(d) }
+        }),
         _ => {}
     }
 }

@@ -605,7 +605,7 @@ fn part_list(ui: &mut egui::Ui, o: &Organism) {
                 FontId::monospace(11.0),
                 ACCENT,
             );
-            ui.add(egui::Label::new(RichText::new(parts::describe(p, &shape)).size(12.5)).wrap())
+            ui.add(egui::Label::new(RichText::new(parts::describe(p, &o.genome, &shape)).size(12.5)).wrap())
                 .on_hover_text(p.kind.role());
         });
     }

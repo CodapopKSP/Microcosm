@@ -4,7 +4,7 @@ members = ["crates/evo_core", "crates/evo_app"]
 default-members = ["crates/evo_app"]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 
 [workspace.dependencies]

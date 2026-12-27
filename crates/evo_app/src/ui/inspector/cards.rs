@@ -195,27 +195,27 @@ fn senses(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     p.extend(Shape::dashed_line(&circle, Stroke::new(1.8, SMELL), 3.5, 3.5));
 }
 
-/// Its health, and the shell and spines on each of its sides.
+/// The shell and spines on each of its sides, and its poison.
 fn defences(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     let t = &o.traits;
     let block = world.config.feeding.armor_protection;
     let most = |sides: &[f32; 4]| sides.iter().copied().fold(0.0, f32::max);
     let (shell, spines) = (most(&t.armor_sides) * block, most(&t.spikes_sides));
-    let mut lines = vec![Line(format!("{} HP", dashboard::compact(o.max_hp())), TEXT)];
+    let mut lines = Vec::new();
     if shell > 0.01 {
         lines.push(Line(format!("shell {}", pct(shell)), SHELL));
     }
     if spines > 0.01 {
         lines.push(Line(format!("spines {}", pct(spines)), CORAL));
     }
-    if shell <= 0.01 && spines <= 0.01 {
-        lines.push(Line("no shell or spines".into(), MUTED));
-    }
     if t.toxin >= 0.02 {
         lines.push(Line(format!("poison {}", pct(t.toxin)), POISON));
-    } else if lines.len() < 4 {
-        lines.push(Line("not poisonous".into(), MUTED));
     }
+    if lines.is_empty() {
+        lines.push(Line("None".into(), MUTED));
+    }
+    // (The first line is the card's headline.)
+    lines[0].0[..1].make_ascii_uppercase();
     let mut about = words(world, o, For::Defence);
     if t.toxin >= 0.02 {
         about.push(format!("Leaks poison ({}).", pct(t.toxin)));

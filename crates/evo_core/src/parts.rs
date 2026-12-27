@@ -317,6 +317,12 @@ pub fn decode_anchor(place: u8) -> (Anchor, f32) {
     (anchor, angle)
 }
 
+/// Whether there's a part before slot `slot` for one placed "on the previous part" to grow on.
+/// (With none, it grows on the head: see [`layout`].)
+pub fn has_previous(genome: &Genome, slot: usize) -> bool {
+    (0..slot).any(|k| PartKind::from_code(genome.0[slot_offset(k)]).is_some())
+}
+
 /// The non-empty parts of a genome, in slot order.
 pub fn decode_parts(genome: &Genome) -> Vec<Part> {
     let mut parts = Vec::with_capacity(SLOTS);
@@ -600,8 +606,8 @@ pub fn layout(parts: &[Part], body: &BodyShape, out: &mut Vec<Instance>) {
     }
 }
 
-/// Plain-English description of one part (for the inspector).
-pub fn describe(part: &Part, body: &BodyShape) -> String {
+/// Plain-English description of one part of `genome` (for the inspector).
+pub fn describe(part: &Part, genome: &Genome, body: &BodyShape) -> String {
     let a = |name: &str| {
         let vowel = name.starts_with(['a', 'e', 'i', 'o', 'u']);
         format!("{} {name}", if vowel { "an" } else { "a" })
@@ -637,7 +643,11 @@ pub fn describe(part: &Part, body: &BodyShape) -> String {
         Anchor::Segment(_) => "on the body".to_string(),
         Anchor::EverySegment if body.segments > 1 => "on every segment".to_string(),
         Anchor::EverySegment => "on the body".to_string(),
-        Anchor::OnPrevious => "on the tip of the previous part".to_string(),
+        Anchor::OnPrevious if has_previous(genome, part.slot) => {
+            "on the tip of the previous part".to_string()
+        }
+        Anchor::OnPrevious if body.segments > 1 => "on segment 1".to_string(),
+        Anchor::OnPrevious => "on the body".to_string(),
     };
     format!("{what}, size {:.0}%, {place}, {facing}", part.size * 100.0)
 }
@@ -645,6 +655,28 @@ pub fn describe(part: &Part, body: &BodyShape) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_with_none_before_it_is_said_to_be_on_the_body() {
+        let shell = PartKind::Shell.code() | 1 << 4;
+        let place = 7 << 5;
+        let said = |g: &Genome| {
+            let shape = BodyShape::from_genome(g);
+            describe(decode_parts(g).last().unwrap(), g, &shape)
+        };
+        let mut g = Genome::parse(&crate::config::Config::default().population.ancestor).unwrap();
+        for slot in 0..SLOTS {
+            g.0[slot_offset(slot)] = 0;
+        }
+        // Alone, in a later slot: there's no part to grow on, whatever slot it's in.
+        let o = slot_offset(2);
+        (g.0[o], g.0[o + 1], g.0[o + 2]) = (shell, 128, place);
+        assert!(said(&g).contains("on the body"), "{}", said(&g));
+        // Once there's a part before it, it's on that.
+        let o = slot_offset(0);
+        (g.0[o], g.0[o + 1]) = (PartKind::Stalk.code(), 128);
+        assert!(said(&g).contains("previous part"), "{}", said(&g));
+    }
 
     fn genome_with(parts: &[(u8, u8, u8)]) -> Genome {
         let mut g = Genome::parse(&crate::config::Config::default().population.ancestor).unwrap();

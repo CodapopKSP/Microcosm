@@ -302,7 +302,7 @@ Chromosome P holds eight part slots of four bytes each: **type**, **size**, **pl
 
 ![A pair of eyes from size 00 to FF.](figures/strip-eye-sizes.png)
 
-**Place.** The top three bits say where the part grows: 0 to 5 on segment 1 to 6 (counting from the head; a body with fewer segments uses its last one), 6 on every segment, 7 on the tip of the part in the previous slot. The low five bits are the angle, 0 to 31, around the attachment point.
+**Place.** The top three bits say where the part grows: 0 to 5 on segment 1 to 6 (counting from the head; a body with fewer segments uses its last one), 6 on every segment, 7 on the tip of the part before it (the nearest earlier slot that has one; with none, on segment 1). The low five bits are the angle, 0 to 31, around the attachment point.
 
 ![Placement angles around a body facing right. 0 is straight ahead, 16 straight back. A mirrored pair at angle a also has a copy at −a; a ring spreads its copies evenly starting from a.](figures/diagram-placement.svg)
 

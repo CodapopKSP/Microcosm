@@ -736,12 +736,14 @@ const SYMMETRY: [&str; 6] = [
     "Ring of 6",
 ];
 
-/// Where a part sits: segment 1–6, every segment, or on the previous part.
-fn place_name(where_: u8) -> String {
+/// Where a part sits: segment 1–6, every segment, or on the previous part (if there's one before
+/// it: `has_previous`).
+fn place_name(where_: u8, has_previous: bool) -> String {
     match where_ {
         0..=5 => format!("Segment {}", where_ + 1),
         6 => "Every segment".into(),
-        _ => "On previous part".into(),
+        _ if has_previous => "On previous part".into(),
+        _ => "Segment 1 (none before)".into(),
     }
 }
 
@@ -851,13 +853,14 @@ fn parts_section(ui: &mut egui::Ui, genome: &mut Genome) {
 
                         let place = genome.0[o + 2];
                         let (mut where_, mut angle) = (place >> 5, place & 31);
+                        let previous = evo_core::parts::has_previous(genome, k);
                         ui.label("Place");
                         egui::ComboBox::from_id_salt(("part_where", k))
                             .width(150.0)
-                            .selected_text(place_name(where_))
+                            .selected_text(place_name(where_, previous))
                             .show_ui(ui, |ui| {
                                 for w in 0..8u8 {
-                                    ui.selectable_value(&mut where_, w, place_name(w));
+                                    ui.selectable_value(&mut where_, w, place_name(w, previous));
                                 }
                             });
                         ui.label("");

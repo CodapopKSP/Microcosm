@@ -1547,6 +1547,70 @@ fn segment_distance(b: Body, q0: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(d1, crease);
 }
 
+/// Its pattern gene's markings at a point: how strongly it's marked there (0..1), and a faint
+/// light fringe round the marks. `q0` is in radius units, `q` normalized (the outline = 1), `db`
+/// the distance to the outline, bead by bead. (The notebook's sketches copy this: `marking` in
+/// `ui/sketch.rs`.)
+fn markings(gene: u32, bs: Body, q0: vec2<f32>, q: vec2<f32>, db: f32, seed: f32, radius_px: f32) -> vec2<f32> {
+    let style = gene >> 6u;
+    let fine = f32(gene & 63u) / 63.0;
+    var mark = 0.0;
+    // How much the pattern turns (radians, for bands) per pixel: too fine to see, it blends into
+    // an even tone.
+    var per_px = 0.0;
+    var even = 0.4;
+    if style == 1u {
+        // Spots of mixed sizes, each darkest round its edge.
+        let scale = mix(1.7, 5.0, fine);
+        per_px = scale * 3.0 / radius_px;
+        even = 0.25;
+        let at = q0 * scale;
+        let cell = floor(at);
+        for (var j = -1; j <= 1; j++) {
+            for (var i = -1; i <= 1; i++) {
+                let c = cell + vec2<f32>(f32(i), f32(j));
+                let jitter = vec2<f32>(hash21(c + seed * 13.0), hash21(c + seed * 13.0 + 17.0));
+                let size = 0.17 + 0.2 * hash21(c + seed * 13.0 + 31.0);
+                let d = length(at - c - 0.2 - 0.6 * jitter) / size;
+                let soft = max(0.16, scale / radius_px / size);
+                let spot = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, d);
+                mark = max(mark, spot * (0.7 + 0.3 * smoothstep(0.35, 0.85, d)));
+            }
+        }
+    } else if style == 2u {
+        // Bands that wander across it, broad at the flanks and tapering to the spine.
+        let k = mix(6.0, 13.0, fine);
+        per_px = k / radius_px;
+        let v = q.y;
+        let wander = 0.55 * sin(v * 2.9 + q0.x * 1.7 + seed * 20.0)
+            + 0.35 * sin(v * 6.1 - q0.x * 2.3 + seed * 41.0);
+        let band = sin((q0.x + 0.2 * v * v) * k + wander + seed * 9.0);
+        let taper = mix(0.72, -0.1, smoothstep(0.0, 0.75, abs(v + 0.12 * sin(q0.x * 3.1 + seed * 17.0))));
+        let soft = max(0.24, per_px);
+        mark = smoothstep(taper - soft, taper + soft, band);
+    } else if style == 3u {
+        // Growth rings: from the nucleus out to the outline (bead by bead), closer together
+        // toward the edge, and never quite round.
+        let dq = length(q);
+        let off = q - vec2<f32>(-0.15, 0.1 * sin(seed * 20.0)) * (1.0 - min(dq, 1.0));
+        let r = select(length(off), db, bs.segments > 1u);
+        let a = atan2(q.y, q.x);
+        let uneven = 0.045 * sin(a * 2.0 + r * 2.0 + seed * 23.0) + 0.022 * sin(a * 5.0 - r * 3.0 + seed * 37.0);
+        let out = r + uneven * smoothstep(0.1, 0.5, r);
+        let k = mix(2.0, 5.5, fine) * TAU;
+        per_px = k * 1.4 / radius_px;
+        let band = sin(out * (0.65 + 0.35 * out) * k - 1.2);
+        // Some stretches of a ring are fainter than others.
+        let strength = 0.78 + 0.22 * sin(a * 2.0 + r * 9.0 + seed * 29.0);
+        let soft = max(0.4, per_px);
+        mark = smoothstep(0.25 - soft, 0.25 + soft, band) * strength;
+    } else {
+        return vec2<f32>(0.0);
+    }
+    let seen = 1.0 - smoothstep(0.7, 1.8, per_px);
+    return vec2<f32>(mix(even, mark, seen), 4.0 * mark * (1.0 - mark) * seen);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let flags = u32(in.state.z * 255.0 + 0.5);
@@ -1699,18 +1763,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Interior shading: lit center, darker rim (per segment).
     var col = base * mix(1.25, 0.75, smoothstep(0.0, 1.0, db));
 
-    // Pattern (cosmetic).
-    let style = pattern >> 6u;
-    let scale = 2.0 + f32(pattern & 63u) / 10.0;
-    if style == 1u {
-        col = mix(col, col * 0.55, dots(q0 * scale, 0.35, seed * 13.0) * 0.8);
-    } else if style == 2u {
-        let s = smoothstep(-0.2, 0.2, sin(q0.x * scale * 3.0));
-        col = mix(col, col * 0.6, s * 0.7);
-    } else if style == 3u {
-        let s = smoothstep(-0.2, 0.2, sin(dq * scale * 4.0));
-        col = mix(col, col * 0.6, s * 0.6);
-    }
+    // Pattern (cosmetic): a deeper shade of its own colour, under the skin.
+    let mark = markings(pattern, bs, q0, q, db, seed, radius_px);
+    let deep = col * mix(vec3<f32>(0.5), base / max(max(base.r, max(base.g, base.b)), 1e-3), 0.5) * 0.68;
+    col = mix(col, deep, mark.x * (1.0 - 0.75 * smoothstep(0.78, 1.0, db)));
+    col += base * 0.14 * mark.y;
     // Segment boundaries.
     col *= 1.0 - 0.45 * crease;
 

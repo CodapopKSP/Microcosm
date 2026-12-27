@@ -914,7 +914,10 @@ fn describe_part_gene(index: usize, genome: &Genome) -> String {
             let place = match anchor {
                 parts::Anchor::Segment(k) => format!("segment {}", k + 1),
                 parts::Anchor::EverySegment => "every segment".into(),
-                parts::Anchor::OnPrevious => "on previous part".into(),
+                parts::Anchor::OnPrevious if parts::has_previous(genome, slot) => {
+                    "on previous part".into()
+                }
+                parts::Anchor::OnPrevious => "segment 1 (no previous part)".into(),
             };
             let deg = angle.to_degrees().round() as i32;
             let deg = if deg > 180 { deg - 360 } else { deg };
@@ -940,7 +943,10 @@ pub fn describe_slot(genome: &Genome, slot: usize) -> Option<String> {
     let place = match parts::decode_anchor(genome.get(o + 2)).0 {
         parts::Anchor::Segment(k) => format!("segment {}", k + 1),
         parts::Anchor::EverySegment => "every segment".into(),
-        parts::Anchor::OnPrevious => "the previous part".into(),
+        parts::Anchor::OnPrevious if parts::has_previous(genome, slot) => {
+            "the previous part".into()
+        }
+        parts::Anchor::OnPrevious => "segment 1".into(),
     };
     let mut s = format!("{what} on {place}");
     if let Some((other, t)) = parts::decode_form(kind, genome.get(o + 3)) {
