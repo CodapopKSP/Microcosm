@@ -20,33 +20,8 @@ Problems found and not yet fixed. Remove an entry when it's fixed.
   `crates/evo_app/src/ui/acts.rs`) and never reads the rule. Its description in
   `configs/default.toml` says "not used" until this is fixed. Fix: start the panel's drop from
   `config.events.sea_level_drop`, or remove the rule.
-- **Dragging a file onto the window hasn't been tried with a real drag** (v0.6.1). Dropping a
-  `.toml` rules file or a `.map` file is covered by tests that send Bevy's drop messages, and
-  importing by typed path works in the game, but an actual drag from a file manager (X11,
-  Wayland, Windows, macOS) is untested.
-- **Rock floating above the water is drawn as solid land down to the surface** (found before
-  v0.7.0). For each column a painted map keeps only the height of the topmost rock above the
-  water (`PaintedMap::land_heights`), so gaps under overhangs and floating rocks are filled in.
-  Its shadow in the water is right. Fix: give the shader the land's own mask.
-- **Only the first 64 vents are drawn.** The simulation has no cap, but the renderer sends 64 to
-  the shader (`MAX_VENTS` in `render/mod.rs` and `background.wgsl`), so any more work normally
-  without a chimney, smoke or glow. Fix, if a map ever needs more: send only the vents in view.
 
 ---
-
-## Set-aside changes
-
-The game was rebuilt from commit 451e398, "Fine tuning, first good version", because the runs
-after the last two commits on the old `rewrite` branch were much less diverse. Their simulation
-changes are listed here so they can be brought back **one at a time**, each checked in a long
-run before the next.
-
-Already brought back: the tentacle rework (each tentacle grasps one thing within its full
-length of its base and drags it to the mouth, `tentacle_reach` 1.0; the selection overlay shows
-the grasps), the wide mineral halo around each vent (`vents.halo`), and the shelf and cliff
-vents (in the generated ocean as `terrain.shelf_vents`; the Deep Ocean map has its own painted
-permanent vents). The old "fewer vents" change no longer applies: painted maps decide where
-vents can open.
 
 ### From 8a4e47c, "Update tentacles"
 
@@ -54,31 +29,6 @@ vents can open.
   became their own bite sites. Mouth jaws also cracked shells (`jaw_pierce` 0.6). Today jaws
   only strengthen the mouth, weighted by how far forward they face. The selection overlay
   showed each jaw's bite site.
-- **A floating island** in mid-water with a vent chamber and tunnels (`island` under
-  `[terrain]`).
-
-### From 90344a1, "Large updates, sweeping. Mostly hunting and chem."
-
-Its visual parts are already in: the mouth art, the subtler bite effect, the swallowing
-animation, no feeding glow, and the star and speck fixes. Its simulation changes were:
-
-- **Mouth-only eating:** no more eating through the body at 30%.
-- **Hunters stop at 90% energy** (`full`): they leave prey and carcasses alone and stop
-  chasing them.
-- **Swallowing:** a bigger size limit (60% → 65% of the hunter's radius); smaller prey go down
-  faster, first by the square of the size difference and later only by its log, scaled by
-  hunting skill; several small prey per tick for skilled hunters (`gulps`); tiny prey worth
-  less to a big hunter (`small_prey_value`). The first version produced giant, part-less
-  predators that sat still and swallowed everything nearby.
-- **Shells:** stronger (`armor_protection` 0.75 → 0.85), broader coverage, lighter and
-  cheaper, less speed penalty, and armor makes prey count as bigger for swallowing
-  (`shell_bulk`).
-- **Stronger generalist penalty** (0.4 → 0.5).
-- **Vents:** a smaller oxygen-free core, faster-spreading and longer-lasting minerals, and the
-  shelf vent as a **chimney** that shoots minerals up to the sunlit water.
-- **Chemosynthesis:** faster uptake, more energy per unit of minerals, lower upkeep. The
-  numbers were on an older scale (uptake 2 → 3; today's `chemo_rate` is 20), so they need
-  working out again before trying it.
 
 ---
 
@@ -97,9 +47,6 @@ that commute up and down every day.
 
 **Ideas, roughly cheapest first:**
 
-- **Stronger cold seeps.** Oxygen-poor rot already releases extra minerals wherever sediment
-  lies. Making that a real, steady source along the floor (or at painted seep spots) would let
-  chemotrophs live away from the few vents.
 - **Twilight photosynthesis.** Make mineral-based (purple) photosynthesis work in much dimmer
   light than oxygen-producing (green) photosynthesis, as green sulfur bacteria do in the real
   ocean. The purple lineage then owns the twilight zone near vents and seeps, and green owns
@@ -118,9 +65,6 @@ that commute up and down every day.
 reduced chemistry. We could split out sulfide (from vents, seeps and anaerobic rot) and give
 anaerobes a cheaper way to live on it. Keep the number of fields small: each field costs
 memory, diffusion time and a map mode.
-
-**Watch out for:** deep water getting *too* easy, so everything migrates down; and field
-count and diffusion cost (headless timings are the check).
 
 ---
 
@@ -148,9 +92,6 @@ finding a partner and passing on only half your genes.
   species could be the group that actually interbreeds; hybrids of diverging groups can be
   less fit, which pushes the groups further apart. That's speciation by an actual mechanism,
   which is great for the edutainment side.
-- **Mate choice gives colour a purpose.** A "preferred hue" gene plus "choosiness": the
-  colour and pattern genes, which are cosmetic today, start to matter, and sexual selection
-  can drive striking colours. Very watchable on stream.
 
 **Simpler variants to consider first:** bacterial-style *conjugation* (on contact, copy one
 chromosome from a kin partner, no offspring involved), or *mating types* (two
@@ -159,21 +100,6 @@ self-incompatible types, so each needs the other).
 **Watch out for:** sparse populations where nobody finds a partner (keep budding as a
 fallback); and the family tree, where offspring now have two parents (show the mother, and
 record the father).
-
----
-
-## 3. Endosymbiosis and parasitism
-
-Built: something swallowed whole can survive inside its hunter, share with it or take from
-it, be digested, be handed down when the host buds, or burst out. See
-[DESIGN.md](DESIGN.md) §5, "Symbiosis". Still to come:
-
-- **Organelles.** An inclusion lineage carried down for many generations stops being a
-  separate organism: its benefit becomes a permanent trait of the host, and an event
-  announces it. Worth doing once long-lived symbionts actually show up in runs.
-- **Sheltering the host.** An inclusion with toxin could poison the host's attackers.
-- **Which way lineages are going.** An event when a symbiont lineage switches between
-  mostly handed down and mostly bursting out, and a chart of hosts by inclusion species.
 
 ---
 
@@ -253,65 +179,6 @@ laying or at hatching?), and eggs piling up (a cap per area, or they rot).
 
 ---
 
-## 6. Species split on new abilities and new kinds of body part
-
-**The problem.** A child starts a new species only when its genome as a whole has drifted
-more than a threshold (0.035) from its species' founder. The distance averages every gene,
-so a single new *kind* of part (a first tentacle, the first eye) moves it by about 0.01, and
-so does gaining a whole new way of living. Lineages that look and live completely
-differently can keep the same name, while a pile of small, invisible changes splits them.
-
-**The idea: a body-plan signature.** Alongside genome distance, each species remembers its
-founder's *signature*, a short set of yes/no features computed from traits at birth:
-
-- **Kinds of part present:** one flag per kind (tentacles, eyes, jaws, fronds…). Only whether
-  the kind is present, not how many: going from 2 to 3 tentacles changes nothing, 0 to 1
-  does. Only parts big enough to do something count, so a trace part doesn't flip it.
-- **Ways of living:** each diet (photosynthesis, chemosynthesis, scavenging, hunting), plus
-  toxin, nitrogen fixation, a lure, breathing versus fermenting, and oxygen-producing versus
-  mineral-based photosynthesis.
-
-A birth whose signature differs from its species founder's starts a new candidate species at
-once, and it's named and announced only once it reaches the usual breeding population (20
-members), so short-lived oddballs never clutter the list. Genome distance keeps working as
-today for gradual drift.
-
-**Avoiding flicker.** Abilities use two thresholds, relative to the founder: a species
-without hunting "gains" it only above 25% capability, and one with hunting "loses" it only
-below 5%. A capability hovering near one value doesn't keep splitting lineages. Part kinds
-can use a minimum size in the same way.
-
-**Payoffs for viewers:**
-
-- Names and events can say what's new: "A *Chlorophytina* lineage grows tentacles: new
-  species *Chlorophytina tentaculata*". The existing epithets already describe traits, so the
-  new feature can be preferred when choosing a name.
-- The family tree becomes a record of innovations: each branch point can carry the feature
-  that caused it.
-
-**Watch out for:**
-
-- **Species inflation:** many more candidates are created. The 20-member threshold hides
-  most, but the registry's memory and the tree's size need checking over week-long runs.
-- **Reversions:** a lineage that loses a new feature again founds yet another species, even
-  if it ends up genetically identical to an ancestor. Species never rejoin their parent:
-  arriving at the same form again is convergent evolution, and the family tree should show
-  it as a separate branch.
-- **Choosing the flags:** too many and every mutation is a new species, too few and the
-  problem stays. Start with part kinds and diets, then add the others if needed.
-
-**Cost:** a signature is a few bits computed once at birth from traits that are already
-decoded; comparing two is one integer comparison.
-
----
-
-## 7. Gradual exaptation: parts that turn into other parts
-
-Built: each part slot has a form byte, and parts walk along paths between related kinds,
-working a little at every step. See [DESIGN.md](DESIGN.md) §3, "Parts change gradually".
-
----
-
 ## 8. More varied body shapes (visual, from genes)
 
 **The problem.** Every body is an ellipse stretched by the elongation gene and split into beads
@@ -362,6 +229,7 @@ below).
 
 1. **Sea spray (microbes, early and rare).** Tiny organisms at the surface very rarely get blown
    across in spray and dropped into the basin, the way real microbes reach isolated lakes.
+
    - A small chance per tick for organisms below a size threshold, near the surface, to be
      carried over and land somewhere in the basin's sunlit water.
    - Simple to build, and it starts the basin's own story early: an occasional founder,
@@ -371,6 +239,7 @@ below).
 2. **Flight (larger organisms, later and dramatic).** Flying fish evolved gliding to escape
    predators, not to travel; crossing the mountain would be a rare side effect of an escape
    behaviour, which is exactly the kind of exaptation the sim is about.
+
    - **Leaving the water:** today organisms are clamped at the surface. Instead, anything
      swimming upward fast enough at the surface breaches and becomes airborne. Fleeing near
      the surface makes that happen naturally.
@@ -467,12 +336,14 @@ also does the drawing.
    click a Twitch video-overlay extension, which asks a small web service inside the app for
    that organism and shows its own inspector. Everyone shares one camera, and clicks have to be
    matched to where the camera is. Closest to the Twitch plan, and the least code.
+
 2. **The server runs the simulation; each browser draws it (several weeks; the real version).**
    The server runs `evo_core` headless, around the clock, and sends world updates over a
    WebSocket. `evo_app` is built for the browser (WebAssembly + WebGPU, which Bevy supports;
    the WGSL shaders carry over) and becomes a pure viewer. Every viewer gets their own camera,
    zoom and selection. The inspector asks the server for an organism's full details only when
    it is clicked. New work:
+
    - an update format: only what's in each viewer's view, only what changed, compressed;
    - smoothing movement in the viewer between updates;
    - the background maps (chemicals, temperature) sent less often;
@@ -481,6 +352,7 @@ also does the drawing.
    Bandwidth is the main cost. About 30,000 organisms × ~20 bytes × 15 updates/s is about
    9 MB/s per viewer for the whole world; sending only what's on screen cuts that a lot. The
    server's work doesn't grow with the number of viewers, only its bandwidth does.
+
 3. **The server draws a separate video for each viewer, like cloud gaming.** Every viewer
    costs a server-side render and a GPU video encode. Expensive, and it tops out at a handful of
    viewers. Not recommended.
@@ -519,22 +391,23 @@ Measured with `evo_headless` on 12 cores, on two saved worlds (October 2026): a 
 ticks per second (`dt` = 1/30), so they run about 2.4× and 4× faster than real time. Where the
 time goes (ms per tick; grids and light run side by side):
 
-| Phase | 29,000 | 16,000 | What it is |
-|---|---|---|---|
-| feed | 3.8 | 1.8 | eating, grabbing, tentacle pulls |
-| think | 3.8 | 1.6 | senses and decisions for every organism |
-| act | 2.1 | 1.0 | movement, collisions with rock and each other |
-| grids | 1.4 | 1.0 | spatial lookup grids |
-| life | 1.3 | 0.8 | births, deaths, ageing |
-| staging | 0.8 | 0.9 | preparing the tick |
-| environment | 0.7 | 0.7 | chemical diffusion, vents, temperature |
-| light | 0.4 | 0.3 | shading from bodies and rock |
+| Phase       | 29,000 | 16,000 | What it is                                    |
+| ----------- | ------ | ------ | --------------------------------------------- |
+| feed        | 3.8    | 1.8    | eating, grabbing, tentacle pulls              |
+| think       | 3.8    | 1.6    | senses and decisions for every organism       |
+| act         | 2.1    | 1.0    | movement, collisions with rock and each other |
+| grids       | 1.4    | 1.0    | spatial lookup grids                          |
+| life        | 1.3    | 0.8    | births, deaths, ageing                        |
+| staging     | 0.8    | 0.9    | preparing the tick                            |
+| environment | 0.7    | 0.7    | chemical diffusion, vents, temperature        |
+| light       | 0.4    | 0.3    | shading from bodies and rock                  |
 
 **A live stream at normal speed has 2–4× headroom today**, so performance only matters if the
 world or the population grows a lot, or for faster-than-real-time headless runs when
 balancing.
 
 Cheaper wins come before the GPU:
+
 - **Profile first** (for example `cargo flamegraph` on a headless run) to find the hot loops
   inside feed and think.
 - **Memory layout:** organisms are big structs (genome, decoded traits, a `Vec` of grasps).
@@ -555,6 +428,7 @@ prey), species tracking and tentacle grasps are branchy, vary in size and need d
 a fixed order. The GPU is bad at all of that, so it stays on the CPU.
 
 **What it costs:**
+
 - **Data moves between CPU and GPU every tick.** At 30 ticks a second that's affordable, but at
   hundreds of ticks a second (fast headless balancing) it can eat the gain unless the data stays
   on the GPU.
@@ -584,6 +458,7 @@ the biggest speed lever left: 1/20 is about 1.5× faster per sim-second, and 1/1
 
 A few things are applied per tick rather than per second. They'd need rescaling so behaviour per
 second stays the same:
+
 - **Collision push** (`physics.push_stiffness`): overlapping bodies separate by a fixed
   fraction each tick.
 - **Brownian jitter** (`physics.brownian`): its random walk would add up to more drift per
@@ -613,22 +488,3 @@ settles, so a change in behaviour isn't mistaken for a tuning result.
   *evolved into*.
 - **Tests and runs.** Each feature gets unit tests for its mechanism, plus multi-hour
   headless runs compared against a baseline seed (ecology by depth, diet mix, parts carried).
-
-## Suggested order
-
-The set-aside changes come first, one at a time. The island and the vent and chemistry changes
-are the least likely to hurt diversity, so try them before the jaw, swallowing and hunting
-changes.
-
-The species rework (§6) is small and independent of everything else, so it can be done at any
-time. It's also worth doing early, because it makes the results of balancing easier to read.
-Body shapes (§8) are visual only and independent too. Small offspring (§10) is small and
-independent, but it changes the balance, so do it between tuning rounds, not during one.
-
-1. **State-dependent behaviour (§4).** Smallest and most self-contained, and it makes the
-   others richer (breeding aggregations, daily migration, stage-specific behaviour).
-2. **Depth colonization (§1).** Sediment and seeps first, and daily migration once §4
-   exists. Gives the other features more room to play out.
-3. **Life stages and eggs (§5).** Needs the maturity input from §4; eggs help with §1.
-4. **Sexual reproduction (§2).** Uses §4 for gathering and §5 for zygote cysts.
-5. **Organelles (§3).** Once symbionts have been seen to last.
