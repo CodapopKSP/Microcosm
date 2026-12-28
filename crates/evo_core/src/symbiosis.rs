@@ -87,7 +87,7 @@ fn shape_of(o: &Organism) -> BodyShape {
 /// The viewer shows it around the inclusion.
 pub fn effect(host: &Organism, inc: &Organism, config: &Config) -> f32 {
     let met = &config.metabolism;
-    let basal = met.basal * host.mass.powf(0.75) * host.traits.upkeep;
+    let basal = met.basal * host.mass.powf(met.size_scaling) * host.traits.upkeep;
     let flow = inc.host_flow + inc.host_nutrient_flow * met.build_cost;
     (flow / (0.1 * basal).max(1e-9)).clamp(-1.0, 1.0)
 }
@@ -147,9 +147,9 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
         return;
     }
 
-    let m75 = inc.mass.powf(0.75);
+    let scaled_mass = inc.mass.powf(met.size_scaling);
     let stress = ((host.temperature - t.temp_pref) / t.temp_tol).powi(2);
-    let basal = met.basal * m75 * t.upkeep * (1.0 + met.temp_stress_cost * stress.min(4.0));
+    let basal = met.basal * scaled_mass * t.upkeep * (1.0 + met.temp_stress_cost * stress.min(4.0));
 
     // What it makes (energy/s): photosynthesis by the light that gets through the host's body,
     // chemosynthesis from the minerals in the water around it. Its exchange with the water
@@ -187,7 +187,7 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
     let give = t.share * made;
     host.energy += give * dt;
     host.gain_rate += give;
-    let draw = (t.take * sc.take_rate * met.basal * m75 * dt).min(host.energy.max(0.0));
+    let draw = (t.take * sc.take_rate * met.basal * scaled_mass * dt).min(host.energy.max(0.0));
     host.energy -= draw;
     host.cost_rate += draw / dt;
     inc.details.host_flow = give - draw / dt;
@@ -401,8 +401,6 @@ impl World {
                     if out > 0.0 {
                         let damage = self.config.symbiosis.burst_damage * out / host.mass;
                         host.hp -= damage * host.max_hp();
-                        host.hurt_tick = tick;
-                        host.hurt_dir = out_at;
                         if host.hp <= 0.0 {
                             host.dead = Some(DeathCause::Disease);
                             killed.push(h as u32);

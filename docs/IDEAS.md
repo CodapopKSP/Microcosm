@@ -20,6 +20,12 @@ Problems found and not yet fixed. Remove an entry when it's fixed.
   `crates/evo_app/src/ui/acts.rs`) and never reads the rule. Its description in
   `configs/default.toml` says "not used" until this is fixed. Fix: start the panel's drop from
   `config.events.sea_level_drop`, or remove the rule.
+- **In dense crowds, hunters can miss the nearest prey** (found after v0.7.3). An organism stops
+  looking after the first 96 others in sight (`PERCEPTION_LIMIT` in `crates/evo_core/src/world.rs`),
+  in the order the grid stores them, not by distance. So with long sight in a mat, the prey it
+  chases may not be the nearest, and fleeing and schooling only count some of those around it.
+  Possible fix: look nearby first, then farther out. It may make hunters a little better in
+  crowds, so compare worlds before and after.
 
 ---
 

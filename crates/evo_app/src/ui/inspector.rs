@@ -10,6 +10,7 @@ pub use dashboard::Topic;
 use bevy_egui::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, vec2};
 use evo_core::genome::{CHROMOSOMES, gene_code, gene_info};
 use evo_core::parts::{self, BodyShape};
+use evo_core::organism::Carcass;
 use evo_core::traits::{describe_gene, describe_slot};
 use evo_core::{Organism, World};
 
@@ -271,6 +272,44 @@ pub fn show(
     action
 }
 
+/// The card for a carcass: what it was, and how much is left in it to eat.
+pub fn show_carcass(
+    ctx: &egui::Context,
+    rect: Rect,
+    world: &World,
+    c: &Carcass,
+    selection: &mut Selection,
+) {
+    egui::Area::new(egui::Id::new("inspector"))
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| {
+            ui.set_max_size(rect.size());
+            hud::card().show(ui, |ui| {
+                ui.style_mut().visuals.override_text_color = Some(TEXT);
+                ui.set_width(rect.width() - 24.0);
+                let title = species_title(world, c.species);
+                if title_row(ui, c.color, &title, "Carcass") {
+                    selection.carcass = None;
+                }
+                ui.add_space(6.0);
+                // Energy and nutrients go together, whether it's eaten or rots.
+                let left = 1.0 - c.consumed();
+                let of = |now: f32| format!("{} of {}", amount(now), amount(now / left.max(1e-3)));
+                meter(ui, "Energy", left, &of(c.energy), ACCENT);
+                meter(ui, "Nutrients", left, &of(c.nutrients), diet_color(2));
+            });
+        });
+}
+
+/// An amount, with fewer decimals the bigger it is.
+fn amount(x: f32) -> String {
+    match x {
+        x if x >= 100.0 => format!("{x:.0}"),
+        x if x >= 10.0 => format!("{x:.1}"),
+        x => format!("{x:.2}"),
+    }
+}
+
 fn gone(ui: &mut egui::Ui, selection: &mut Selection) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Gone").size(18.0).strong());
@@ -294,7 +333,11 @@ fn header(
     o: &Organism,
     selection: &mut Selection,
 ) -> Option<Action> {
-    title_row(ui, world, o, selection);
+    let who = format!("#{}  ·  generation {}", o.id, o.generation);
+    if title_row(ui, o.traits.color, &species_title(world, o.species), &who) {
+        selection.organism = None;
+        selection.follow = false;
+    }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
@@ -307,15 +350,15 @@ fn header(
     actions(ui, world, o, selection)
 }
 
-/// Its colour, species, number and generation, and the button that closes the card.
-fn title_row(ui: &mut egui::Ui, world: &World, o: &Organism, selection: &mut Selection) {
-    let t = &o.traits;
-    let title = species_title(world, o.species);
+/// Its colour, species and what it is, and the button that closes the card. Returns whether
+/// that was clicked.
+fn title_row(ui: &mut egui::Ui, color: [f32; 3], title: &str, who: &str) -> bool {
+    let mut close = false;
     ui.horizontal(|ui| {
         // The body colour, as a cell.
         let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
         let p = ui.painter();
-        p.circle_filled(r.center(), 12.0, color32(t.color));
+        p.circle_filled(r.center(), 12.0, color32(color));
         p.circle_stroke(
             r.center(),
             15.0,
@@ -329,23 +372,16 @@ fn title_row(ui: &mut egui::Ui, world: &World, o: &Organism, selection: &mut Sel
         ui.vertical(|ui| {
             ui.set_width(ui.available_width() - 40.0);
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(&title).size(17.0).strong());
-            ui.label(
-                RichText::new(format!("#{}  ·  generation {}", o.id, o.generation))
-                    .size(12.0)
-                    .color(MUTED),
-            );
+            ui.label(RichText::new(title).size(17.0).strong());
+            ui.label(RichText::new(who).size(12.0).color(MUTED));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if round_button(ui, false, 14.0, icon_close)
+            close = round_button(ui, false, 14.0, icon_close)
                 .on_hover_text("Close (Esc)")
-                .clicked()
-            {
-                selection.organism = None;
-                selection.follow = false;
-            }
+                .clicked();
         });
     });
+    close
 }
 
 /// The buttons: follow it, highlight its species, sketch it in the notebook.

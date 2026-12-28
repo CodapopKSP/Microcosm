@@ -152,12 +152,17 @@ pub struct Details {
     /// Genes that differ from the parent's (bit i = gene i).
     #[serde(with = "crate::genome::gene_mask_serde")]
     pub mutations: GeneMask,
-    /// Tick this organism was last bitten, and the direction (world angle) the bite came from
-    /// (for the hurt animation).
+    /// Tick this organism was last bitten, and where on its body (an angle from its heading).
     #[serde(default)]
     pub hurt_tick: u64,
     #[serde(default)]
     pub hurt_dir: f32,
+    /// The tear bites leave there, for the viewer: how far open it is (0-1; it closes again once
+    /// left alone), and the tick it was made.
+    #[serde(default)]
+    pub tear: f32,
+    #[serde(default)]
+    pub torn_tick: u64,
     pub born: u64,
     /// Where it budded off its parent: offset from the parent's center at birth (zero for
     /// founders). Used for the budding animation.
@@ -316,6 +321,8 @@ impl Organism {
                 mutations,
                 hurt_tick: 0,
                 hurt_dir: 0.0,
+                tear: 0.0,
+                torn_tick: 0,
                 born: tick,
                 bud_offset: Vec2::ZERO,
                 budded_tick: 0,
@@ -429,7 +436,7 @@ pub struct Latch {
 }
 
 /// A dead body: sinks, can be eaten on contact, and decays into detritus.
-/// It keeps the look of the organism it was (drawn torn and grey).
+/// It keeps the look of the organism it was (drawn burst open and grey).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Carcass {
     pub pos: Vec2,
@@ -452,7 +459,7 @@ pub struct Carcass {
     pub genome: Genome,
     #[serde(default)]
     pub seed: f32,
-    /// Tick it was last eaten from, and the direction (world angle) of the eater.
+    /// Tick it was last eaten from, and on which side (an angle from its heading).
     #[serde(default)]
     pub hurt_tick: u64,
     #[serde(default)]

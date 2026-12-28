@@ -306,7 +306,7 @@ fn symbiosis_row(world: &mut World, row: usize, id: &mut u64) {
         o.heading = 0.0;
         o.steer_heading = 0.0;
         let met = &config.metabolism;
-        let basal = met.basal * o.mass.powf(0.75) * o.traits.upkeep;
+        let basal = met.basal * o.mass.powf(met.size_scaling) * o.traits.upkeep;
         for (k, (g, effect)) in inside.into_iter().enumerate() {
             let mut i = make(g, *id, pos);
             *id += 1;
@@ -371,8 +371,6 @@ fn burst_row(world: &mut World, row: usize, id: &mut u64) {
         let away = glam::Vec2::from_angle(exit) * (host.radius + r + 0.5 + 2.0 * secs);
         let mut child = make(world.ancestor, *id + 2, pos + away, Some(r));
         child.parent = guest.id;
-        host.hurt_tick = tick;
-        host.hurt_dir = exit;
         world.fx.push(Fx {
             kind: FxKind::Burst,
             pos,
@@ -398,7 +396,7 @@ fn burst_row(world: &mut World, row: usize, id: &mut u64) {
 /// Rows below the gene rows showing the budding, dying, swallowing, bitten and grasping
 /// animations frozen at nine stages.
 fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
-    use crate::render::{BUD_TIME, DEATH_FADE, GRASP_TIME, SPROUT_TIME};
+    use crate::render::{BUD_TIME, CORPSE_BURST, GRASP_TIME, SPROUT_TIME};
     use evo_core::world::{Fx, FxBody, FxKind};
     let config = world.config.clone();
     let dt = config.time.dt;
@@ -461,13 +459,18 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
     let traits = evo_core::Traits::decode(&base, &config);
     let y = y_of(first_row + 2);
     for col in 0..COLUMNS {
-        let stage = col as f32 / (COLUMNS - 1) as f32;
+        // One bursting open, then the four ways they do, then two partly eaten.
+        let (secs, kind, left) = match col {
+            0..3 => (CORPSE_BURST * [0.0, 0.35, 0.6][col], 0, 1.0),
+            3..7 => (5.0, col as u32 - 3, 1.0),
+            _ => (5.0, col as u32 - 6, [0.6, 0.3][col - 7]),
+        };
         let pos = glam::Vec2::new(LEFT + col as f32 * SPACING, y);
         let value = traits.adult_mass * 2.0;
         world.carcasses.push(evo_core::organism::Carcass {
             pos,
             vel: glam::Vec2::ZERO,
-            energy: value,
+            energy: value * left,
             radius: traits.adult_radius,
             color: traits.color,
             species: 0,
@@ -475,10 +478,10 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
             nutrients: 0.0,
             heading: 0.0,
             genome: base,
-            seed: col as f32 * 0.11,
+            seed: (120 + kind) as f32 / 1000.0,
             hurt_tick: 0,
             hurt_dir: 0.0,
-            died_tick: ago(stage * DEATH_FADE),
+            died_tick: ago(secs),
         });
     }
 
@@ -552,7 +555,10 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
                 0,
             );
             o.heading = 0.0;
-            o.hurt_tick = ago(stage * 0.5).max(1);
+            // Opening, open, and healing.
+            let secs = stage * 1.8;
+            o.torn_tick = ago(secs);
+            o.tear = (secs / 0.3 + 0.1).min((1.8 - secs) / 1.2 + 0.1).clamp(0.0, 1.0);
             o.hurt_dir = 0.6;
             world.organisms.push(o);
             *id += 1;

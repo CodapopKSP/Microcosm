@@ -672,9 +672,41 @@ fn linear_tint(rgb: [f32; 3]) -> [u8; 4] {
     [idx(rgb[0]), idx(rgb[1]), idx(rgb[2]), 255]
 }
 
-/// The wound attribute: where a bite came from, relative to the body's heading.
-fn wound(hurt_dir: f32, heading: f32) -> [u8; 4] {
-    let turn = (hurt_dir - heading).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+/// Where a dead body bursts open (an angle as the shader measures it, on the body stretched to a
+/// circle): of a few sides picked by its seed, the one furthest from any part, so none is left
+/// hanging in the gap.
+fn burst_side(instances: &[Instance], shape: &BodyShape, seed: f32) -> f32 {
+    use std::f32::consts::TAU;
+    const SIDES: usize = 8;
+    let start = (seed * 7.13).fract() * TAU;
+    let room = |angle: f32| {
+        instances
+            .iter()
+            .filter(|i| i.attached_to.is_none())
+            .map(|i| {
+                let on_body =
+                    glam::Vec2::new(i.base.x / shape.half_length, i.base.y / shape.half_width);
+                wrap_angle(on_body.to_angle() - angle).abs()
+            })
+            .fold(TAU, f32::min)
+    };
+    let sides = (0..SIDES).map(|k| (start + k as f32 * TAU / SIDES as f32) % TAU);
+    let mut best = (start, room(start));
+    for angle in sides.skip(1) {
+        let r = room(angle);
+        if r > best.1 + 0.05 {
+            best = (angle, r);
+        }
+    }
+    best.0
+}
+
+/// The wound attribute: where on the body it was bitten (an angle from its heading), as the
+/// shader measures it, on the body stretched to a circle.
+fn wound(hurt_dir: f32, shape: &BodyShape) -> [u8; 4] {
+    let out = glam::Vec2::from_angle(hurt_dir);
+    let on_body = glam::Vec2::new(out.x / shape.half_length, out.y / shape.half_width);
+    let turn = on_body.to_angle().rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
     [unorm(turn), 0, 0, 0]
 }
 
@@ -765,6 +797,9 @@ const SPLIT: f32 = 0.8;
 pub const SPROUT_TIME: f32 = 0.4;
 /// Seconds for a dead body's colours to drain to grey.
 pub const DEATH_FADE: f32 = 0.4;
+/// Seconds a dying body takes to burst open, and the ways it can (the shader's `corpse`).
+pub const CORPSE_BURST: f32 = 0.7;
+pub const CORPSE_KINDS: u8 = 4;
 /// Seconds tentacles take to reach for something they grab, and to let go of it.
 pub const GRASP_TIME: f32 = 0.25;
 const RELEASE_TIME: f32 = 0.35;
@@ -775,6 +810,8 @@ const RELEASE_TIME: f32 = 0.35;
 pub const BURST_PUSH: f32 = 0.8;
 pub const BURST_OUT: f32 = 1.35;
 pub const BURST_HEAL: f32 = 2.1;
+/// Seconds the fluid from a fresh bite takes to thin out.
+pub const BITE_SPURT: f32 = 0.9;
 
 /// Something living inside a host is seen dimly through the host's body: how faded it's drawn,
 /// and how far its colour is taken toward the host's.
@@ -1270,7 +1307,12 @@ fn update_organisms(
             tint: linear_tint(c.color),
             body: body_attr(&shape, 0.0, c.genome.get(evo_core::genome::gene::PATTERN)),
             diet: [unorm(c.consumed()), 0, 0, 0],
-            state: [0, 0, FLAG_DEAD, 255],
+            state: [
+                0,
+                0,
+                FLAG_DEAD | if selection.carcass == Some(crate::sim::CarcassMark::of(c)) { FLAG_SELECTED } else { 0 },
+                255,
+            ],
             // Dying: the colours drain to grey just after death.
             motion: [
                 0,
@@ -1279,7 +1321,16 @@ fn update_organisms(
                 flash(c.hurt_tick, 0.5),
             ],
             chem: [0; 4],
-            wound: wound(c.hurt_dir, c.heading),
+            // Where it's bitten, then where and how it burst open, and how far.
+            wound: {
+                let at = burst_side(&instances, &shape, c.seed);
+                let kind = (c.seed * 1000.0).round() as u8 % CORPSE_KINDS;
+                let open = match c.died_tick {
+                    0 => 1.0,
+                    tick => smooth(world.tick.saturating_sub(tick) as f32 * dt / CORPSE_BURST),
+                };
+                [wound(c.hurt_dir, &shape)[0], unorm(at / std::f32::consts::TAU), kind, unorm(open)]
+            },
         };
         let owner = PartOwner {
             pos: c.pos,
@@ -1402,6 +1453,8 @@ fn update_organisms(
         rest.into_iter().chain(born).collect()
     };
 
+    // A little fluid from fresh bites, drawn over the bodies.
+    let mut spurts: Vec<(glam::Vec2, f32, f32, Quad)> = Vec::new();
     for o in order.into_iter().map(|i| &world.organisms[i]) {
         let t = &o.traits;
         let mut pos = o.prev_pos.lerp(o.pos, alpha);
@@ -1549,18 +1602,10 @@ fn update_organisms(
             0.0
         };
         let walking = o.touching && t.crawl_coeff > 0.0 && !o.anchored;
-        let mut hurt = flash(o.hurt_tick, 0.5);
         // Something bursting out of it: where its wall bulges and tears (an angle on the body as
         // the shader measures it, stretched to a circle), how far along, and how wide.
         let tear = torn.get(&o.id).map(|&(tick, burst, brood)| {
             let age = since(tick);
-            if o.hurt_tick == tick {
-                // It's hurt when the wall gives, not before.
-                hurt = match age < BURST_PUSH {
-                    true => 0,
-                    false => unorm(1.0 - (age - BURST_PUSH) / 0.5),
-                };
-            }
             let out = glam::Vec2::from_angle(burst.exit);
             let on_body = glam::Vec2::new(out.x / shape.half_length, out.y / shape.half_width);
             let angle = on_body.to_angle().rem_euclid(std::f32::consts::TAU);
@@ -1591,7 +1636,7 @@ fn update_organisms(
                 unorm(moving),
                 if walking { 255 } else { 0 },
                 flash(o.ate_tick, 0.6),
-                hurt,
+                unorm(smooth(o.tear)),
             ],
             chem: [
                 unorm(t.oxygenic),
@@ -1601,10 +1646,30 @@ fn update_organisms(
             ],
             // (Dividing, or torn: the flag tells the shader which.)
             wound: match division.or(tear) {
-                Some([a, b, c]) => [wound(o.hurt_dir, o.heading)[0], a, b, c],
-                None => wound(o.hurt_dir, o.heading),
+                Some([a, b, c]) => [wound(o.hurt_dir, &shape)[0], a, b, c],
+                None => wound(o.hurt_dir, &shape),
             },
         };
+        let age = since(o.torn_tick) / BITE_SPURT;
+        let size = 0.3 * radius;
+        if o.torn_tick > 0 && age < 1.0 && size > 2.0 * px {
+            let out = glam::Vec2::from_angle(o.hurt_dir);
+            let wall = radius
+                / ((out.x / shape.half_length).powi(2) + (out.y / shape.half_width).powi(2)).sqrt();
+            let dir = o.heading + o.hurt_dir;
+            spurts.push((
+                pos + glam::Vec2::from_angle(dir) * wall,
+                dir,
+                size,
+                Quad {
+                    shape: [1.6, size / px, 5.0, age],
+                    tint: quad.tint,
+                    body: [unorm(seed), 0, 0, 0],
+                    state: [0, 0, FLAG_FX, 255],
+                    ..Default::default()
+                },
+            ));
+        }
         let holds = if with_parts {
             o.grasps
                 .iter()
@@ -1745,6 +1810,14 @@ fn update_organisms(
     };
 
     // Effects (bites, gulps, shockwaves) on top.
+    for (at, dir, size, spurt) in spurts {
+        b.push_oriented(
+            at,
+            glam::Vec2::splat(1.6 * size),
+            glam::Vec2::from_angle(dir),
+            spurt,
+        );
+    }
     for f in &world.fx {
         use evo_core::world::FxKind;
         if let (FxKind::Engulf, Some(body)) = (f.kind, f.body) {
@@ -1844,7 +1917,6 @@ fn update_organisms(
         }
         let (kind, scale) = match f.kind {
             FxKind::Engulf => (1.0, 2.0),
-            FxKind::Bite => (2.0, 2.4),
             FxKind::Scavenge => (3.0, 2.2),
             FxKind::Impact => (4.0, 1.4),
             FxKind::Burst => continue, // drawn above

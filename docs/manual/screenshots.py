@@ -157,7 +157,7 @@ def strips():
     fission = [(tile(24, c, (230, 170), dx=-2.5), "") for c in range(9)]
     save(grid(bud + fission, 9, label_height=0), "strip-budding.png")
 
-    # Dying: the colours drain to grey.
+    # Dying: bursting open, the four ways a carcass can look, and two partly eaten.
     save(grid([(tile(25, c, (180, 150)), "") for c in range(9)], 9, label_height=0),
          "strip-dying.png")
 

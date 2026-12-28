@@ -336,7 +336,15 @@ fn draw_ui(
     // cards keep to what's left of it (`content`). The species list goes in the left column,
     // under the clock and above the event ticker.
     let view = ctx.content_rect();
-    let inspector_rect = selection.organism.map(|_| {
+    // (A carcass's card closes when an organism is picked, or nothing is left of the carcass.)
+    let carcass = match selection.organism {
+        Some(_) => None,
+        None => selection.carcass.filter(|c| c.find(&sim.world).is_some()),
+    };
+    if selection.carcass != carcass {
+        selection.carcass = carcass;
+    }
+    let inspector_rect = (selection.organism.is_some() || carcass.is_some()).then(|| {
         egui::Rect::from_min_max(
             egui::pos2(
                 view.right() - hud::TOOLBAR_WIDTH - inspector::WIDTH,
@@ -407,6 +415,10 @@ fn draw_ui(
             }
             None => {}
         }
+    }
+
+    if let (Some(c), Some(rect)) = (carcass.and_then(|c| c.find(&sim.world)), inspector_rect) {
+        inspector::show_carcass(ctx, rect, &sim.world, c, &mut selection);
     }
 
     if ui_state.show_events && !sim.world.events.entries.is_empty() {

@@ -905,8 +905,10 @@ impl Default for AtmosphereConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetabolismConfig {
-    /// Basal metabolism = basal × mass^0.75 × upkeep multiplier (energy/s).
+    /// Basal metabolism = basal × mass^size_scaling × upkeep multiplier (energy/s).
     pub basal: f32,
+    /// How metabolism (and the cost of swimming) grows with mass: mass^this.
+    pub size_scaling: f32,
     /// Swimming at full throttle with full speed gene costs this × basal.
     pub move_cost: f32,
     /// Energy to build one unit of body mass.
@@ -933,6 +935,7 @@ impl Default for MetabolismConfig {
     fn default() -> Self {
         Self {
             basal: 0.003,
+            size_scaling: 0.75,
             move_cost: 3.0,
             build_cost: 1.25,
             body_energy: 1.0,

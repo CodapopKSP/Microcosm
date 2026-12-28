@@ -163,10 +163,35 @@ impl SimState {
     }
 }
 
+/// Tells one carcass from the others (they have no ids).
+#[derive(Clone, Copy, PartialEq)]
+pub struct CarcassMark {
+    species: u32,
+    died_tick: u64,
+    seed: f32,
+}
+
+impl CarcassMark {
+    pub fn of(c: &evo_core::organism::Carcass) -> Self {
+        Self {
+            species: c.species,
+            died_tick: c.died_tick,
+            seed: c.seed,
+        }
+    }
+
+    /// The carcass, while there's something left of it.
+    pub fn find(self, world: &evo_core::World) -> Option<&evo_core::organism::Carcass> {
+        world.carcasses.iter().find(|c| Self::of(c) == self)
+    }
+}
+
 /// Organism and species the viewer is focused on.
 #[derive(Resource, Default)]
 pub struct Selection {
     pub organism: Option<u64>,
+    /// The carcass looked at, when no organism is.
+    pub carcass: Option<CarcassMark>,
     /// Highlight every member of this species.
     pub species: Option<u32>,
     /// Scroll the species list, if it's open, to the highlighted species on the next frame.

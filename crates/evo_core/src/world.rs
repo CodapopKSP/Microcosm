@@ -101,8 +101,6 @@ pub enum FxKind {
     /// Prey swallowed whole: the viewer shows it slide into the hunter's mouth and be
     /// digested inside (purely visual; the prey is already dead).
     Engulf,
-    /// A hunter took a bite.
-    Bite,
     /// A scavenger took a bite of a carcass.
     Scavenge,
     /// Meteor strike shockwave.
@@ -157,7 +155,6 @@ impl FxKind {
     pub fn duration(self) -> f32 {
         match self {
             FxKind::Engulf => 3.0,
-            FxKind::Bite => 0.6,
             FxKind::Scavenge => 0.7,
             FxKind::Impact => 6.0,
             FxKind::Burst => 2.2,
@@ -167,6 +164,10 @@ impl FxKind {
 
 /// Don't emit more than one bite/scavenge effect per organism within this many ticks.
 const FX_THROTTLE: u64 = 12;
+/// Seconds a tear from a bite takes to open, stays open after the last bite, and takes to heal.
+const TEAR_OPEN: f32 = 0.3;
+const TEAR_HOLD: f32 = 0.4;
+const TEAR_HEAL: f32 = 1.2;
 pub(crate) const MAX_FX: usize = 20_000;
 
 /// Accumulated wall-clock time per phase (seconds), for profiling and the debug overlay.
@@ -250,8 +251,6 @@ struct Strike {
     /// Spines facing the attack.
     spikes: f32,
     hunter_pos: Vec2,
-    /// Where to show the bite, and how big (if the effect isn't throttled).
-    fx: Option<(Vec2, f32)>,
 }
 
 impl Default for Strike {
@@ -264,7 +263,6 @@ impl Default for Strike {
             bite: 0.0,
             spikes: 0.0,
             hunter_pos: Vec2::ZERO,
-            fx: None,
         }
     }
 }
@@ -564,13 +562,6 @@ fn strike(
         if st.bite <= 0.0 {
             return Strike::default();
         }
-        if tick >= hunter.ate_tick + FX_THROTTLE {
-            let dir = (prey.pos - reach.mouth).normalize_or_zero();
-            st.fx = Some((
-                reach.mouth + dir * reach.mouth_radius * 0.5,
-                r.max(prey.radius * 0.5),
-            ));
-        }
     }
     st
 }
@@ -616,8 +607,17 @@ fn take_from_prey(
     got.energy = dm * config.metabolism.body_energy + reserves;
     prey.hp -= dm * prey.traits.hp_factor;
     prey.set_mass(prey.mass - dm);
+    // A fresh tear opens where it's bitten; one already open shifts there only slowly, so it
+    // doesn't jump about as they turn, or between several hunters.
+    let side = wrap_angle((st.hunter_pos - prey.pos).to_angle() - prey.heading);
+    if prey.tear <= 0.0 {
+        prey.hurt_dir = side;
+        prey.torn_tick = tick;
+    } else {
+        let turn = wrap_angle(side - prey.hurt_dir);
+        prey.hurt_dir = wrap_angle(prey.hurt_dir + 0.01 * turn);
+    }
     prey.hurt_tick = tick;
-    prey.hurt_dir = (st.hunter_pos - prey.pos).to_angle();
     if prey.hp <= 0.0 || prey.mass < min_mass {
         prey.dead = Some(DeathCause::Predation);
         got.killed = true;
@@ -1164,6 +1164,13 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     let phys = &cfg.physics;
     let cc = &cfg.chemistry;
     let env = ctx.env;
+    // Bites tear it open; the tear closes once it's left alone.
+    let bitten = o.hurt_tick > 0 && (ctx.tick.saturating_sub(o.hurt_tick) as f32) * dt < TEAR_HOLD;
+    o.tear = if bitten {
+        (o.tear + dt / TEAR_OPEN).min(1.0)
+    } else {
+        (o.tear - dt / TEAR_HEAL).max(0.0)
+    };
     let t = &o.traits;
 
     o.age += dt;
@@ -1279,17 +1286,17 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     o.moved -= stopped * o.moved.dot(stopped).min(0.0);
 
     // Energy needs.
-    let m75 = o.mass.powf(0.75);
+    let scaled_mass = o.mass.powf(met.size_scaling);
     let temp = env.temperature.sample(o.pos);
     o.temperature = temp;
     let stress = ((temp - t.temp_pref) / t.temp_tol).powi(2);
-    let basal = met.basal * m75 * t.upkeep * (1.0 + met.temp_stress_cost * stress.min(4.0));
+    let basal = met.basal * scaled_mass * t.upkeep * (1.0 + met.temp_stress_cost * stress.min(4.0));
     let effort = if walking {
         0.5 * t.crawl_coeff / cfg.parts.crawl_speed.max(1e-6)
     } else {
         t.swim * t.drag
     };
-    let movement = met.basal * m75 * met.move_cost * effort * intent.throttle * intent.throttle;
+    let movement = met.basal * scaled_mass * met.move_cost * effort * intent.throttle * intent.throttle;
 
     // The water here (all chemistry fields share one grid).
     let idx = env.oxygen.water_index_at(o.pos);
@@ -2852,16 +2859,6 @@ impl World {
                     }),
                     burst: None,
                 });
-            } else if let Some((pos, radius)) = u.strike.fx {
-                fx.push(Fx {
-                    kind: FxKind::Bite,
-                    pos,
-                    radius,
-                    color: p.traits.color,
-                    tick,
-                    body: None,
-                    burst: None,
-                });
             }
         }
         // Hunters that weren't fed one at a time below gave back any excess just now; the rest
@@ -2929,7 +2926,7 @@ impl World {
                 }
                 o.ate_tick = tick;
                 c.hurt_tick = tick;
-                c.hurt_dir = (o.pos - c.pos).to_angle();
+                c.hurt_dir = wrap_angle((o.pos - c.pos).to_angle() - c.heading);
             }
             o.energy += gained;
             o.gain_rate += gained / dt;
@@ -3280,6 +3277,15 @@ impl World {
             .map(|(id, _, _)| id)
     }
 
+    /// The carcass at `pos` (the one whose middle is nearest for its size), if any.
+    pub fn pick_carcass(&self, pos: Vec2, slack: f32) -> Option<&Carcass> {
+        let off = |c: &Carcass| c.pos.distance(pos) / (c.radius + slack);
+        self.carcasses
+            .iter()
+            .filter(|c| off(c) <= 1.0)
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+    }
+
     /// Total energy stored in organisms, carcasses, and fields (for conservation checks).
     pub fn total_energy(&self) -> f64 {
         let body = self.config.metabolism.body_energy as f64;
@@ -3605,6 +3611,76 @@ mod tests {
         assert!(in_crowd(3, 0.0));
         assert!(in_crowd(5, 0.5));
         assert!(!in_crowd(5, 3.0));
+    }
+
+    /// A carcass can be found by where it lies.
+    #[test]
+    fn a_carcass_can_be_picked() {
+        let mut world = empty_world();
+        let genome = world.ancestor;
+        let at = Vec2::new(2000.0, 2900.0);
+        let i = add(&mut world, genome, at);
+        world.organisms[i].radius = world.config.physics.carcass_min_radius + 1.0;
+        assert!(world.pick_carcass(at, 0.5).is_none());
+        world.organisms[i].dead = Some(DeathCause::OldAge);
+        world.remove_dead();
+        assert!(world.pick_carcass(at, 0.5).is_some());
+        assert!(world.pick_carcass(at + Vec2::X * 100.0, 0.5).is_none());
+    }
+
+    /// A bite opens a tear on the side it came from, which stays put on the body and heals.
+    #[test]
+    fn bites_leave_a_tear_that_heals() {
+        let mut world = empty_world();
+        let genome = world.ancestor;
+        let i = add(&mut world, genome, Vec2::new(2000.0, 2900.0));
+        world.step();
+        let (config, tick) = (world.config.clone(), world.tick);
+        let o = &mut world.organisms[i];
+        o.heading = 1.0;
+        let bite = |o: &mut Organism, from: f32| {
+            let st = Strike {
+                bite: 1e-4,
+                hunter_pos: o.pos + Vec2::from_angle(from),
+                ..Default::default()
+            };
+            take_from_prey(o, &st, &config, tick, 0.0);
+        };
+        bite(o, 1.5);
+        assert!((o.hurt_dir - 0.5).abs() < 1e-3, "{}", o.hurt_dir);
+        assert_eq!(o.torn_tick, tick);
+        o.tear = 0.5;
+        bite(o, 3.0);
+        assert!((o.hurt_dir - 0.5).abs() < 0.1, "it jumped to {}", o.hurt_dir);
+        o.tear = 0.0;
+        for _ in 0..8 {
+            world.step();
+        }
+        assert!(world.organisms[0].tear > 0.5);
+        for _ in 0..90 {
+            world.step();
+        }
+        assert_eq!(world.organisms[0].tear, 0.0);
+    }
+
+    /// The size scaling rule changes what big bodies cost to run, not the smallest.
+    #[test]
+    fn size_scaling_sets_what_big_bodies_cost() {
+        let cost = |scaling: f32, mass: f32| {
+            let mut world = empty_world();
+            world.config.metabolism.size_scaling = scaling;
+            let genome = world.ancestor;
+            let i = add(&mut world, genome, Vec2::new(2000.0, 2900.0));
+            world.organisms[i].mass = mass;
+            // Healthy and full of nutrients, so it pays for no healing or nitrogen fixing.
+            world.organisms[i].hp = world.organisms[i].max_hp();
+            world.organisms[i].nutrients = 1e6;
+            world.step();
+            world.organisms[0].cost_rate
+        };
+        assert!((cost(0.5, 1.0) / cost(0.75, 1.0) - 1.0).abs() < 0.01);
+        let big = cost(0.5, 256.0) / cost(0.75, 256.0);
+        assert!((big - 0.25).abs() < 0.01, "{big}");
     }
 
     /// A crowd drifts with the water, in step, without shaking.

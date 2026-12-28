@@ -18,7 +18,7 @@ struct Vertex {
     @location(4) body: vec4<f32>,   // body: elongation, segments/6, jaws, pattern; part: kind|toward<<4, size, mirror|index, seed
     @location(5) diet: vec4<f32>,   // photo, chemo, scavenge, hunt (carcass: consumed)
     @location(6) state: vec4<f32>,  // energy, health, flags, maturity
-    @location(7) motion: vec4<f32>, // moving, walking, eating flash, hurt flash
+    @location(7) motion: vec4<f32>, // moving, walking, eating flash, tear from a bite (how far open)
     @location(8) chem: vec4<f32>,   // oxygenic, toxin, fixation, lure
     @location(9) wound: vec4<f32>,  // direction of the last bite (body-relative angle / 2π); part: how far toward
 };
@@ -106,8 +106,8 @@ fn fill(dist: f32, w: f32, aa: f32) -> f32 {
     return 1.0 - smoothstep(w - aa, w + aa, dist);
 }
 
-// Effects: gulp (1), bite (2), scavenging crumbs (3), impact shockwave (4), fluid spurting from
-// a host's torn wall (5; x = outward).
+// Effects: gulp (1), scavenging crumbs (3), impact shockwave (4), fluid spurting from a torn
+// wall (5; x = outward).
 fn effect(in: VertexOutput) -> vec4<f32> {
     let kind = u32(in.shape.z + 0.5);
     let age = in.shape.w;
@@ -125,19 +125,6 @@ fn effect(in: VertexOutput) -> vec4<f32> {
         let ring = 1.0 - smoothstep(0.0, 0.08 + aa, abs(d - (0.3 + 1.2 * (1.0 - age * age))));
         col = in.tint.rgb * 1.2 * body + vec3<f32>(1.6, 1.4, 0.9) * ring;
         a = max(body * 0.9, ring * fade);
-    } else if kind == 2u {
-        // Bite: red droplets burst outward, plus a bright chomp arc.
-        var drops = 0.0;
-        for (var k = 0; k < 7; k++) {
-            let ang = seed + f32(k) * 0.9 + hash21(vec2<f32>(seed, f32(k))) * 0.6;
-            let dist = 0.2 + age * (0.9 + hash21(vec2<f32>(f32(k), seed)) * 0.9);
-            let c = vec2<f32>(cos(ang), sin(ang)) * dist;
-            drops = max(drops, dot_at(p, c, 0.16 * fade + aa * 0.5, aa));
-        }
-        let arc = (1.0 - smoothstep(0.0, 0.07 + aa, abs(d - 0.55 - age * 0.3))) * fade;
-        let blood = mix(in.tint.rgb, vec3<f32>(0.9, 0.05, 0.03), 0.7) * 2.2;
-        col = blood * drops + vec3<f32>(2.0, 1.4, 1.2) * arc;
-        a = max(drops, arc) * fade;
     } else if kind == 3u {
         // Scavenging: crumbs of the carcass scatter and drift down.
         var crumbs = 0.0;
@@ -150,7 +137,7 @@ fn effect(in: VertexOutput) -> vec4<f32> {
         col = mix(vec3<f32>(grey), vec3<f32>(0.35, 0.22, 0.1), 0.6) * 1.6;
         a = crumbs * fade;
     } else if kind == 5u {
-        // Burst: droplets of the host's fluid fan out of the tear, slowing, in a thinning puff.
+        // Burst or bitten: droplets of the body's fluid fan out of the tear, slowing, in a thinning puff.
         var drops = 0.0;
         let run = 1.0 - fade * fade;
         for (var k = 0; k < 11; k++) {
@@ -183,10 +170,72 @@ fn pocket(in: VertexOutput, d: f32, aa: f32) -> vec4<f32> {
     return vec4<f32>(host * 0.35, 0.45 * (1.0 - smoothstep(0.7, 1.0 + aa, d)));
 }
 
+// How a dead body has come open (`q`: the body stretched to the unit circle).
+struct Corpse {
+    gone: f32,   // the part of it that's missing
+    lip: f32,    // the torn edge of what's left
+    hollow: f32, // how much of its insides ran out
+    spill: f32,  // bits of them outside
+}
+
+// Burst open on the side at `dir`, `open` of the way (0-1), in one of four ways: a side blown
+// out (0), split from the edge inward (1), half crumbled away (2), or punctured and run empty,
+// leaving the skin (3).
+fn corpse(q: vec2<f32>, kind: u32, dir: f32, open: f32, seed: f32, aa: f32) -> Corpse {
+    let n = vec2<f32>(cos(dir), sin(dir));
+    let at = vec2<f32>(dot(q, n), dot(q, vec2<f32>(-n.y, n.x))); // x: toward the opening
+    let s = seed * 40.0;
+    var c = Corpse(0.0, 0.0, 0.0, 0.0);
+    var left = 1.0; // distance from the opening, into what's left
+    var mouth = 0.4; // half the opening's width
+    if kind == 0u || kind == 3u {
+        let wide = kind == 0u;
+        let out = at - vec2<f32>(select(1.02, 1.0, wide), 0.0);
+        let a = atan2(out.y, out.x);
+        let ragged = 1.0 + 0.09 * sin(a * 7.0 + s) + 0.06 * sin(a * 13.0 - s);
+        mouth = select(0.3, 0.7, wide);
+        left = length(out) - mouth * open * ragged;
+        c.hollow = select(1.0, 0.45, wide) * open;
+    } else if kind == 1u {
+        // (Closed at its inner end, past the middle.)
+        let half = 0.42 * open * smoothstep(-0.4, 1.0, at.x);
+        let jag = 0.05 * sin(at.x * 9.0 + s) + 0.025 * sin(at.x * 21.0 - s);
+        left = max(abs(at.y + jag) - half, -0.4 - at.x);
+        c.hollow = 0.35 * open;
+    } else {
+        let jag = 0.1 * sin(at.y * 5.0 + s) + 0.05 * sin(at.y * 13.0 - s);
+        left = mix(1.3, 0.12, open) + jag - at.x;
+        mouth = 0.75;
+        c.hollow = 0.3 * open;
+    }
+    c.gone = 1.0 - smoothstep(-aa, aa, left);
+    c.lip = (1.0 - smoothstep(0.02, 0.1, left)) * (1.0 - c.gone) * open;
+    // The spill: bits drifting out of the opening (crumbs of the missing half).
+    let start = select(0.85, 0.35, kind == 2u);
+    for (var k = 0; k < 8; k++) {
+        let h1 = hash21(vec2<f32>(s, f32(k)));
+        let h2 = hash21(vec2<f32>(f32(k) + 9.0, s));
+        let p = vec2<f32>(start + open * (1.3 - start) * h1, (h2 - 0.5) * 2.0 * mouth * (0.6 + 0.4 * h1));
+        c.spill = max(c.spill, dot_at(at, p, (0.035 + 0.06 * fract(h1 * 7.0)) * open, aa));
+    }
+    return c;
+}
+
 // Something bursting out of a host (see `BURST_PUSH`, `BURST_HEAL` in render/mod.rs; keep them
 // in step): seconds until the wall tears, and until it has healed.
 const BURST_PUSH: f32 = 0.8;
 const BURST_HEAL: f32 = 2.1;
+
+// A ragged hole in a body's wall. `at`: from its middle (inward, around the body), `hole`: its
+// size, `open`: 0-1. x: what's left of the body here, y: raw flesh around the hole.
+fn torn_wall(at: vec2<f32>, hole: f32, open: f32, seed: f32, aa: f32) -> vec2<f32> {
+    let ragged = hole * (1.0 + 0.18 * sin(atan2(at.y, at.x) * 9.0 + seed * 20.0));
+    let hd = length(at);
+    return vec2<f32>(
+        smoothstep(ragged - aa, ragged + aa, hd),
+        (1.0 - smoothstep(ragged, ragged + 0.14, hd)) * open,
+    );
+}
 
 // Distance from p to segment a-b, and the position along it (0..1).
 fn seg(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
@@ -1368,9 +1417,6 @@ fn part(in: VertexOutput) -> vec4<f32> {
         col = mix(mix(vec3<f32>(grey), col, 0.2) * 0.6, col, in.motion.y);
         alpha *= 0.85 * (1.0 - in.motion.x);
     }
-    // Hurt: one quick, faint flash.
-    let hurt = in.motion.w;
-    col = mix(col, col * vec3<f32>(1.35, 0.75, 0.7), hurt * hurt * hurt * 0.2);
     return vec4<f32>(col, alpha);
 }
 
@@ -1683,7 +1729,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         col += vec3<f32>(0.1, 0.9, 1.0) * in.diet.y * 0.6 * f32(!dead); // chemotrophs glow
         col += vec3<f32>(0.4, 1.2, 1.0) * in.chem.w * 1.5 * f32(!dead); // lures glow
-        col = mix(col, col * vec3<f32>(1.4, 0.7, 0.65), hurt * hurt * hurt * 0.2);
         let body = vec4<f32>(col, a * cut * select(0.95, 0.6, dead) * (1.0 - select(0.0, in.motion.x, dead)));
         return mix(body, vec4<f32>(overlay.rgb, 1.0), overlay.a * (1.0 - body.a * 0.5));
     }
@@ -1692,22 +1737,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let pattern = u32(in.body.w * 255.0 + 0.5);
     var q = p;
 
-    // Carcasses are torn in two along a jagged line; bites come out of the edge.
+    // Carcasses have burst open; bites come out of the edge.
     var torn_away = 0.0;
     var fresh_wound = 0.0;
+    var burst = Corpse(0.0, 0.0, 0.0, 0.0);
     if dead {
         let consumed = in.diet.x;
-        let tear_angle = seed * TAU;
-        let n = vec2<f32>(cos(tear_angle), sin(tear_angle));
-        let perp = vec2<f32>(-n.y, n.x);
-        let zig = (abs(fract(dot(q, perp) * 3.5 + seed * 7.0) - 0.5) - 0.25) * 0.28;
-        let side = dot(q, n) - zig;
-        let gap = (0.1 + 0.1 * consumed) * (1.0 - in.motion.y);
-        if abs(side) < gap * 0.5 {
-            torn_away = 1.0;
+        if in.wound.w > 0.0 {
+            burst = corpse(q, u32(in.wound.z * 255.0 + 0.5), in.wound.y * TAU, in.wound.w, seed, aa);
+            torn_away = burst.gone;
         }
-        // Each half drifts apart a little.
-        q = q - n * sign(side) * gap * 0.5;
         // Bite marks grow with how much has been eaten.
         let bites = i32(floor(consumed * 9.0));
         for (var k = 0; k < bites; k++) {
@@ -1717,6 +1756,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let bd = length(q - c);
             if bd < br {
                 torn_away = 1.0;
+                burst.spill = 0.0;
             }
             fresh_wound = max(fresh_wound, 1.0 - smoothstep(br, br + 0.12, bd));
         }
@@ -1734,6 +1774,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let wobble_amp = select(0.035, 0.05, dead);
     let wobble_t = select(time * 1.3, 0.0, dead);
     var edge = 1.0 + wobble_amp * sin(angle * 5.0 + wobble_t + seed * 30.0);
+    if dead {
+        // Gone slack: the outline sags in here and there.
+        edge -= 0.09 * in.wound.w * smoothstep(0.0, 1.0, sin(angle * 2.0 + seed * 23.0));
+    }
     // Something bursting out of it: the wall bulges and trembles where it pushes, then tears
     // open there and heals.
     var tear_cut = 1.0;
@@ -1749,14 +1793,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let open = smoothstep(BURST_PUSH - 0.05, BURST_PUSH + 0.1, t)
             * (1.0 - smoothstep(BURST_PUSH + 0.4, BURST_HEAL, t));
         if open > 0.0 {
-            // Ragged edges, raw flesh around them.
-            let at = vec2<f32>((db - 1.0) * 0.8, off);
-            let ragged = 1.0 + 0.18 * sin(atan2(at.y, at.x) * 9.0 + seed * 20.0);
-            let hole = width * 1.35 * open * ragged;
-            let hd = length(at);
-            tear_cut = smoothstep(hole - aa, hole + aa, hd);
-            tear_raw = (1.0 - smoothstep(hole, hole + 0.14, hd)) * open;
+            let tear = torn_wall(vec2<f32>((db - 1.0) * 0.8, off), width * 1.35 * open, open, seed, aa);
+            tear_cut = tear.x;
+            tear_raw = tear.y;
         }
+    }
+    // Bitten: a smaller tear, bigger the worse it's hurt, closing once it's left alone.
+    if !dead && hurt > 0.0 {
+        let off = wrap_angle(angle - in.wound.x * TAU);
+        let hole = (0.16 + 0.14 * (1.0 - in.state.y)) * hurt;
+        let tear = torn_wall(vec2<f32>((db - 1.0) * 0.8, off), hole, hurt, seed, aa);
+        tear_cut *= tear.x;
+        tear_raw = max(tear_raw, tear.y);
     }
     var alpha = (1.0 - smoothstep(edge - aa, edge + aa, db)) * tear_cut;
 
@@ -1827,7 +1875,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let nucleus_c = vec2<f32>(-0.15, 0.1 * sin(seed * 20.0));
     let nucleus = 1.0 - smoothstep(0.24, 0.3, length(nq - nucleus_c));
-    col = mix(col, col * 0.45 + vec3<f32>(0.03, 0.02, 0.05), nucleus * 0.8);
+    col = mix(col, col * 0.45 + vec3<f32>(0.03, 0.02, 0.05), nucleus * 0.8 * (1.0 - burst.hollow));
 
     // Membrane rim light.
     col += base * 0.5 * smoothstep(edge - 0.18, edge - 0.02, db) * (1.0 - mouth_dark);
@@ -1867,13 +1915,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     if dead {
-        // A grey, lifeless version of the organism with raw edges where it was torn or bitten.
+        // A grey, lifeless version of the organism, emptied where it burst, raw where it was bitten.
         // motion.y: how freshly dead (colour drains to grey); motion.x: fading away.
         let grey = dot(col, vec3<f32>(0.3, 0.5, 0.2));
         let corpse = mix(vec3<f32>(grey), col, 0.2) * 0.6 * (0.85 + 0.15 * hash21(floor(q * 7.0) + seed));
         col = mix(corpse, col, in.motion.y);
         col = mix(col, vec3<f32>(0.35, 0.08, 0.06), fresh_wound * 0.6);
+        // Its contents have run out: see-through inside, with the empty skin around it.
+        let inside = 1.0 - smoothstep(edge - 0.3, edge - 0.08, db);
+        alpha *= 1.0 - 0.7 * burst.hollow * inside;
+        // The torn skin curls back, pale, along the opening.
+        col = mix(col, corpse * 1.5 + vec3<f32>(0.05), burst.lip * 0.7);
+        alpha = max(alpha, burst.lip * 0.9 * (1.0 - smoothstep(edge - aa, edge + aa, db)));
         alpha *= 1.0 - torn_away;
+        // What spilled out of it.
+        let spilt = burst.spill * (1.0 - alpha);
+        col = mix(col, mix(vec3<f32>(grey), base, 0.35) * 0.55, spilt);
+        alpha = max(alpha, spilt * 0.8);
         alpha *= 0.92 * (1.0 - in.motion.x);
         // Living inside a host (chem.x set): how it's treating its host, shown around it in the
         // host's body. chem.y is the effect (0.5 none): helping, a warm glow and motes drifting
@@ -1947,16 +2005,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    // Being bitten (or a carcass being eaten): one quick flash, a reddened wound on the side the
-    // bite came from, and a few fine bits drifting away from it.
-    if hurt > 0.01 {
+    // A carcass being eaten: a few fine bits drifting away from where.
+    if dead && hurt > 0.01 {
         let wa = in.wound.x * TAU;
         let wdir = vec2<f32>(cos(wa), sin(wa));
-        let flash = hurt * hurt * hurt;
-        col = mix(col, vec3<f32>(1.3, 0.85, 0.8), flash * 0.15 * alpha);
         let wound_at = wdir * 0.92;
-        let near = 1.0 - smoothstep(0.1, 0.45, length(q - wound_at));
-        col = mix(col, col * vec3<f32>(1.2, 0.55, 0.5), hurt * 0.5 * near * alpha);
         // The bits, in radius units (round even on long bodies).
         let start = vec2<f32>(wound_at.x * bs.hl, wound_at.y * body_width(bs, wound_at.x * bs.hl));
         let aa0 = 1.2 / max(radius_px, 0.3);

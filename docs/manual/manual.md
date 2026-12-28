@@ -431,7 +431,7 @@ basal     = 0.003 × mass^0.75 × U × (1 + 0.5 × temperature stress)
 movement  = 0.003 × mass^0.75 × 3 × effort × throttle²
 ```
 
-*Effort* is swimming strength × drag (walking is cheaper). *Throttle* is how hard it is swimming, 0 to 1. Because metabolism grows with mass^0.75, large organisms are cheaper per unit of mass but need more in total.
+*Effort* is swimming strength × drag (walking is cheaper). *Throttle* is how hard it is swimming, 0 to 1. Because metabolism grows with mass^0.75, large organisms are cheaper per unit of mass but need more in total. (Rule: `size_scaling` sets the 0.75. Lower makes big bodies cheaper to run and barely changes the smallest.)
 
 Gains come from feeding (see *Feeding*). When reserves run out, the shortfall is taken from HP instead: the organism starves.
 
@@ -475,11 +475,13 @@ Max HP = (0.3 + 1.7 × Toughness) × mass. HP is lost to starvation, suffocation
 
 ## Carcasses
 
-Every death except being eaten whole leaves a **carcass**: a grey, torn copy of the organism, parts included. It sinks at 2 × √radius units per second and drifts with the current. It holds the body's energy (1 per unit of mass, plus whatever reserves were left) and its nutrients.
+Every death except being eaten whole leaves a **carcass**: a grey, emptied copy of the organism, parts included, that has burst open. Some have a side blown out, some are split, some have half crumbled away, and some have run out through a small hole and left their skin. It sinks at 2 × √radius units per second and drifts with the current. It holds the body's energy (1 per unit of mass, plus whatever reserves were left) and its nutrients.
 
 Carcasses rot into detritus and marine snow. Small ones rot fast, within about a minute; large ones last much longer, so the carcass of a giant feeds a seafloor community for a long time. Scavengers and hunters can eat carcasses on contact, and the bites show.
 
-![A carcass from death (left) to its grey, torn remains (right).](figures/strip-dying.png)
+Click a carcass to see what species it was and how much energy and nutrients are left in it.
+
+![A body bursting open as it dies (first three), the four ways a carcass can look, and two that have been partly eaten.](figures/strip-dying.png)
 
 # Feeding
 
@@ -528,7 +530,7 @@ A hunter attacks organisms of other species that touch it in front of its **mout
 ![The mouth, the body, and a tentacle's grasp.](figures/diagram-reach.svg)
 
 - **Engulfing.** Prey with a radius up to 60% of the hunter's is swallowed whole. The chance per second is 1 × hunting capability, reduced by the prey's armor on the side it is attacked from, and to a third if the prey is holding on with a holdfast. Holding onto rock (`anchor_engulf_resist`) and onto a bigger organism (`latch_engulf_resist`) have a rule each, both 3 by default.
-- **Biting.** Larger prey is bitten. The hunter tears off 0.3 × hunting × (0.2 + 1.8 × jaws) × radius² of the prey's mass per second, reduced by the prey's armor on that side. Bitten prey loses mass and HP and has to regrow.
+- **Biting.** Larger prey is bitten. The hunter tears off 0.3 × hunting × (0.2 + 1.8 × jaws) × radius² of the prey's mass per second, reduced by the prey's armor on that side. Bitten prey loses mass and HP and has to regrow. A small tear shows where it's bitten, bigger the worse it's hurt, and closes when it's left alone.
 - **Spines.** The prey's spines on the attacked side hurt the hunter in proportion to what it eats.
 - **Digestion.** The hunter gains 80% × (0.4 + 0.6 × hunting) of the prey's energy (1 per unit of mass, plus its reserves) and all of its nutrients. What it can't store becomes detritus and excreted nutrients.
 - **Poison.** Toxic prey poisons the hunter: damage = 0.6 × prey toxin × mass eaten × (1 − resistance).
@@ -723,7 +725,7 @@ Events are random; the times above are averages. Acts of God (see *Observing the
 
 ## The inspector
 
-Clicking an organism opens the inspector and follows it. From the top, it shows:
+Clicking an organism opens the inspector and follows it. Clicking a carcass shows what's left in it. From the top, it shows:
 
 - **Dials**: energy (a bolt), health (a heart), growth (a sprout: its mass, of its adult mass), age (an hourglass: of its lifespan, in hours, days or years) and nutrients (a molecule). Under each is how much it has, of the most it can have. Hover one for its name and percentage.
 - **How it is faring**: a bar for the energy it gains less what it spends, filling to the right when it is thriving and to the left when it is stressed, and beside it how many offspring it has had. The rate is given in energy per second and as a percentage of a full store per hour of the world's day, which is how far the energy dial will move. Hover the bar for how long its energy will last, or take to fill up.
@@ -791,7 +793,7 @@ Esc pauses the world and opens a menu: save, load another world, start a new one
 | Drag, WASD, arrow keys | Pan |
 | Scroll | Zoom toward the cursor |
 | Home | Show the whole world |
-| Click | Inspect and follow an organism (F toggles following). Clicking empty water lets go of it and of any highlighted species |
+| Click | Inspect a carcass, or inspect and follow an organism (F toggles following). Clicking empty water lets go of it and of any highlighted species |
 | Right-click | Inspect the water |
 | Space | Pause and resume |
 | Esc | Pause and open the pause menu, or close it (see above) |

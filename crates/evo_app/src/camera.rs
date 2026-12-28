@@ -243,6 +243,10 @@ fn start_camera(
         {
             center = Vec2::new(c.pos.x, c.pos.y);
             zoom = options.follow_zoom;
+            commands.insert_resource(crate::sim::Selection {
+                carcass: Some(crate::sim::CarcassMark::of(c)),
+                ..Default::default()
+            });
         }
     } else if let Some(name) = &options.follow {
         let needle = name.to_lowercase();
@@ -433,7 +437,13 @@ pub(crate) fn camera_input(
             && let Some(p) = cursor_world
         {
             let slack = 6.0 * cam.zoom;
-            selection.organism = world.pick(glam::Vec2::new(p.x, p.y), slack);
+            let at = glam::Vec2::new(p.x, p.y);
+            selection.organism = world.pick(at, slack);
+            // The living first: carcasses often lie under them.
+            selection.carcass = match selection.organism {
+                Some(_) => None,
+                None => world.pick_carcass(at, slack).map(crate::sim::CarcassMark::of),
+            };
             if selection.organism.is_some() {
                 selection.follow = true;
                 sound.0 = Some(crate::ui_sfx::UiSound::OrganismSelect);

@@ -179,7 +179,8 @@ initial_oxygen = 1.0           # Oxygen in the air at the start (1.0 = today's a
 initial_co2 = 1.0              # CO₂ in the air at the start (1.0 = today's air)
 
 [metabolism]
-basal = 0.003                  # Basal metabolism (energy/s) = basal × mass^0.75 × upkeep multiplier
+basal = 0.003                  # Basal metabolism (energy/s) = basal × mass^size_scaling × upkeep multiplier
+size_scaling = 0.75            # How fast metabolism and swimming costs grow with size (mass^this): lower makes big bodies cheaper to run, higher dearer; the smallest (mass 1) are unaffected
 move_cost = 3.0                # Swimming at full throttle costs this × basal metabolism, on top of it
 build_cost = 1.25              # Energy to build one unit of body mass
 body_energy = 1.0              # Energy in one unit of body mass when eaten or decomposed

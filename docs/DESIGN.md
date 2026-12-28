@@ -265,7 +265,7 @@ needs     = (basal + movement) × breathing/fermentation cost (§4)
 + photosynthesis, chemosynthesis, scavenging, hunting (below)
 ```
 
-- Metabolism scales with `mass^0.75` (Kleiber): large organisms are cheaper per unit mass but need more in total.
+- Metabolism scales with `mass^0.75` (Kleiber; `metabolism.size_scaling` sets the power): large organisms are cheaper per unit mass but need more in total.
 - If reserves hit zero, the deficit comes out of HP (starvation).
 
 ### Food sources
@@ -316,7 +316,7 @@ The viewer shows the child swelling out of the parent through a neck that pinche
 | Old age (past lifespan: 20% chance per second) | Corpse |
 | Engulfed | No lasting corpse — eaten whole. The viewer shows it slide into the hunter's mouth, pass inside and be digested there as a greying, shrinking food vacuole over 3 seconds (purely visual: it's already dead). Unless it resists digestion and survives inside (below) |
 
-Every corpse becomes a **carcass**: its colours drain away and it becomes a grey, torn version of the organism (parts included) that sinks, can be eaten on contact (bites show), and decays into the **detritus field** (marine snow). Small carcasses decompose within about a minute; large ones last much longer, so a whale fall feeds a seafloor community.
+Every corpse becomes a **carcass**: its colours drain away and it bursts open in one of four ways and becomes a grey, emptied version of the organism (parts included) that sinks, can be eaten on contact (bites show), and decays into the **detritus field** (marine snow). Small carcasses decompose within about a minute; large ones last much longer, so a whale fall feeds a seafloor community.
 
 Scavengers live two ways: eating carcasses on contact ("Eating a carcass"), and filtering marine snow from the water and the sediment that piles up on the seafloor ("Eating marine snow").
 
