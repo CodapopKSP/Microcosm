@@ -1069,10 +1069,19 @@ pub struct PhysicsConfig {
     pub buoyancy_speed: f32,
     /// Brownian jitter speed at radius 1 (falls off as 1/radius).
     pub brownian: f32,
+    /// An organism with more others than this right by it is in a crowd, and doesn't jitter.
+    pub brownian_neighbours: u32,
+    /// No longer used (from unreleased versions); still read from their saves.
+    #[serde(skip_serializing, rename = "brownian_space")]
+    pub legacy_brownian_space: Option<f32>,
+    #[serde(skip_serializing, rename = "kin_spacing")]
+    pub legacy_kin_spacing: Option<f32>,
     /// How quickly velocity follows thrust (/s, divided by √radius).
     pub response: f32,
     /// Fraction of overlap resolved per tick when bodies push apart.
     pub push_stiffness: f32,
+    /// How firmly crowded bodies keep from being pressed into each other (0 = not at all).
+    pub crowd_blocking: f32,
     /// Max speed penalty at full armor.
     pub armor_speed_penalty: f32,
     /// Sinking per unit of part mass (as a fraction of body mass), in buoyancy units.
@@ -1092,8 +1101,12 @@ impl Default for PhysicsConfig {
         Self {
             buoyancy_speed: 3.0,
             brownian: 8.0,
+            brownian_neighbours: 6,
+            legacy_brownian_space: None,
+            legacy_kin_spacing: None,
             response: 20.0,
             push_stiffness: 0.5,
+            crowd_blocking: 7.0,
             armor_speed_penalty: 0.15,
             part_density: 1.5,
             carcass_sink: 2.0,

@@ -228,8 +228,10 @@ burst_damage = 0.75            # Bursting out costs the host this × (mass burst
 [physics]
 buoyancy_speed = 3.0           # Vertical drift at full buoyancy (× √radius), units/s
 brownian = 8.0                 # Random jitter speed at radius 1, units/s; scales as 1 / radius
+brownian_neighbours = 6        # An organism with more others than this right by it is in a crowd, and does not jitter
 response = 20.0                # How fast velocity follows thrust, per second, / √radius
 push_stiffness = 0.5           # Fraction of the overlap between two bodies resolved per tick
+crowd_blocking = 7.0           # How firmly crowded organisms keep from being pressed into each other by swimming, floating and currents (0 = not at all; 7 = fully once they overlap by 1/7 of a radius)
 armor_speed_penalty = 0.15     # Fraction of max speed lost at full armor
 part_density = 1.5             # Sinking per unit of part mass (as a fraction of body mass), in buoyancy units
 carcass_sink = 2.0             # Carcass sinking speed (× √radius), units/s

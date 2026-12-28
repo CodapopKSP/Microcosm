@@ -16,7 +16,7 @@ use glam::Vec2;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, FeedingConfig};
+use crate::config::{Config, FeedingConfig, PhysicsConfig};
 use crate::environment::{EnvEvent, Environment};
 use crate::events::{Events, WorldEvent, barrier_height};
 use crate::genome::{Genome, drive};
@@ -44,8 +44,29 @@ const CURRENT_INTERVAL: u64 = 4;
 /// can lag a tick).
 const LIGHT_INTERVAL: u64 = 2;
 /// Ticks between looks at what's touching an organism that can neither move nor hunt (staggered
-/// by id): all it does about it is get pushed away, by as much more each time.
+/// by id): all it does about it is get pushed away, the same way until it looks again.
 const REST_CONTACT_INTERVAL: u64 = 2;
+/// Bodies with a gap this small between them (in its body radii) count as right by an organism.
+const CROWD_GAP: f32 = 1.5;
+/// Bodies this close, relative to just touching, press on each other (fully once they touch).
+const PRESSURE_REACH: f32 = 1.1;
+/// How fast a squeezed body's pressure builds up, each look: per overlap beyond [`PRESSURE_SLACK`]
+/// (both in radii of the smaller body). Much faster and crowds shake.
+const PRESSURE_RATE: f32 = 0.3;
+const PRESSURE_SLACK: f32 = 0.1;
+const MAX_PRESSURE: f32 = 300.0;
+/// How far one body's pressure can rise above that of those around it.
+const PRESSURE_LEAD: f32 = 30.0;
+/// The furthest others can push a body out of the way in a tick (in its radii). Two bodies stuck
+/// on top of each other in a packed crowd would otherwise thrash about.
+const MAX_PUSH: f32 = 0.1;
+/// The most that push can change from one look to the next (in its radii), and the most that what
+/// holds a body back can (units/s): sudden changes show as shaking, and set off its neighbours.
+const PUSH_SLEW: f32 = 0.02;
+const HOLD_SLEW: f32 = 1.0;
+/// How much of a change in what holds a body back it takes on each look (all at once, bodies
+/// meeting would bounce to and fro).
+const HOLD_RESPONSE: f32 = 0.08;
 /// Ticks between re-sorting organisms into spatial order (neighbours close in memory).
 const SORT_INTERVAL: u64 = 100;
 /// Drives weaker than this are ignored (skips sensing work for genes that drifted near neutral).
@@ -59,6 +80,12 @@ struct Intent {
     heading: f32,
     throttle: f32,
     push: Vec2,
+    /// What the bodies in its way take off its velocity.
+    held: Vec2,
+    /// How hard it's squeezed by those around it.
+    pressure: f32,
+    /// Several others are right by it.
+    in_crowd: bool,
     attack: u32,
     carcass: u32,
     /// What each tentacle grabs (organism index, or carcass index | CARCASS; NONE = nothing).
@@ -659,7 +686,10 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     let mut intent = Intent {
         heading: onward,
         throttle: 0.0,
-        push: Vec2::ZERO,
+        push: o.push,
+        held: o.held,
+        pressure: o.pressure,
+        in_crowd: o.in_crowd,
         attack: NONE,
         carcass: NONE,
         grabs: [NONE; MAX_GRASPS],
@@ -693,6 +723,20 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         Some(k)
     };
     let mut push = Vec2::ZERO;
+    // Its velocity once bodies in its way hold it back: it doesn't run into one faster than that
+    // one moves itself. So a crowd drifts with the water like a raft, and doesn't squeeze
+    // together where everything in it presses the same way (toward the light, a vent, the
+    // surface it floats up to) or where currents meet.
+    let wants = o.wants(&cfg.physics);
+    let mut going = wants;
+    // In a big crowd that isn't enough: a little gives at every layer. So pressure builds up in
+    // bodies while they overlap, and pushes them from where it's high to where it's low until
+    // they barely do.
+    let (mut squeeze, mut deepest) = (Vec2::ZERO, -1.0f32);
+    let (mut around, mut pressing) = (0.0, 0.0);
+    // Others this close are right by it: with several, it's in a crowd and doesn't jitter.
+    let close = CROWD_GAP * r;
+    let mut neighbours = 0;
     let latched = o.latch.map_or(NONE, |l| l.index);
     let latch_size = cfg.symbiosis.latch_max_radius;
     let mut latch_radius = 0.0;
@@ -705,6 +749,7 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         let d = e.pos - pos;
         let dist2 = d.length_squared();
         let min = r + e.radius;
+        neighbours += (dist2 < (min + close).powi(2)) as u32;
         // Bodies held together by a holdfast don't push each other apart. (Checked only for
         // those that overlap: it reads the other organism, which is likely not in the cache.)
         let held = || {
@@ -714,6 +759,18 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
                         .latch
                         .is_some_and(|l| l.index as usize == i)
         };
+        let nearly = min * PRESSURE_REACH;
+        if dist2 < nearly * nearly && (!hunts || spares(e)) && !held() {
+            let dist = dist2.sqrt().max(1e-4);
+            let share = e.radius * e.radius / (mass + e.radius * e.radius);
+            let touching = ((nearly - dist) / (nearly - min)).min(1.0);
+            let theirs = ctx.organisms[e.index as usize].pressure;
+            let both = 0.5 * (o.pressure + theirs);
+            around += theirs * touching;
+            pressing += touching;
+            squeeze -= d / dist * both * touching * (2.0 * share).min(1.0);
+            deepest = deepest.max((min - dist) / r.min(e.radius));
+        }
         if dist2 < min * min && !held() {
             if t.anchor > 0.0 && r <= latch_size * e.radius && e.radius > latch_radius {
                 latch_radius = e.radius;
@@ -727,7 +784,14 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
                 Vec2::from_angle((h >> 40) as f32 / (1u64 << 24) as f32 * std::f32::consts::TAU)
             };
             let other_mass = e.radius * e.radius;
-            push -= dir * (min - dist) * (other_mass / (mass + other_mass));
+            let share = other_mass / (mass + other_mass);
+            push -= dir * (min - dist) * share;
+            // (Something much smaller is no obstacle, nor is prey.)
+            if !hunts || spares(e) {
+                let deep = (min - dist) / r.min(e.radius) * cfg.physics.crowd_blocking;
+                let closing = (going - ctx.organisms[e.index as usize].moved).dot(dir);
+                going -= dir * closing.max(0.0) * deep.min(1.0) * (2.0 * share).min(1.0);
+            }
         }
         if hunts && !spares(e) {
             if prey.is_none_or(|(_, pr)| e.radius < pr) && reach.touches(e.pos, e.radius) > 0.0 {
@@ -744,14 +808,25 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         true
     };
     if looks {
-        ctx.grid.query(pos, reach.extent().max(r), 0.0, &mut touch);
+        // (Far enough to find those right by it.)
+        let near = r + close;
+        ctx.grid.query(pos, reach.extent().max(near), 0.0, &mut touch);
+        intent.in_crowd = neighbours > cfg.physics.brownian_neighbours;
+        let pushed = saturate(push * cfg.physics.push_stiffness / (MAX_PUSH * r).max(1e-3)) * MAX_PUSH * r;
+        intent.push = o.push + (pushed - o.push).clamp_length_max(PUSH_SLEW * r);
+        let held = going - wants + squeeze;
+        intent.pressure = if deepest < 0.0 || cfg.physics.crowd_blocking <= 0.0 {
+            0.8 * o.pressure
+        } else {
+            (o.pressure + PRESSURE_RATE * (deepest.min(1.0) - PRESSURE_SLACK))
+                .min(around / pressing.max(1e-3) + PRESSURE_LEAD)
+                .clamp(0.0, MAX_PRESSURE)
+        };
+        intent.held = o.held + ((held - o.held) * HOLD_RESPONSE).clamp_length_max(HOLD_SLEW);
+        if held == Vec2::ZERO && intent.held.length_squared() < 0.01 {
+            intent.held = held;
+        }
     }
-    let stiffness = if resting {
-        cfg.physics.push_stiffness * REST_CONTACT_INTERVAL as f32
-    } else {
-        cfg.physics.push_stiffness
-    };
-    intent.push = saturate(push * stiffness / r.max(1e-3)) * r;
     if let Some((j, _)) = prey {
         intent.attack = j;
     }
@@ -1098,6 +1173,10 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     }
     o.steer_heading = intent.heading;
     o.steer_throttle = intent.throttle;
+    o.held = intent.held;
+    o.pressure = intent.pressure;
+    o.push = intent.push;
+    o.in_crowd = intent.in_crowd;
 
     // Movement. Bodies with legs or holdfasts check whether they touch rock: legs walk on it,
     // grip resists the current, and a holdfast anchors unless the organism is swimming off.
@@ -1148,16 +1227,18 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
         } else {
             Vec2::new(0.0, -phys.fall_speed)
         };
+        o.moved = o.vel;
         o.pos += o.vel * dt;
     } else if anchored {
         o.vel = Vec2::ZERO;
+        o.moved = Vec2::ZERO;
         if o.latch.is_none() {
             o.pos += intent.push * 0.3;
         }
     } else {
         let grip = if o.touching { t.grip } else { 0.0 };
-        let drift = Vec2::new(0.0, t.buoyancy * phys.buoyancy_speed * r.sqrt());
-        let brownian = if phys.brownian > 0.0 {
+        // (Never in a crowd: it only drifts with the water and moves by itself.)
+        let brownian = if phys.brownian > 0.0 && !intent.in_crowd {
             Vec2::from_angle(o.rng.angle()) * (phys.brownian / r * o.rng.f32())
         } else {
             Vec2::ZERO
@@ -1178,8 +1259,10 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
                 cfg.world.seed,
             );
         }
-        o.pos += (o.vel + (drift + brownian + o.water) * (1.0 - grip)) * dt + intent.push;
+        o.moved = o.wants(phys) + intent.held;
+        o.pos += (o.moved + brownian * (1.0 - grip)) * dt + intent.push;
     }
+    let aimed = o.pos;
     // (Those that stayed put clear of the rock, like most held by a holdfast, still are.)
     if o.pos != start || clearance < r || !ctx.terrain.in_bounds(o.pos, r) {
         ctx.terrain.collide(&mut o.pos, &mut o.vel, r);
@@ -1191,6 +1274,9 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
         o.vel.y = o.vel.y.min(0.0);
         ctx.terrain.collide(&mut o.pos, &mut o.vel, r);
     }
+    // Stopped by rock or the surface, it isn't moving that way: what's behind it stops too.
+    let stopped = (o.pos - aimed).normalize_or_zero();
+    o.moved -= stopped * o.moved.dot(stopped).min(0.0);
 
     // Energy needs.
     let m75 = o.mass.powf(0.75);
@@ -1716,6 +1802,14 @@ fn sort_spatially(organisms: &mut Vec<Organism>) {
 }
 
 impl Organism {
+    /// How it would move through open water (units/s): under its own power, floating or sinking,
+    /// and carried by the current, less what its legs' grip on rock resists.
+    #[inline]
+    fn wants(&self, physics: &PhysicsConfig) -> Vec2 {
+        let grip = if self.touching { self.traits.grip } else { 0.0 };
+        self.vel + (self.traits.drift(physics, self.radius) + self.water) * (1.0 - grip)
+    }
+
     /// Deterministic per-tick seed for read-only phases (think) that can't advance `rng`.
     #[inline]
     fn rng_seed_for(&self, tick: u64) -> u64 {
@@ -3423,10 +3517,12 @@ mod tests {
         );
         world.organisms.push(hunter);
         world.organisms.push(prey);
+        let other = world.species.add_root(&world.ancestor, &config, 0);
+        world.organisms[1].species = other;
         // It can't swim, so it has to face its prey: it eats with its mouth.
         world.organisms[0].heading = 0.0;
         world.species.on_birth(0, &config, 0);
-        world.species.on_birth(0, &config, 0);
+        world.species.on_birth(other, &config, 0);
         let e0 = world.organisms[0].energy;
         for _ in 0..120 {
             world.step();
@@ -3446,6 +3542,170 @@ mod tests {
         config.population.initial = 0;
         config.events.enabled = false;
         World::new(config)
+    }
+
+    /// A crowd floating up against the surface packs side by side, not into one spot.
+    #[test]
+    fn crowds_dont_squeeze_together() {
+        // How many of a crowd have their centre under another's body.
+        let hidden = |blocking: f32| {
+            let mut world = empty_world();
+            world.config.physics.crowd_blocking = blocking;
+            world.config.currents.gyre_speed = 0.0;
+            world.config.currents.eddy_speed = 0.0;
+            let mut floater = world.ancestor;
+            floater.0[crate::genome::gene::BUOYANCY] = 0xFF;
+            let top = world.config.world.height;
+            for k in 0..800 {
+                let at = Vec2::new(2000.0 + (k % 40) as f32 * 4.0, top - 3.0 - (k / 40) as f32 * 4.0);
+                add(&mut world, floater, at);
+            }
+            let species = world.organisms[0].species;
+            for o in &mut world.organisms {
+                o.species = species;
+                o.repro_cooldown = 1e9;
+            }
+            for _ in 0..600 {
+                world.step();
+            }
+            let all = &world.organisms;
+            let covered = |o: &&Organism| {
+                all.iter().any(|q| q.id != o.id && q.pos.distance(o.pos) < q.radius)
+            };
+            (all.len(), all.iter().filter(covered).count())
+        };
+        let (pressed_n, pressed) = hidden(0.0);
+        let (n, spread) = hidden(Config::default().physics.crowd_blocking);
+        assert!(n >= 600 && pressed_n >= 600, "{n} {pressed_n}");
+        assert!(pressed > 100, "without it they pile up: {pressed}");
+        assert!(spread < 20, "{spread} of {n} hidden");
+    }
+
+    /// Jitter shakes an organism with no more others by it than the rules allow.
+    #[test]
+    fn no_jitter_in_a_crowd() {
+        let in_crowd = |others: usize, gap: f32| {
+            let mut world = empty_world();
+            world.config.physics.brownian_neighbours = 2;
+            let genome = world.ancestor;
+            let at = Vec2::new(2000.0, 2900.0);
+            let i = add(&mut world, genome, at);
+            let r = world.organisms[i].radius;
+            for k in 0..others {
+                let out = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 6.0);
+                add(&mut world, genome, at + out * (2.0 + gap) * r);
+            }
+            let id = world.organisms[i].id;
+            world.step();
+            world.step();
+            world.organisms.iter().find(|o| o.id == id).unwrap().in_crowd
+        };
+        assert!(!in_crowd(0, 0.0));
+        assert!(!in_crowd(2, 0.0));
+        assert!(in_crowd(3, 0.0));
+        assert!(in_crowd(5, 0.5));
+        assert!(!in_crowd(5, 3.0));
+    }
+
+    /// A crowd drifts with the water, in step, without shaking.
+    #[test]
+    fn a_crowd_floats_along_like_a_raft() {
+        let mut world = empty_world();
+        let genome = world.ancestor;
+        for k in 0..100 {
+            let at = Vec2::new(1980.0 + (k % 10) as f32 * 4.0, 2880.0 + (k / 10) as f32 * 4.0);
+            add(&mut world, genome, at);
+        }
+        for o in &mut world.organisms {
+            o.repro_cooldown = 1e9;
+        }
+        for _ in 0..300 {
+            world.step();
+        }
+        let start: Vec<Vec2> = world.organisms.iter().map(|o| o.pos).collect();
+        let (mut path, mut water) = (0.0, Vec2::ZERO);
+        for _ in 0..90 {
+            let before: Vec<Vec2> = world.organisms.iter().map(|o| o.pos).collect();
+            world.step();
+            for (o, b) in world.organisms.iter().zip(&before) {
+                path += o.pos.distance(*b);
+                water += o.water * world.config.time.dt;
+            }
+        }
+        assert_eq!(world.organisms.len(), start.len());
+        let moved: Vec<Vec2> = world.organisms.iter().zip(&start).map(|(o, s)| o.pos - *s).collect();
+        let net: f32 = moved.iter().map(|m| m.length()).sum();
+        // (Sideways: they also float up by themselves.)
+        let along = moved.iter().map(|m| m.x).sum::<f32>() / water.x;
+        assert!(path < 1.2 * net, "it shakes: {path} travelled to get {net}");
+        assert!((0.8..1.2).contains(&along), "carried at {along} of the current");
+    }
+
+    /// Two bodies stuck on top of each other in a packed mat don't thrash about.
+    #[test]
+    fn a_stuck_pair_doesnt_shake_the_mat() {
+        let mut world = empty_world();
+        let genome = world.ancestor;
+        let place = |world: &mut World, at: Vec2| add(world, genome, at);
+        for k in 0..225 {
+            let row = k / 15;
+            let x = (k % 15) as f32 * 4.0 + if row % 2 == 1 { 2.0 } else { 0.0 };
+            place(&mut world, Vec2::new(1970.0 + x, 2870.0 + row as f32 * 3.46));
+        }
+        let middle = world.organisms[112].pos;
+        let stuck = place(&mut world, middle + Vec2::new(0.05, 0.02));
+        for o in &mut world.organisms {
+            o.repro_cooldown = 1e9;
+        }
+        let ids = [world.organisms[112].id, world.organisms[stuck].id];
+        let mut last: Vec<(Vec2, Vec2)> = Vec::new();
+        let mut worst = 0.0f32;
+        for tick in 0..200 {
+            world.step();
+            let now: Vec<Vec2> = ids
+                .iter()
+                .map(|id| world.organisms.iter().find(|o| o.id == *id).unwrap().pos)
+                .collect();
+            if tick > 1 {
+                for (p, (q, step)) in now.iter().zip(&last) {
+                    worst = worst.max((*p - *q - *step).length());
+                }
+            }
+            last = now
+                .iter()
+                .enumerate()
+                .map(|(k, p)| (*p, last.get(k).map_or(Vec2::ZERO, |l| *p - l.0)))
+                .collect();
+        }
+        assert!(worst < 0.12, "a jolt of {worst} units");
+    }
+
+    /// Bodies in the way hold a hunter back, but not from kin it's starving enough to eat.
+    #[test]
+    fn a_starving_hunter_still_eats_its_kin() {
+        let mut world = empty_world();
+        let mut genome = world.ancestor;
+        genome.0[crate::genome::gene::SIZE] = 0x60;
+        genome.0[crate::genome::gene::PHOTO] = 0;
+        genome.0[crate::genome::gene::HUNT] = 0xFF;
+        let pos = Vec2::new(2000.0, 2900.0);
+        let hunter = add(&mut world, genome, pos);
+        let young = add(&mut world, genome, pos + Vec2::new(9.0, 0.0));
+        world.organisms[young].species = world.organisms[hunter].species;
+        let small = &mut world.organisms[young];
+        (small.mass, small.radius) = (4.0, 2.0);
+        let eater = world.organisms[hunter].id;
+        for _ in 0..200 {
+            for o in &mut world.organisms {
+                o.heading = 0.0;
+                o.energy = if o.id == eater { 0.1 * o.max_energy() } else { 0.9 * o.max_energy() };
+            }
+            world.step();
+            if world.organisms.iter().any(|o| o.id == eater && o.kills > 0) {
+                return;
+            }
+        }
+        panic!("the young one should have been eaten");
     }
 
     /// Add an organism of its own species (so hunters don't spare it as kin).

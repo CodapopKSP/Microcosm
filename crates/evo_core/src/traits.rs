@@ -731,6 +731,12 @@ impl Traits {
         )
     }
 
+    /// How fast a body of radius `r` floats up or sinks by itself.
+    #[inline]
+    pub fn drift(&self, physics: &crate::config::PhysicsConfig, r: f32) -> Vec2 {
+        Vec2::new(0.0, self.buoyancy * physics.buoyancy_speed * r.sqrt())
+    }
+
     /// Can move under its own power (swimming, or walking on rock).
     #[inline]
     pub fn is_motile(&self) -> bool {

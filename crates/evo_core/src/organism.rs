@@ -236,6 +236,21 @@ pub struct Organism {
     /// Touching rock or the seafloor (only tracked for organisms with legs or holdfasts).
     #[serde(default)]
     pub touching: bool,
+    /// What the bodies in its way take off its velocity (units/s).
+    #[serde(default)]
+    pub held: Vec2,
+    /// How hard it's squeezed by those around it (units/s), built up while they overlap.
+    #[serde(default)]
+    pub pressure: f32,
+    /// How it moved last tick (units/s), other than being pushed out of others.
+    #[serde(default)]
+    pub moved: Vec2,
+    /// How far the bodies overlapping it push it each tick (kept while it isn't looking).
+    #[serde(default)]
+    pub push: Vec2,
+    /// Several others are right by it (then there's no Brownian jitter).
+    #[serde(default)]
+    pub in_crowd: bool,
     /// Sim seconds.
     pub age: f32,
     pub repro_cooldown: f32,
@@ -326,6 +341,11 @@ impl Organism {
             anchored: false,
             latch: None,
             touching: false,
+            held: Vec2::ZERO,
+            moved: Vec2::ZERO,
+            pressure: 0.0,
+            push: Vec2::ZERO,
+            in_crowd: false,
             age: 0.0,
             repro_cooldown: 0.0,
             rng,

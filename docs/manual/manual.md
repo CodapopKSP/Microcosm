@@ -603,9 +603,9 @@ There is no drive to swim up or down. Bodies rise or sink by buoyancy, and the l
 - **Throttle** scales speed: top speed × throttle in the chosen direction.
 - **Small bodies stop instantly**; large ones coast.
 - **Buoyancy** gives a vertical drift of buoyancy × 3 × √radius units per second.
-- **Brownian jitter** shakes only tiny organisms (8 ÷ radius).
+- **Brownian jitter** shakes only tiny organisms (8 ÷ radius). In a crowd, with more than 6 others right by it, there is none.
 - **Currents** carry every organism that isn't anchored, reduced by its grip while touching rock.
-- **Collisions**: overlapping organisms push each other apart, the lighter one more. Rock is solid.
+- **Collisions**: overlapping organisms push each other apart, the lighter one more, and organisms in a crowd don't press into each other, so it spreads out instead of piling up and drifts with the water like a raft. Rock is solid.
 
 ## Activity labels
 

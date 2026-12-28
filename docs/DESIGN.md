@@ -341,8 +341,9 @@ The first time a named species breeds inside a host, the event log says so. Acts
 - Walking: organisms with legs that touch rock or the seafloor move at their walking speed (if faster than swimming), and grip resists the current and buoyancy.
 - Anchoring: an organism with a holdfast that touches rock and isn't swimming off stays put. Anchored offspring settle next to their parents: reefs and kelp forests.
 - Latching on: a holdfast also holds onto the outside of a bigger organism it touches, if its own radius is at most 15% of that one's (`symbiosis.latch_max_radius`). It's carried along on the outline, holdfast inward, until it swims off, outgrows the limit, or the bigger one dies. The two don't push each other apart, and it gets none of rock's extra nutrients.
-- **Buoyancy** gives a vertical drift proportional to √radius. **Brownian jitter** affects only tiny organisms. **Currents** carry everything: large slow gyres, plus eddies in the upper 450 units (curl noise, so the flow neither piles up nor empties out).
+- **Buoyancy** gives a vertical drift proportional to √radius. **Brownian jitter** affects only tiny organisms, and not in a crowd (more than 6 others right by it, `physics.brownian_neighbours`). **Currents** carry everything: large slow gyres, plus eddies in the upper 450 units (curl noise, so the flow neither piles up nor empties out).
 - Overlapping organisms push each other apart by mass. Rocks are solid.
+- Crowds don't squeeze together, but float along like a raft (`physics.crowd_blocking`): an organism carried or swimming into another goes no faster than that one moves, and pressure builds up between bodies that stay squeezed and spreads them out. So currents carry a crowd as they carry anything. Much smaller bodies and a hunter's prey are no obstacle.
 
 ---
 
