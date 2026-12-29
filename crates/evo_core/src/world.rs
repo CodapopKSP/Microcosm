@@ -21,8 +21,10 @@ use crate::environment::{EnvEvent, Environment};
 use crate::events::{Events, WorldEvent, barrier_height};
 use crate::genome::{Genome, drive};
 use crate::grid::{Entry, SpatialGrid};
+use crate::modifiers;
 use crate::organism::{Activity, Carcass, Chem, DeathCause, Grasp, Latch, Organism};
 use crate::parts::BodyShape;
+use crate::remodel;
 use crate::rng::{Rng, mix64};
 use crate::species::{SpeciesEvent, SpeciesRegistry};
 use crate::stats::{Event, EventKind, EventLog, StatSample, Stats};
@@ -43,6 +45,8 @@ const CURRENT_INTERVAL: u64 = 4;
 /// Ticks between light updates (bodies move a fraction of a unit per tick, so their shade
 /// can lag a tick).
 const LIGHT_INTERVAL: u64 = 2;
+/// How long after giving birth a hunter spares its own kind however hungry it is (sim seconds).
+const SPARES_YOUNG: f32 = 20.0;
 /// Ticks between looks at what's touching an organism that can neither move nor hunt (staggered
 /// by id): all it does about it is get pushed away, the same way until it looks again.
 const REST_CONTACT_INTERVAL: u64 = 2;
@@ -140,6 +144,7 @@ pub struct FxBurst {
 #[derive(Clone, Copy, Debug)]
 pub struct FxBody {
     pub genome: Genome,
+    pub part_sizes: Option<crate::parts::PartSizes>,
     pub heading: f32,
     pub seed: f32,
     /// The organism that swallowed it (so the viewer can follow it), if any.
@@ -572,7 +577,7 @@ fn take_from_prey(
     st: &Strike,
     config: &Config,
     tick: u64,
-    min_mass: f32,
+    min_condition: f32,
 ) -> Taken {
     let mut got = Taken {
         toxin: prey.traits.toxin,
@@ -618,7 +623,7 @@ fn take_from_prey(
         prey.hurt_dir = wrap_angle(prey.hurt_dir + 0.01 * turn);
     }
     prey.hurt_tick = tick;
-    if prey.hp <= 0.0 || prey.mass < min_mass {
+    if prey.hp <= 0.0 || prey.condition() < min_condition {
         prey.dead = Some(DeathCause::Predation);
         got.killed = true;
     }
@@ -675,6 +680,31 @@ struct ThinkCtx<'a> {
     tick: u64,
 }
 
+/// What sets off an organism's behaviour modifiers, as things are for it now.
+fn modifier_state(
+    o: &Organism,
+    crowded: bool,
+    config: &Config,
+    env: &Environment,
+    tick: u64,
+) -> modifiers::State {
+    let fullness = (o.energy / o.max_energy().max(1e-6)).clamp(0.0, 1.0);
+    let noon = config.light.surface_intensity.max(1e-6);
+    modifiers::State {
+        fullness,
+        gestation: o.gestation(),
+        grown: o.grown,
+        condition: o.condition(),
+        since_bitten: if o.hurt_tick > 0 {
+            tick.saturating_sub(o.hurt_tick) as f32 * config.time.dt
+        } else {
+            f32::INFINITY
+        },
+        crowded,
+        light: env.light.level_at(o.pos) / noon,
+    }
+}
+
 fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     let cfg = ctx.config;
     let t = &o.traits;
@@ -696,9 +726,13 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         latch: NONE,
         activity: Activity::Drifting,
     };
-    // Kin are the same species. Hunters spare kin unless they're starving.
+    // Kin are the same species. Hunters spare kin unless they're starving, and even then for a
+    // while after giving birth, which leaves them hungry right beside their young.
     let hunger = 1.0 - (o.energy / o.max_energy().max(1e-6)).clamp(0.0, 1.0);
-    let spares = |e: &Entry| e.species == o.species && hunger < cfg.feeding.kin_hunger;
+    let spares_kin = hunger < cfg.feeding.kin_hunger
+        || o.budded_tick > 0
+            && ctx.tick.saturating_sub(o.budded_tick) as f32 * cfg.time.dt < SPARES_YOUNG;
+    let spares = |e: &Entry| e.species == o.species && spares_kin;
 
     // Contacts: soft collision push, a prey candidate at the mouth or body, and one target for
     // each tentacle that reaches something.
@@ -861,8 +895,13 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         return intent;
     }
 
-    // Steering by drives.
-    let d = &t.drives;
+    // Steering by drives, as its modifiers have them just now.
+    let (mut drives, mut restlessness) = (t.drives, t.restlessness);
+    if t.modified {
+        let state = modifier_state(o, intent.in_crowd, cfg, ctx.env, ctx.tick);
+        modifiers::apply(&t.modifiers, &state, &mut drives, &mut restlessness);
+    }
+    let d = &drives;
     let fc = &cfg.feeding;
     let food = fc.hunger_min + (fc.hunger_max - fc.hunger_min) * hunger;
     let env = ctx.env;
@@ -992,7 +1031,7 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     let mut rng = Rng::new(o.rng_seed_for(ctx.tick));
     if magnitude > 0.05 {
         intent.heading = steer.to_angle();
-        intent.throttle = magnitude.min(1.0).max(t.restlessness * 0.5);
+        intent.throttle = magnitude.min(1.0).max(restlessness * 0.5);
         // Label by the strongest component.
         let parts = [
             (foraging.length() + carrion.length(), Activity::Foraging),
@@ -1021,10 +1060,10 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
             .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
             .map(|p| p.1)
             .unwrap_or(Activity::Wandering);
-    } else if t.restlessness > 0.0 {
-        intent.throttle = t.restlessness * 0.6;
+    } else if restlessness > 0.0 {
+        intent.throttle = restlessness * 0.6;
         // Occasional random turns.
-        if rng.chance(t.restlessness * 1.5 * cfg.time.dt) {
+        if rng.chance(restlessness * 1.5 * cfg.time.dt) {
             intent.heading = onward + rng.signed() * std::f32::consts::FRAC_PI_2;
         }
         intent.activity = Activity::Wandering;
@@ -1384,15 +1423,12 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     if stress > 1.0 {
         temperature_damage = met.temp_damage * (stress - 1.0).min(10.0) * max_hp * dt;
     }
-    let mut starvation = 0.0;
-    if o.energy < 0.0 {
-        starvation = -o.energy * met.starvation_damage;
-        o.energy = 0.0;
-    }
+    let starvation = starve(o, cfg);
     o.hp -= temperature_damage + suffocation + poison + starvation;
 
     regenerate(o, cfg);
     grow(o, cfg, f32::INFINITY);
+    remodel_in_turn(o, o.in_crowd, cfg, env, ctx.tick);
     o.energy = o.energy.min(o.max_energy());
     o.hp = o.hp.min(o.max_hp());
     // Nutrients beyond the store are excreted.
@@ -1424,7 +1460,7 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
 
     // What lives inside it.
     if !o.inclusions.is_empty() && o.dead.is_none() {
-        crate::symbiosis::carry(o, cfg, env);
+        crate::symbiosis::carry(o, cfg, env, ctx.tick);
     }
 }
 
@@ -1477,10 +1513,10 @@ impl LifeEvents {
     }
 }
 
-/// Whether an organism is ready to bud: a healthy adult, rested, with reserves enough.
+/// Whether an organism is ready to bud: at full term, rested, with reserves enough.
 pub(crate) fn ready_to_bud(o: &Organism) -> bool {
     o.dead.is_none()
-        && o.is_adult()
+        && o.is_full_term()
         && o.repro_cooldown <= 0.0
         && o.energy >= o.traits.repro_threshold * o.max_energy()
 }
@@ -1506,15 +1542,14 @@ pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> 
     let config = w.config;
     let rc = &config.reproduction;
     let cc = &config.chemistry;
-    let min_mass = config.genes.min_radius * config.genes.min_radius;
     let t = o.traits.clone();
-    let child_mass = (t.adult_mass * t.birth_fraction).max(min_mass);
-    let child_reserves = child_mass * t.reserve_factor * rc.newborn_reserves;
+    let child_mass = t.child_mass;
+    let child_reserves = child_mass * t.reserve_factor * t.newborn_energy;
     let child_store = 0.25 * child_mass * cc.nutrient_store;
-    let spare_mass = o.mass - 0.5 * t.adult_mass;
+    let spare_mass = o.mass - 0.5 * t.full_mass;
     let count = max
-        .min(((spare_mass + 1e-3) / child_mass) as u32)
-        .min((o.energy / child_reserves.max(1e-6)) as u32)
+        .min((spare_mass / child_mass + 0.01) as u32)
+        .min((o.energy / child_reserves.max(1e-6) + 1e-3) as u32)
         .min((o.nutrients.max(0.0) / child_store.max(1e-6)) as u32);
     if count == 0 {
         return Vec::new();
@@ -1524,7 +1559,7 @@ pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> 
     let new_mass = old_mass - child_mass * count as f32;
     o.hp *= new_mass / old_mass;
     o.set_mass(new_mass);
-    o.energy -= child_reserves * count as f32;
+    o.energy = (o.energy - child_reserves * count as f32).max(0.0);
     o.nutrients -= child_store * count as f32;
     // Reserves and nutrients the smaller parent can't hold go to the children.
     let child_energy_room = child_mass * t.reserve_factor - child_reserves;
@@ -1597,6 +1632,20 @@ pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> 
     children
 }
 
+/// Now and then, grow or shed the parts its modifiers change.
+pub(crate) fn remodel_in_turn(
+    o: &mut Organism,
+    crowded: bool,
+    cfg: &Config,
+    env: &Environment,
+    tick: u64,
+) {
+    if o.traits.remodels && (o.id + tick).is_multiple_of(remodel::INTERVAL) {
+        let state = modifier_state(o, crowded, cfg, env, tick);
+        remodel::remodel(o, &state, cfg, remodel::INTERVAL as f32 * cfg.time.dt);
+    }
+}
+
 /// Heal toward full health, paying for it from reserves.
 pub(crate) fn regenerate(o: &mut Organism, cfg: &Config) {
     let met = &cfg.metabolism;
@@ -1611,18 +1660,41 @@ pub(crate) fn regenerate(o: &mut Organism, cfg: &Config) {
     }
 }
 
-/// Grow toward adult size (by at most `room` mass), limited by stored nutrients.
+/// Out of energy: burn body mass for what's missing (the nutrients in it go back into store), down
+/// to `wasting_floor` of what a body its size should weigh. Returns the HP lost for the rest.
+pub(crate) fn starve(o: &mut Organism, cfg: &Config) -> f32 {
+    if o.energy >= 0.0 {
+        return 0.0;
+    }
+    let met = &cfg.metabolism;
+    let worth = met.body_energy.max(1e-6);
+    // (What it had grown for its young goes first, taking the frame down with it.)
+    let floor = met.wasting_floor * o.frame.min(o.traits.adult_mass);
+    let burnt = (-o.energy / worth).min(o.mass - floor).max(0.0);
+    let missing = -o.energy - burnt * worth;
+    o.energy = 0.0;
+    if burnt > 0.0 {
+        o.hp *= 1.0 - burnt / o.mass;
+        o.set_mass(o.mass - burnt);
+        o.nutrients += burnt * cfg.chemistry.nutrient_per_mass;
+    }
+    missing.max(0.0) * met.starvation_damage
+}
+
+/// Put on mass (at most `room`), limited by stored nutrients: first back to a healthy weight, then
+/// up to full term.
 pub(crate) fn grow(o: &mut Organism, cfg: &Config, room: f32) {
     let met = &cfg.metabolism;
     let cc = &cfg.chemistry;
+    o.grown |= o.is_adult_size();
     let t = &o.traits;
-    if o.mass < t.adult_mass && room > 0.0 {
+    if o.mass < t.full_mass && room > 0.0 {
         let buffer = met.growth_buffer * o.max_energy();
         if o.energy > buffer {
             let build = met.build_cost * t.build_factor;
             let invest = (o.energy - buffer)
                 .min(met.growth_rate * o.mass * cfg.time.dt * build)
-                .min((t.adult_mass - o.mass).min(room) * build)
+                .min((t.full_mass - o.mass).min(room) * build)
                 .min(o.nutrients.max(0.0) / cc.nutrient_per_mass * build);
             if invest > 0.0 {
                 o.energy -= invest;
@@ -1940,9 +2012,18 @@ impl World {
     fn after_load(&mut self) {
         self.env.light.after_load(&self.terrain);
         for o in &mut self.organisms {
-            o.traits = crate::traits::Traits::decode(&o.genome, &self.config);
+            o.decode_traits(&self.config);
+            // (Saves from before organisms kept track of these.)
+            let settle = |o: &mut Organism| {
+                o.grown |= o.is_adult_size() || o.offspring > 0;
+                if o.frame <= 0.0 {
+                    o.frame = o.mass;
+                }
+            };
+            settle(o);
             for i in &mut o.inclusions {
-                i.traits = crate::traits::Traits::decode(&i.genome, &self.config);
+                i.decode_traits(&self.config);
+                settle(i);
             }
         }
         // The fields' masks were saved with the sea where it was; only the level itself isn't.
@@ -1989,7 +2070,7 @@ impl World {
         for _ in 0..count {
             let mut rng = self.rng.fork();
             let traits = crate::traits::Traits::decode(&self.ancestor, cfg);
-            let r = traits.adult_radius;
+            let r = traits.full_radius;
             let mut pos = None;
             for _ in 0..50 {
                 // In the ocean only: the basin beyond the mountain starts empty.
@@ -2006,8 +2087,8 @@ impl World {
                 }
             }
             let Some(pos) = pos else { continue };
-            let mass = traits.adult_mass;
-            let energy = 0.5 * mass * traits.reserve_factor;
+            let mass = traits.full_mass;
+            let energy = 0.5 * traits.adult_mass * traits.reserve_factor;
             let id = self.next_id;
             self.next_id += 1;
             let o = Organism::new(
@@ -2037,7 +2118,7 @@ impl World {
         };
         let cfg = &self.config;
         let traits = crate::traits::Traits::decode(&genome, cfg);
-        let r = traits.adult_radius;
+        let r = traits.full_radius;
         for _ in 0..count {
             let mut rng = self.rng.fork();
             let mut spot = None;
@@ -2049,8 +2130,8 @@ impl World {
                 }
             }
             let Some(p) = spot else { continue };
-            let mass = traits.adult_mass;
-            let energy = 0.5 * mass * traits.reserve_factor;
+            let mass = traits.full_mass;
+            let energy = 0.5 * traits.adult_mass * traits.reserve_factor;
             let id = self.next_id;
             self.next_id += 1;
             let o = Organism::new(
@@ -2505,7 +2586,7 @@ impl World {
         let fc = &config.feeding;
         let cc = &config.chemistry;
         let dt = config.time.dt;
-        let min_mass = config.genes.min_radius * config.genes.min_radius * 0.5;
+        let min_condition = config.metabolism.min_condition;
         let mut scratch = self.scratch.take().expect("feed runs inside step");
         let intents = &scratch.intents;
         let env = &mut self.env;
@@ -2772,7 +2853,7 @@ impl World {
                         break;
                     }
                     let st = &ups[h as usize].strike;
-                    *out = take_from_prey(prey, st, config, tick, min_mass);
+                    *out = take_from_prey(prey, st, config, tick, min_condition);
                 }
             });
         }
@@ -2851,6 +2932,7 @@ impl World {
                     tick,
                     body: Some(FxBody {
                         genome: p.genome,
+                        part_sizes: p.part_sizes,
                         heading: p.heading,
                         seed: ((p.id.wrapping_mul(2_654_435_761) >> 8) % 1000) as f32 / 1000.0,
                         hunter: Some(hunter.id),
@@ -3141,6 +3223,7 @@ impl World {
                     nutrients: o.body_nutrients(config),
                     heading: o.heading,
                     genome: o.genome,
+                    part_sizes: o.part_sizes,
                     seed: ((o.id.wrapping_mul(2_654_435_761) >> 8) % 1000) as f32 / 1000.0,
                     hurt_tick: 0,
                     hurt_dir: 0.0,
@@ -3183,7 +3266,10 @@ impl World {
             sample.depth_bands[band] += 1;
             if o.traits.part_count > 0 {
                 let mut has = [false; 15];
-                for p in crate::parts::decode_parts(&o.genome) {
+                for p in crate::parts::decode_body_parts(&o.genome, o.part_sizes.as_ref()) {
+                    if p.presence <= 0.0 {
+                        continue;
+                    }
                     has[p.main_kind() as usize - 1] = true;
                 }
                 for (n, h) in sample.part_carriers.iter_mut().zip(has) {
@@ -3245,6 +3331,21 @@ impl World {
     /// Start an event on the next tick (hotkeys, viewer commands).
     pub fn trigger(&mut self, trigger: crate::events::Trigger) {
         self.happenings.pending.push(trigger);
+    }
+
+    /// What sets off an organism's behaviour modifiers, as things are for it now.
+    pub fn modifier_state(&self, o: &Organism) -> modifiers::State {
+        modifier_state(o, o.in_crowd, &self.config, &self.env, self.tick)
+    }
+
+    /// An organism's drives and restlessness, as its modifiers have them just now.
+    pub fn drives_now(&self, o: &Organism) -> ([f32; crate::genome::drive::COUNT], f32) {
+        let (mut drives, mut restlessness) = (o.traits.drives, o.traits.restlessness);
+        if o.traits.modified {
+            let state = self.modifier_state(o);
+            modifiers::apply(&o.traits.modifiers, &state, &mut drives, &mut restlessness);
+        }
+        (drives, restlessness)
     }
 
     /// Organism by id (linear scan; fine for UI use).
@@ -3419,12 +3520,15 @@ mod tests {
         let mut loaded = World::load(&path).unwrap();
         assert_eq!(loaded.tick, w.tick);
         assert_eq!(loaded.organisms.len(), w.organisms.len());
-        for _ in 0..50 {
-            w.step();
-            loaded.step();
-        }
+        w.step();
+        loaded.step();
+        // Everything goes on from where it was. (The light is worked out afresh, so energies can
+        // be a few millionths off.)
         assert_eq!(loaded.organisms.len(), w.organisms.len());
-        assert_eq!(loaded.organisms[0].pos, w.organisms[0].pos);
+        for (a, b) in w.organisms.iter().zip(&loaded.organisms) {
+            assert_eq!((a.id, a.pos), (b.id, b.pos));
+            assert!((a.energy - b.energy).abs() < 1e-3, "{} and {}", a.energy, b.energy);
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3798,7 +3902,7 @@ mod tests {
             0,
             &world.config,
             pos,
-            t.adult_mass,
+            t.full_mass,
             t.adult_mass * t.reserve_factor * 0.8,
             Rng::new(id),
             0,
@@ -3977,7 +4081,7 @@ mod tests {
         let b = add(&mut world, g, Vec2::new(2600.0, h - 20.0));
         for i in [a, b] {
             let o = &mut world.organisms[i];
-            o.set_mass(o.traits.adult_mass * 0.5);
+            o.set_mass(o.traits.full_mass * 0.5);
         }
         world.organisms[a].nutrients = 0.0;
         for _ in 0..300 {
@@ -4185,7 +4289,7 @@ mod tests {
             let mut g = world.ancestor;
             g.0[gene::ELONGATION] = elongation;
             let t = crate::traits::Traits::decode(&g, &world.config);
-            let r = t.adult_radius;
+            let r = t.full_radius;
             let eats = |world: &World, degrees: f32| {
                 let reach = Reach::new(Vec2::ZERO, 0.0, r, &t, &world.config.feeding);
                 // Just touching the front of the head, at an angle from straight ahead.
@@ -4328,7 +4432,7 @@ mod tests {
             "the grasp is around the base: {:?}",
             t.grasps[0]
         );
-        let r = t.adult_radius;
+        let r = t.full_radius;
         let reach = Reach::new(Vec2::ZERO, 0.0, r, &t, &world.config.feeding);
         let out = r * (1.0 + t.grasps[0].radius * 0.8);
         let (left, right) = (Vec2::new(0.0, out), Vec2::new(0.0, -out));
@@ -4362,7 +4466,7 @@ mod tests {
             let mut prey = world.ancestor;
             prey.0[gene::SIZE] = 0x58;
             prey.0[gene::HUE] = 0xD0;
-            let pr = crate::traits::Traits::decode(&prey, &world.config).adult_radius;
+            let pr = crate::traits::Traits::decode(&prey, &world.config).full_radius;
             let p = add(&mut world, prey, pos - Vec2::new(r + pr + 0.3 * r, 0.0));
             let id = world.organisms[p].id;
             let m0 = world.organisms[p].mass;
@@ -4466,6 +4570,207 @@ mod tests {
                 "different prey"
             );
         }
+    }
+
+    #[test]
+    fn modifiers_change_behaviour_with_state() {
+        use crate::modifiers::{Trigger, slot_offset};
+        // A restless swimmer that stops wandering when it's starving.
+        let mut world = empty_world();
+        let h = world.config.world.height;
+        let mut g = with_part(world.ancestor, 0, PartKind::Flagellum, 0, 0xFF, 16);
+        g.0[gene::RESTLESSNESS] = 0xFF;
+        let plain = g;
+        let at = slot_offset(0);
+        g.0[at] = 12 << 4 | Trigger::Hungry.code();
+        g.0[at + 1] = drive::COUNT as u8;
+        g.0[at + 2] = 0;
+        let throttle = |genome: Genome, reserves: f32, world: &mut World| {
+            let i = add(world, genome, Vec2::new(2000.0, h - 300.0));
+            for _ in 0..STEER_INTERVAL {
+                let o = &mut world.organisms[i];
+                o.energy = reserves * o.max_energy();
+                world.step();
+            }
+            let throttle = world.organisms[i].steer_throttle;
+            world.organisms.clear();
+            throttle
+        };
+        assert!(throttle(g, 0.6, &mut world) > 0.5, "fed, it wanders");
+        assert_eq!(throttle(g, 0.05, &mut world), 0.0, "starving, it rests");
+        assert!(throttle(plain, 0.05, &mut world) > 0.5, "without the modifier it doesn't");
+    }
+
+    #[test]
+    fn parts_change_as_it_lives_and_stay_so_in_a_save() {
+        use crate::modifiers::{Trigger, slot_offset};
+        // It sheds its spines while it's emaciated.
+        let mut world = empty_world();
+        let h = world.config.world.height;
+        let mut g = world.ancestor;
+        let p = crate::parts::slot_offset(0);
+        (g.0[p], g.0[p + 1]) = (0x10 | crate::parts::PartKind::Spine.code(), 0xC0);
+        let at = slot_offset(0);
+        g.0[at] = Trigger::Emaciated.code();
+        g.0[at + 1] = modifiers::BEHAVIOURS as u8;
+        g.0[at + 2] = 0;
+        let i = add(&mut world, g, Vec2::new(2000.0, h - 300.0));
+        let spiky = world.organisms[i].traits.spikes;
+        assert!(spiky > 0.0);
+        let ticks = (0.3 * world.config.parts.remodel_time / world.config.time.dt) as u32;
+        for _ in 0..ticks {
+            let o = &mut world.organisms[0];
+            o.mass = 0.5 * o.frame;
+            o.repro_cooldown = 1e9;
+            world.step();
+        }
+        let left = world.organisms[0].traits.spikes;
+        assert!(left > 0.0 && left < spiky, "partway: {left} of {spiky}");
+        // It stays that way through a save.
+        let bytes = rmp_serde::to_vec_named(&world.organisms[0]).unwrap();
+        let mut o: Organism = rmp_serde::from_slice(&bytes).unwrap();
+        o.decode_traits(&world.config);
+        assert_eq!(o.traits, world.organisms[0].traits);
+    }
+
+    /// The ancestor with offspring size and newborn energy genes of its own, at full term.
+    fn mother(world: &mut World, size: u8, energy: u8) -> usize {
+        let h = world.config.world.height;
+        let mut g = world.ancestor;
+        g.0[gene::SIZE] = 0x40;
+        g.0[gene::OFFSPRING_SIZE] = size;
+        g.0[gene::NEWBORN_ENERGY] = energy;
+        let i = add(world, g, Vec2::new(2000.0, h - 300.0));
+        let o = &mut world.organisms[i];
+        o.energy = o.max_energy() * 0.8;
+        o.nutrients = o.max_nutrients(&world.config);
+        i
+    }
+
+    #[test]
+    fn a_life_from_child_to_mother() {
+        use crate::organism::Stage;
+        let mut world = empty_world();
+        let i = mother(&mut world, 0x90, 0x80);
+        let t = world.organisms[i].traits.clone();
+        assert_eq!(world.organisms[i].stage(), Stage::Reproductive);
+        assert_eq!(world.organisms[i].gestation(), 1.0);
+        world.reproduce(&mut LifeEvents::find(&world.organisms));
+        assert_eq!(world.organisms.len(), 2);
+        // Back to its adult size, and healthy.
+        let o = &world.organisms[i];
+        assert!((o.mass - t.adult_mass).abs() < 1e-3 && (o.radius - t.adult_radius).abs() < 1e-3);
+        assert_eq!((o.stage(), o.condition()), (Stage::Adult, 1.0));
+        // Its young is a child until it reaches adult size, and grown up for good after.
+        let child = &mut world.organisms[1];
+        assert_eq!(child.stage(), Stage::Juvenile);
+        child.repro_cooldown = 1e9;
+        child.set_mass(t.adult_mass);
+        world.step();
+        assert!(world.organisms[1].grown);
+        world.organisms[1].set_mass(0.6 * t.adult_mass);
+        world.step();
+        assert!(world.organisms[1].grown && world.organisms[1].is_emaciated());
+    }
+
+    #[test]
+    fn giving_birth_costs_energy_as_well_as_mass() {
+        for (size, energy) in [(0xFF, 0x80), (0xFF, 0xFF), (0x90, 0x80)] {
+            let mut world = empty_world();
+            let i = mother(&mut world, size, energy);
+            let o = &mut world.organisms[i];
+            o.energy = o.max_energy();
+            let (before, most) = (o.energy, o.max_energy());
+            world.reproduce(&mut LifeEvents::find(&world.organisms));
+            let (o, child) = (&world.organisms[i], &world.organisms[1]);
+            assert_eq!(o.max_energy(), most, "its store is as big as before");
+            assert!(o.energy < before);
+            assert!((o.energy + child.energy - before).abs() < 1e-3, "the young got what it lost");
+            assert!((child.energy / child.max_energy() - energy as f32 / 255.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_hungry_mother_spares_her_young() {
+        let bitten = |just_gave_birth: bool| {
+            let mut world = empty_world();
+            let h = world.config.world.height;
+            let mut g = world.ancestor;
+            g.0[gene::SIZE] = 0x60;
+            g.0[gene::PHOTO] = 0;
+            g.0[gene::HUNT] = 0xFF;
+            let pos = Vec2::new(2000.0, h - 300.0);
+            let i = add(&mut world, g, pos);
+            let r = world.organisms[i].radius;
+            let j = add(&mut world, g, pos + Vec2::new(1.5 * r, 0.0));
+            world.organisms[j].species = world.organisms[i].species;
+            world.tick = 1000;
+            for o in &mut world.organisms {
+                o.repro_cooldown = 1e9;
+            }
+            let o = &mut world.organisms[i];
+            o.heading = 0.0;
+            o.energy = 0.2 * o.max_energy();
+            o.budded_tick = if just_gave_birth { 999 } else { 1 };
+            world.step();
+            world.organisms[j].hurt_tick > 0
+        };
+        assert!(!bitten(true));
+        assert!(bitten(false), "after a while it's as hungry as any");
+    }
+
+    #[test]
+    fn newborns_can_be_tiny_and_empty() {
+        let mut world = empty_world();
+        // (Little enough in store that nothing is left over for the young.)
+        let i = mother(&mut world, 0x00, 0x00);
+        world.organisms[i].energy *= 0.99;
+        world.organisms[i].traits.repro_threshold = 0.3;
+        let smallest = world.config.reproduction.min_newborn_radius;
+        world.reproduce(&mut LifeEvents::find(&world.organisms));
+        let child = &world.organisms[1];
+        assert!((child.radius - smallest).abs() < 1e-4, "{}", child.radius);
+        assert_eq!(child.energy, 0.0);
+        // A cell that splits in two makes two adults.
+        let mut world = empty_world();
+        mother(&mut world, 0xFF, 0x80);
+        world.reproduce(&mut LifeEvents::find(&world.organisms));
+        assert!(world.organisms.iter().all(|o| o.grown));
+        // Even the smallest organisms can breed.
+        let mut g = world.ancestor;
+        g.0[gene::SIZE] = 0;
+        let t = Traits::decode(&g, &world.config);
+        assert!(t.adult_mass > 0.0 && t.child_mass <= 0.5 * t.full_mass);
+    }
+
+    #[test]
+    fn starving_wastes_the_body_before_it_kills() {
+        let config = Config::default();
+        let mut world = empty_world();
+        let i = mother(&mut world, 0x90, 0x80);
+        let o = &mut world.organisms[i];
+        let adult = o.traits.adult_mass;
+        let (radius, nutrients) = (o.traits.adult_radius, o.mass + o.nutrients);
+        // First what it had grown for its young, and its size with it.
+        o.energy = -(o.mass - adult);
+        assert_eq!(starve(o, &config), 0.0);
+        assert!((o.mass - adult).abs() < 1e-3 && (o.condition() - 1.0).abs() < 1e-3);
+        // Then its own body: it keeps its size but not its weight.
+        o.energy = -0.4 * adult;
+        assert_eq!(starve(o, &config), 0.0);
+        assert!((o.radius - radius).abs() < 1e-3 && (o.condition() - 0.6).abs() < 1e-3);
+        assert!(o.is_emaciated());
+        // Only once wasted away does it lose health.
+        o.energy = -adult;
+        let lost = starve(o, &config);
+        assert!((lost - 0.8 * adult).abs() < 1e-2, "{lost}");
+        assert!((o.condition() - config.metabolism.wasting_floor).abs() < 1e-3);
+        assert!((o.mass + o.nutrients - nutrients).abs() < 1e-3, "nutrients are kept");
+        // Fed again, it fills out before it grows.
+        o.energy = o.max_energy();
+        let before = o.condition();
+        grow(o, &config, f32::INFINITY);
+        assert!(o.condition() > before && (o.radius - radius).abs() < 1e-3);
     }
 
     #[test]

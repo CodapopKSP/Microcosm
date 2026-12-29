@@ -186,17 +186,17 @@ fn features(t: &Traits, genome: &Genome) -> Vec<Feature> {
         f(
             &["magnus", "grandis", "major"],
             &["Macro"],
-            (t.adult_radius / 24.0).min(2.0) - 0.4,
+            (t.full_radius / 24.0).min(2.0) - 0.4,
         ),
         f(
             &["gigas", "giganteus", "colossus"],
             &["Mega"],
-            (t.adult_radius / 60.0).min(2.0) - 0.5,
+            (t.full_radius / 60.0).min(2.0) - 0.5,
         ),
         f(
             &["minimus", "minutus", "pusillus", "nanus"],
             &["Micro", "Nano"],
-            1.0 - t.adult_radius / 3.0,
+            1.0 - t.full_radius / 3.0,
         ),
         f(
             &["elongatus", "vermiformis", "longissimus"],
@@ -628,9 +628,9 @@ fn genus_name(t: &Traits, genome: &Genome, inherited: Option<&str>, seed: u64) -
             roots[rng.below(roots.len() as u32) as usize].to_string()
         }
     };
-    let endings = ENDINGS[if t.adult_radius < 4.0 {
+    let endings = ENDINGS[if t.full_radius < 4.0 {
         0
-    } else if t.adult_radius < 24.0 {
+    } else if t.full_radius < 24.0 {
         1
     } else {
         2

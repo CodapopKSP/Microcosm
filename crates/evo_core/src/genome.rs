@@ -1,18 +1,26 @@
-//! The genome: 72 bytes in ten lettered chromosomes, one byte per gene.
+//! The genome: 82 bytes in eleven lettered chromosomes, one byte per gene.
 //!
-//! See docs/DESIGN.md §2 for what each gene does, and `parts.rs` for the P chromosome.
+//! See docs/DESIGN.md §2 for what each gene does, `parts.rs` for the P chromosome
+//! and `modifiers.rs` for the M chromosome.
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{MutationConfig, SpeciesConfig};
+use crate::modifiers::{self, Trigger};
 use crate::parts::{self, PartKind};
 use crate::rng::Rng;
 
-pub const GENOME_LEN: usize = 72;
+pub const GENOME_LEN: usize = 82;
 /// Genomes were 60 bytes before part slots gained their form byte; those still load.
 pub const OLD_GENOME_LEN: usize = 60;
 /// And 68 before the symbiosis chromosome was added at the end; those load with it all zero.
 pub const PRE_SYMBIOSIS_LEN: usize = 68;
+/// And 72 before the modifiers chromosome, added the same way, and the newborn energy gene (R3),
+/// which moved the genes after it along by one.
+pub const PRE_MODIFIERS_LEN: usize = 72;
+/// Newborn energy (R3) of genomes from before the gene existed: about the half-full stores every
+/// newborn had then.
+pub const OLD_NEWBORN_ENERGY: u8 = 0x80;
 
 /// A set of genes (bit `i` = gene `i`), such as the ones a mutation changed.
 pub type GeneMask = u128;
@@ -48,13 +56,16 @@ pub mod gene {
     pub const OFFSPRING_SIZE: usize = 63;
     pub const BROOD: usize = 64;
     pub const PATIENCE: usize = 65;
-    pub const TEMP_PREF: usize = 66;
-    pub const TEMP_TOL: usize = 67;
+    pub const NEWBORN_ENERGY: usize = 66;
+    pub const TEMP_PREF: usize = 67;
+    pub const TEMP_TOL: usize = 68;
     /// Symbiosis (S chromosome): surviving being swallowed, and living inside a host.
-    pub const RESIST_DIGESTION: usize = 68;
-    pub const SHARE: usize = 69;
-    pub const TAKE: usize = 70;
-    pub const DIGEST: usize = 71;
+    pub const RESIST_DIGESTION: usize = 69;
+    pub const SHARE: usize = 70;
+    pub const TAKE: usize = 71;
+    pub const DIGEST: usize = 72;
+    /// First byte of the three three-byte modifier slots (M chromosome).
+    pub const MODIFIERS: usize = 73;
 }
 
 /// Indices into the drive array (genes N0..N8).
@@ -86,6 +97,12 @@ pub enum GeneKind {
     PartPlace,
     /// Part slot: path to a related kind + how far along it.
     PartForm,
+    /// Modifier slot: the state that sets it off + its threshold.
+    ModTrigger,
+    /// Modifier slot: the gene it changes.
+    ModTarget,
+    /// Modifier slot: what that gene reads as.
+    ModValue,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -158,7 +175,11 @@ const fn pf(name: &'static str) -> GeneInfo {
     }
 }
 
-pub static CHROMOSOMES: [Chromosome; 10] = [
+const fn m(name: &'static str, kind: GeneKind) -> GeneInfo {
+    GeneInfo { name, kind }
+}
+
+pub static CHROMOSOMES: [Chromosome; 11] = [
     Chromosome {
         letter: 'B',
         name: "Body",
@@ -268,19 +289,35 @@ pub static CHROMOSOMES: [Chromosome; 10] = [
         letter: 'R',
         name: "Reproduction",
         start: 63,
-        genes: &[g("Offspring size"), g("Brood size"), g("Patience")],
+        genes: &[g("Offspring size"), g("Brood size"), g("Patience"), g("Newborn energy")],
     },
     Chromosome {
         letter: 'T',
         name: "Temperature",
-        start: 66,
+        start: 67,
         genes: &[g("Preferred"), g("Tolerance")],
     },
     Chromosome {
         letter: 'S',
         name: "Symbiosis",
-        start: 68,
+        start: 69,
         genes: &[g("Resist digestion"), g("Share"), g("Take"), g("Digest")],
+    },
+    Chromosome {
+        letter: 'M',
+        name: "Modifiers",
+        start: 73,
+        genes: &[
+            m("Modifier 1 trigger", GeneKind::ModTrigger),
+            m("Modifier 1 target", GeneKind::ModTarget),
+            m("Modifier 1 value", GeneKind::ModValue),
+            m("Modifier 2 trigger", GeneKind::ModTrigger),
+            m("Modifier 2 target", GeneKind::ModTarget),
+            m("Modifier 2 value", GeneKind::ModValue),
+            m("Modifier 3 trigger", GeneKind::ModTrigger),
+            m("Modifier 3 target", GeneKind::ModTarget),
+            m("Modifier 3 value", GeneKind::ModValue),
+        ],
     },
 ];
 
@@ -314,8 +351,13 @@ pub fn from_old_index(index: usize) -> usize {
         let k = index - gene::PARTS;
         parts::slot_offset(k / OLD_SLOT) + k % OLD_SLOT
     } else {
-        index + (parts::SLOT_BYTES - OLD_SLOT) * parts::SLOTS
+        from_pre_modifiers_index(index + (parts::SLOT_BYTES - OLD_SLOT) * parts::SLOTS)
     }
+}
+
+/// Where gene `index` of a 68- or 72-byte genome is now: R3 moved those after it along.
+fn from_pre_modifiers_index(index: usize) -> usize {
+    index + (index >= gene::NEWBORN_ENERGY) as usize
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -391,6 +433,10 @@ impl std::fmt::Display for Genome {
                 if c.letter == 'P' && k > 0 && k % parts::SLOT_BYTES == 0 {
                     write!(f, " ")?;
                 }
+                // And modifier slots in threes.
+                if c.letter == 'M' && k > 0 && k % modifiers::SLOT_BYTES == 0 {
+                    write!(f, " ")?;
+                }
                 write!(f, "{b:02X}")?;
             }
         }
@@ -399,16 +445,19 @@ impl std::fmt::Display for Genome {
 }
 
 impl Genome {
-    /// A genome from its raw bytes: the current length; a 68-byte genome from before the
-    /// symbiosis genes (they're zero: none of it); or an old 60-byte genome, whose part slots
+    /// A genome from its raw bytes: the current length; a 68- or 72-byte genome from before the
+    /// symbiosis genes or the modifiers (they're zero: none of it); or an old 60-byte genome, whose part slots
     /// get a form byte of zero too (each part wholly its own kind).
     pub fn from_bytes(bytes: &[u8]) -> Option<Genome> {
         if let Ok(bytes) = <[u8; GENOME_LEN]>::try_from(bytes) {
             return Some(Genome(bytes));
         }
-        if bytes.len() == PRE_SYMBIOSIS_LEN {
+        if bytes.len() == PRE_SYMBIOSIS_LEN || bytes.len() == PRE_MODIFIERS_LEN {
             let mut g = Genome::default();
-            g.0[..PRE_SYMBIOSIS_LEN].copy_from_slice(bytes);
+            for (i, &b) in bytes.iter().enumerate() {
+                g.0[from_pre_modifiers_index(i)] = b;
+            }
+            g.0[gene::NEWBORN_ENERGY] = OLD_NEWBORN_ENERGY;
             return Some(g);
         }
         if bytes.len() != OLD_GENOME_LEN {
@@ -418,11 +467,12 @@ impl Genome {
         for (i, &b) in bytes.iter().enumerate() {
             g.0[from_old_index(i)] = b;
         }
+        g.0[gene::NEWBORN_ENERGY] = OLD_NEWBORN_ENERGY;
         Some(g)
     }
 
     /// Parse chromosome notation: `B:20A050200000 C:55C000 …`. Every chromosome must appear once,
-    /// except S (genomes written before it have no symbiosis: all zero); spaces anywhere are
+    /// except S and M (genomes written before them have none of it: all zero); spaces anywhere are
     /// ignored. An old P chromosome (three bytes per part slot) is read with each part wholly
     /// its own kind.
     pub fn parse(text: &str) -> Result<Genome, String> {
@@ -442,6 +492,10 @@ impl Genome {
                         .chunks(3)
                         .flat_map(|slot| [slot[0], slot[1], slot[2], 0])
                         .collect();
+                }
+                // An R chromosome from before newborn energy.
+                if c.letter == 'R' && data.len() == 3 {
+                    data.push(OLD_NEWBORN_ENERGY);
                 }
                 if pending.take().is_some() {
                     return Err(format!(
@@ -501,7 +555,7 @@ impl Genome {
         if let Some(missing) = seen
             .iter()
             .zip(&CHROMOSOMES)
-            .position(|(s, c)| !s && c.letter != 'S')
+            .position(|(s, c)| !s && !matches!(c.letter, 'S' | 'M'))
         {
             return Err(format!(
                 "chromosome {} is missing",
@@ -533,10 +587,11 @@ impl Genome {
     /// Every gene can take a small step (or rarely a re-roll). Part-type genes instead change
     /// symmetry, and part-form genes walk the part toward a related kind. Then, rarely, whole
     /// parts are duplicated into an empty slot, deleted, or grown new from an empty slot's
-    /// leftover (cryptic) bytes.
+    /// leftover (cryptic) bytes. Whole modifiers come and go the same way.
     pub fn mutate(&mut self, rng: &mut Rng, cfg: &MutationConfig) -> GeneMask {
         let before = self.0;
-        for i in 0..GENOME_LEN {
+        // (The modifiers change in their own way, below.)
+        for i in 0..gene::MODIFIERS {
             let kind = gene_info(i).kind;
             let rate = if (gene::HUE..=gene::PATTERN).contains(&i) {
                 cfg.rate * cfg.color_rate_multiplier
@@ -558,28 +613,11 @@ impl Genome {
                 self.mutate_part_form(i, rng, cfg);
                 continue;
             }
-            let old = self.0[i];
-            self.0[i] = if rng.chance(cfg.reroll) {
-                rng.below(256) as u8
-            } else {
-                // ±1 (50%), ±2 (25%), ±4 (12.5%), ±8 (12.5%)
-                let roll = rng.f32();
-                let step = if roll < 0.5 {
-                    1
-                } else if roll < 0.75 {
-                    2
-                } else if roll < 0.875 {
-                    4
-                } else {
-                    8
-                };
-                let step = ((step as f32 * cfg.step_scale).round() as i32).max(1);
-                let delta = if rng.chance(0.5) { step } else { -step };
-                (old as i32 + delta).clamp(0, 255) as u8
-            };
+            self.0[i] = step_gene(self.0[i], rng, cfg);
         }
         self.mutate_diet_shift(rng, cfg);
         self.mutate_structure(rng, cfg);
+        self.mutate_modifiers(rng, cfg);
         let mut mask: GeneMask = 0;
         for (i, (now, was)) in self.0.iter().zip(before).enumerate() {
             if *now != was {
@@ -699,6 +737,97 @@ impl Genome {
         }
     }
 
+    /// Modifiers: the genes of those it has change like any other (a trigger moves its threshold,
+    /// or rarely becomes another trigger; the target rarely becomes another), and whole ones are
+    /// copied, lost, or start anew. Nothing here draws a random number while there are none and
+    /// none can start, so worlds without them run just as before.
+    fn mutate_modifiers(&mut self, rng: &mut Rng, cfg: &MutationConfig) {
+        let at = modifiers::slot_offset;
+        let used = |g: &Genome, k: usize| Trigger::from_code(g.0[at(k)]).is_some();
+        for k in (0..modifiers::SLOTS).map(at) {
+            let Some(trigger) = Trigger::from_code(self.0[k]) else {
+                continue;
+            };
+            if rng.chance(cfg.rate) {
+                let level = (self.0[k] >> 4) as i32;
+                let step = if rng.chance(0.75) { 1 } else { 3 };
+                let level = (level + if rng.chance(0.5) { step } else { -step }).clamp(0, 15) as u8;
+                self.0[k] = level << 4 | trigger.code();
+            }
+            if rng.chance(cfg.rate * cfg.modifier_rewire_multiplier) {
+                self.0[k] = self.0[k] & 0xF0 | random_trigger(rng).code();
+            }
+            if rng.chance(cfg.rate * cfg.modifier_rewire_multiplier) {
+                self.0[k + 1] = self.random_target(rng);
+            }
+            if rng.chance(cfg.rate * cfg.modifier_value_multiplier) {
+                self.0[k + 2] = step_gene(self.0[k + 2], rng, cfg);
+            }
+        }
+        let (occupied, empty): (Vec<usize>, Vec<usize>) =
+            (0..modifiers::SLOTS).partition(|&k| used(self, k));
+        let pick = |from: &[usize], rng: &mut Rng| at(from[rng.below(from.len() as u32) as usize]);
+        if !occupied.is_empty() && !empty.is_empty() && rng.chance(cfg.modifier_duplicate) {
+            // Often the copy is set off by something else.
+            let (from, to) = (pick(&occupied, rng), pick(&empty, rng));
+            for b in 0..modifiers::SLOT_BYTES {
+                self.0[to + b] = self.0[from + b];
+            }
+            if rng.chance(0.5) {
+                self.0[to] = self.0[to] & 0xF0 | random_trigger(rng).code();
+            }
+        } else if !occupied.is_empty() && rng.chance(cfg.modifier_delete) {
+            let from = pick(&occupied, rng);
+            self.0[from] = 0;
+        } else if !empty.is_empty() && cfg.modifier_new > 0.0 && rng.chance(cfg.modifier_new) {
+            // A new one says what its target's gene already does, so it changes nothing until it
+            // (or the gene) drifts.
+            let to = pick(&empty, rng);
+            let target = self.random_target(rng);
+            self.0[to] = (rng.below(16) as u8) << 4 | random_trigger(rng).code();
+            self.0[to + 1] = target;
+            self.0[to + 2] = modifiers::target_gene(target).map_or(0, |i| self.0[i]);
+        }
+    }
+
+    /// Something for a modifier to change: any of the drives, or a part it has.
+    fn random_target(&self, rng: &mut Rng) -> u8 {
+        let targets: Vec<u8> = (0..modifiers::TARGETS as u8)
+            .filter(|&t| modifiers::has_target(self, t))
+            .collect();
+        targets[rng.below(targets.len() as u32) as usize]
+    }
+
+    /// What the modifiers add to the distance, slot by slot, each up to `cap`: how far apart
+    /// their values and thresholds are when they do the same job, otherwise how much each does
+    /// (how far its value is from the gene it stands in for), so one that does nothing yet
+    /// doesn't count.
+    fn modifier_distance(&self, other: &Genome, cap: f32) -> f32 {
+        let effect = |g: &Genome, k: usize| {
+            modifiers::Modifier::decode(g, k)
+                .filter(|m| modifiers::has_target(g, m.target))
+                .and_then(|m| modifiers::target_gene(m.target))
+                .map_or(0.0, |i| byte_diff(g.0[modifiers::slot_offset(k) + 2], g.0[i]))
+        };
+        (0..modifiers::SLOTS)
+            .map(|k| {
+                let at = modifiers::slot_offset(k);
+                let (a, b) = (&self.0[at..], &other.0[at..]);
+                let same_job = a[0] & 0x0F == b[0] & 0x0F
+                    && a[1] == b[1]
+                    && modifiers::has_target(self, a[1])
+                    && modifiers::has_target(other, a[1]);
+                let d = if same_job && Trigger::from_code(a[0]).is_some() {
+                    let levels = (a[0] >> 4).abs_diff(b[0] >> 4) as f32 / 15.0;
+                    byte_diff(a[2], b[2]) + levels * effect(self, k).max(effect(other, k))
+                } else {
+                    effect(self, k) + effect(other, k)
+                };
+                d.min(cap)
+            })
+            .sum()
+    }
+
     /// Weighted mean per-gene difference, in `[0, 1]`. Each gene contributes at most `gene_cap`,
     /// so one large jump in a single gene can't make a new species on its own. Color genes weigh
     /// `color_weight`. A part slot's type and form count together, up to 0.5 (a new kind of part
@@ -707,8 +836,7 @@ impl Genome {
     pub fn distance(&self, other: &Genome, sc: &SpeciesConfig) -> f32 {
         let mut sum = 0.0;
         let mut weight_total = 0.0;
-        let byte_diff = |a: u8, b: u8| (a as i32 - b as i32).unsigned_abs() as f32 / 255.0;
-        for i in 0..GENOME_LEN {
+        for i in 0..gene::MODIFIERS {
             let (w, d) = match gene_info(i).kind {
                 GeneKind::PartKind => {
                     let (a, b) = (self.0[i], other.0[i]);
@@ -757,9 +885,10 @@ impl Genome {
                     weight_total += 1.0;
                     continue;
                 }
-                // The symbiosis genes add to the distance without diluting the others' (so
-                // genomes that agree on them are exactly as far apart as before they existed).
-                _ if i >= gene::RESIST_DIGESTION => {
+                // Newborn energy and the symbiosis genes add to the distance without diluting the
+                // others' (so genomes that agree on them are exactly as far apart as before they
+                // existed).
+                _ if i == gene::NEWBORN_ENERGY || i >= gene::RESIST_DIGESTION => {
                     sum += byte_diff(self.0[i], other.0[i]).min(sc.gene_cap);
                     continue;
                 }
@@ -768,17 +897,52 @@ impl Genome {
             sum += w * d.min(sc.gene_cap);
             weight_total += w;
         }
+        // (Nor do the modifiers dilute it.)
+        sum += self.modifier_distance(other, sc.gene_cap);
         sum / weight_total
     }
 }
 
+/// A gene after an ordinary mutation: a small step, or rarely a re-roll.
+fn step_gene(old: u8, rng: &mut Rng, cfg: &MutationConfig) -> u8 {
+    if rng.chance(cfg.reroll) {
+        return rng.below(256) as u8;
+    }
+    // ±1 (50%), ±2 (25%), ±4 (12.5%), ±8 (12.5%)
+    let roll = rng.f32();
+    let step = if roll < 0.5 {
+        1
+    } else if roll < 0.75 {
+        2
+    } else if roll < 0.875 {
+        4
+    } else {
+        8
+    };
+    let step = ((step as f32 * cfg.step_scale).round() as i32).max(1);
+    let delta = if rng.chance(0.5) { step } else { -step };
+    (old as i32 + delta).clamp(0, 255) as u8
+}
+
+fn random_trigger(rng: &mut Rng) -> Trigger {
+    Trigger::ALL[rng.below(Trigger::ALL.len() as u32) as usize]
+}
+
+/// Difference between two gene bytes, as a fraction of their range.
+fn byte_diff(a: u8, b: u8) -> f32 {
+    a.abs_diff(b) as f32 / 255.0
+}
+
 /// Saving a [`GeneMask`]: as 16 bytes. Saves from before the genome grew hold a 64-bit number
-/// numbering the old 60-byte genome; its genes are moved to where they are now.
+/// numbering the old 60-byte genome, and those from before R3 number the 72-byte one; their genes
+/// are moved to where they are now. (The top bit, no gene's, marks those numbered as now.)
 pub mod gene_mask_serde {
-    use super::{GeneMask, OLD_GENOME_LEN, from_old_index};
+    use super::{GeneMask, OLD_GENOME_LEN, PRE_MODIFIERS_LEN, from_old_index, from_pre_modifiers_index};
+
+    const CURRENT: GeneMask = 1 << 127;
 
     pub fn serialize<S: serde::Serializer>(mask: &GeneMask, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_bytes(&mask.to_le_bytes())
+        s.serialize_bytes(&(mask | CURRENT).to_le_bytes())
     }
 
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GeneMask, D::Error> {
@@ -795,7 +959,13 @@ pub mod gene_mask_serde {
             }
             fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<GeneMask, E> {
                 let bytes: [u8; 16] = v.try_into().map_err(|_| E::invalid_length(v.len(), &self))?;
-                Ok(GeneMask::from_le_bytes(bytes))
+                let mask = GeneMask::from_le_bytes(bytes);
+                if mask & CURRENT != 0 {
+                    return Ok(mask & !CURRENT);
+                }
+                Ok((0..PRE_MODIFIERS_LEN)
+                    .filter(|&i| mask & (1 << i) != 0)
+                    .fold(0, |mask, i| mask | 1 << from_pre_modifiers_index(i)))
             }
         }
         d.deserialize_any(V)
@@ -967,7 +1137,7 @@ mod tests {
         // As far apart as with 68 genes: one gene at its cap, over the 68 genes' weights.
         let d = a.distance(&b, &sc);
         let mut weights = 0.0;
-        for i in 0..PRE_SYMBIOSIS_LEN {
+        for i in (0..gene::RESIST_DIGESTION).filter(|&i| i != gene::NEWBORN_ENERGY) {
             weights += match gene_info(i).kind {
                 GeneKind::PartForm => 0.0,
                 GeneKind::PartSize | GeneKind::PartPlace => 0.3,
@@ -986,8 +1156,92 @@ mod tests {
         let text = g.to_string();
         let without = text.split(" S:").next().unwrap();
         assert_eq!(Genome::parse(without), Ok(g));
-        assert_eq!(Genome::from_bytes(&g.0[..PRE_SYMBIOSIS_LEN]), Some(g));
+        assert_eq!(Genome::from_bytes(&before_r3(&g)[..PRE_SYMBIOSIS_LEN]), Some(g));
         assert!(g.0[gene::RESIST_DIGESTION..].iter().all(|&b| b == 0));
+    }
+
+    /// The 72 bytes `g` would have been before newborn energy and modifiers.
+    fn before_r3(g: &Genome) -> Vec<u8> {
+        (0..PRE_MODIFIERS_LEN).map(|i| g.0[from_pre_modifiers_index(i)]).collect()
+    }
+
+    #[test]
+    fn genes_changed_in_old_saves_are_still_the_same_genes() {
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct M(#[serde(with = "gene_mask_serde")] GeneMask);
+        let now = M(1 << gene::PATIENCE | 1 << gene::TEMP_TOL | 1 << (gene::MODIFIERS + 8));
+        let bytes = rmp_serde::to_vec(&now).unwrap();
+        assert_eq!(rmp_serde::from_slice::<M>(&bytes).unwrap(), now);
+        // As a 72-byte genome's were saved: patience, and temperature tolerance (then 67).
+        #[derive(Serialize)]
+        struct Old(#[serde(serialize_with = "raw")] GeneMask);
+        fn raw<S: serde::Serializer>(m: &GeneMask, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(&m.to_le_bytes())
+        }
+        let bytes = rmp_serde::to_vec(&Old(1 << 65 | 1 << 67)).unwrap();
+        let read = rmp_serde::from_slice::<M>(&bytes).unwrap();
+        assert_eq!(read, M(1 << gene::PATIENCE | 1 << gene::TEMP_TOL));
+    }
+
+    #[test]
+    fn genomes_from_before_modifiers_have_none() {
+        let g = Genome::parse(ANCESTOR).unwrap();
+        assert_eq!(Genome::from_bytes(&before_r3(&g)), Some(g));
+        assert_eq!(modifiers::decode_all(&g), [None; modifiers::SLOTS]);
+        let text = g.to_string();
+        assert!(text.ends_with(" M:000000 000000 000000"), "{text}");
+        assert_eq!(Genome::parse(text.split(" M:").next().unwrap()), Ok(g));
+    }
+
+    #[test]
+    fn modifiers_start_neutral_then_change() {
+        let mut cfg = MutationConfig { rate: 0.0, modifier_new: 1.0, ..Default::default() };
+        let sc = SpeciesConfig::default();
+        let mut rng = Rng::new(9);
+        let mut base = Genome::parse(ANCESTOR).unwrap();
+        base.0[gene::RESTLESSNESS] = 0x90;
+        (cfg.part_new, cfg.diet_shift) = (0.0, 0.0);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..500 {
+            let mut g = base;
+            g.mutate(&mut rng, &cfg);
+            let m = modifiers::decode_all(&g).into_iter().flatten().next().expect("a new one");
+            let own = modifiers::target_gene(m.target).unwrap();
+            assert_eq!(m.value, modifiers::target_value(m.target, base.0[own]));
+            assert_eq!(base.distance(&g, &sc), 0.0, "it doesn't do anything yet");
+            seen.insert((m.trigger, m.target));
+        }
+        assert!(seen.len() > 80, "any trigger, any target: {}", seen.len());
+        // One that does something counts, up to the cap, the same both ways.
+        let mut g = base;
+        g.mutate(&mut rng, &cfg);
+        let k = (0..modifiers::SLOTS).find(|&k| modifiers::describe(&g, k).is_some()).unwrap();
+        g.0[modifiers::slot_offset(k) + 1] = drive::KIN as u8;
+        g.0[modifiers::slot_offset(k) + 2] = 0xFF;
+        let d = base.distance(&g, &sc);
+        assert!(d > 0.0 && d < sc.threshold, "{d}");
+        assert_eq!(d, g.distance(&base, &sc));
+        // Lost again.
+        (cfg.modifier_new, cfg.modifier_duplicate, cfg.modifier_delete) = (0.0, 0.0, 1.0);
+        g.mutate(&mut rng, &cfg);
+        assert_eq!(modifiers::decode_all(&g), [None; modifiers::SLOTS]);
+    }
+
+    #[test]
+    fn modifiers_stay_valid_however_they_mutate() {
+        let cfg = MutationConfig { rate: 0.5, modifier_new: 0.2, ..Default::default() };
+        let mut rng = Rng::new(21);
+        let mut g = Genome::parse(ANCESTOR).unwrap();
+        let mut most = 0;
+        for _ in 0..5000 {
+            g.mutate(&mut rng, &cfg);
+            for k in 0..modifiers::SLOTS {
+                let used = g.0[modifiers::slot_offset(k)] & 0x0F != 0;
+                assert_eq!(modifiers::Modifier::decode(&g, k).is_some(), used);
+            }
+            most = most.max(modifiers::decode_all(&g).iter().flatten().count());
+        }
+        assert_eq!(most, modifiers::SLOTS);
     }
 
     #[test]

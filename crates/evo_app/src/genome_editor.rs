@@ -230,8 +230,8 @@ fn place(world: &mut World, genome: &Genome, id: u64) {
         0,
         &world.config,
         spot(world),
-        traits.adult_mass,
-        traits.adult_mass,
+        traits.full_mass,
+        traits.full_mass,
         Rng::new(id),
         world.tick,
     );
@@ -607,7 +607,7 @@ pub(crate) fn summary(ui: &mut egui::Ui, traits: &Traits, size: f32) {
         ui.label(
             egui::RichText::new(format!(
                 "Adult radius {:.1}  ·  {}  ·  {}",
-                traits.adult_radius,
+                traits.full_radius,
                 if traits.is_motile() {
                     "can move"
                 } else {
@@ -707,15 +707,21 @@ fn gene_rows(
                         }
                     ));
                 let mut v = genome.0[index];
+                // (A modifier's target is one of a few genes, not a range.)
+                let most = if info.kind == GeneKind::ModTarget {
+                    evo_core::modifiers::TARGETS as u8 - 1
+                } else {
+                    255
+                };
                 ui.spacing_mut().slider_width = 150.0;
-                ui.add(egui::Slider::new(&mut v, 0..=255).show_value(false));
+                ui.add(egui::Slider::new(&mut v, 0..=most).show_value(false));
                 ui.add(
                     egui::DragValue::new(&mut v)
-                        .range(0..=255)
+                        .range(0..=most)
                         .hexadecimal(2, false, true)
                         .speed(0.5),
                 )
-                .on_hover_text("Drag, or click and type a value (hex, 00–FF)");
+                .on_hover_text("Drag, or click and type a value (hex)");
                 genome.0[index] = v;
                 ui.label(
                     egui::RichText::new(describe_gene(index, genome, traits, config))

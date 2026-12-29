@@ -17,7 +17,7 @@ struct Vertex {
     @location(3) tint: vec4<f32>,   // linear rgb
     @location(4) body: vec4<f32>,   // body: elongation, segments/6, jaws, pattern; part: kind|toward<<4, size, mirror|index, seed
     @location(5) diet: vec4<f32>,   // photo, chemo, scavenge, hunt (carcass: consumed)
-    @location(6) state: vec4<f32>,  // energy, health, flags, maturity
+    @location(6) state: vec4<f32>,  // energy, health, flags, condition (weight for its size)
     @location(7) motion: vec4<f32>, // moving, walking, eating flash, tear from a bite (how far open)
     @location(8) chem: vec4<f32>,   // oxygenic, toxin, fixation, lure
     @location(9) wound: vec4<f32>,  // direction of the last bite (body-relative angle / 2π); part: how far toward
@@ -1778,6 +1778,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // Gone slack: the outline sags in here and there.
         edge -= 0.09 * in.wound.w * smoothstep(0.0, 1.0, sin(angle * 2.0 + seed * 23.0));
     }
+    // Emaciated: having lost much of its weight, it's sunken in between a few ribs of membrane
+    // that still hold its size, and slack folds run in from the hollows.
+    let gaunt = select(1.0 - smoothstep(0.4, 0.9, in.state.w), 0.0, dead);
+    var fold = 0.0;
+    if gaunt > 0.0 {
+        let ribs = angle * 6.0 + 1.1 * sin(angle * 2.0 + seed * 17.0) + seed * 40.0;
+        let sag = 0.5 + 0.3 * sin(angle * 3.0 + seed * 29.0) + 0.2 * sin(ribs);
+        // (Less at the two ends, which would turn to spikes on a long body.)
+        let flank = mix(1.0, smoothstep(0.0, 0.6, abs(sin(angle))), smoothstep(1.2, 2.0, bs.hl / body_width(bs, 0.0)));
+        edge -= gaunt * (0.04 + 0.28 * sag * flank);
+        let crinkle = sin(ribs + dq * 5.0 * sin(seed * 9.0 + angle));
+        fold = gaunt * smoothstep(0.75, 1.0, crinkle) * smoothstep(0.35, 0.7, dq);
+    }
     // Something bursting out of it: the wall bulges and trembles where it pushes, then tears
     // open there and heals.
     var tear_cut = 1.0;
@@ -1857,6 +1870,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let health = in.state.y;
         col *= 0.55 + 0.45 * smoothstep(0.0, 0.35, energy);
         col = mix(col, col * vec3<f32>(1.3, 0.5, 0.5), (1.0 - health) * 0.6);
+        // The emaciated are drained of colour, and wrinkled.
+        let grey = dot(col, vec3<f32>(0.3, 0.55, 0.15));
+        col = mix(col, vec3<f32>(grey * 1.05, grey, grey * 0.85) * 0.85, gaunt * 0.6);
+        col *= 1.0 - 0.45 * fold;
 
         // Plague: sickly yellow-green blotches that pulse.
         if sick {

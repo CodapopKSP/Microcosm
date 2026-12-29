@@ -222,8 +222,8 @@ pub fn build() -> World {
                 0,
                 &config,
                 glam::Vec2::new(x, y),
-                traits.adult_mass,
-                traits.adult_mass,
+                traits.full_mass,
+                traits.full_mass,
                 Rng::new(id),
                 0,
             );
@@ -237,11 +237,12 @@ pub fn build() -> World {
     let row = genes + ANIMATION_ROWS + self::form_rows().len();
     symbiosis_row(&mut world, row, &mut id);
     burst_row(&mut world, row + 1, &mut id);
+    emaciated_row(&mut world, row + 2, &mut id);
     world
 }
 
-/// Rows after the form rows (the symbiosis row and the bursting row).
-const SYMBIOSIS_ROWS: usize = 2;
+/// Rows after the form rows (the symbiosis row, the bursting row and the emaciated row).
+const SYMBIOSIS_ROWS: usize = 3;
 
 /// A row of pale hosts carrying others inside: none, then one to four algae, a parasite, a
 /// mix, a small swimmer (its parts tucked in), and a green host whose pigment hides them. The
@@ -293,8 +294,8 @@ fn symbiosis_row(world: &mut World, row: usize, id: &mut u64) {
             0,
             &config,
             pos,
-            traits.adult_mass,
-            traits.adult_mass,
+            traits.full_mass,
+            traits.full_mass,
             Rng::new(id),
             0,
         )
@@ -340,7 +341,7 @@ fn burst_row(world: &mut World, row: usize, id: &mut u64) {
     host_g.0[gene::HUNT] = 0xFF;
     let make = |genome: Genome, id: u64, pos: glam::Vec2, radius: Option<f32>| {
         let traits = evo_core::Traits::decode(&genome, &config);
-        let mass = radius.map_or(traits.adult_mass, |r| r * r);
+        let mass = radius.map_or(traits.full_mass, |r| r * r);
         let rng = Rng::new(id);
         let mut o = Organism::new(id, 0, 0, 0, genome, 0, &config, pos, mass, mass, rng, 0);
         o.heading = 0.0;
@@ -417,8 +418,8 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
         genome.0[gene::OFFSPRING_SIZE] = offspring_size;
         set_part(&mut genome, 0, PartKind::Cilia, 1, 0x90, 0, 8);
         let traits = evo_core::Traits::decode(&genome, &config);
-        let child_mass = traits.adult_mass * traits.birth_fraction;
-        let parent_mass = traits.adult_mass - child_mass;
+        let child_mass = traits.child_mass;
+        let parent_mass = traits.full_mass - child_mass;
         let y = y_of(first_row + k);
         for col in 0..COLUMNS {
             let stage = col as f32 / (COLUMNS - 1) as f32;
@@ -444,7 +445,7 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
             };
             let mut parent = make(*id, glam::Vec2::new(x, y), parent_mass);
             parent.budded_tick = ago(stage * budding);
-            parent.bud_scale = (traits.adult_mass / parent_mass).sqrt();
+            parent.bud_scale = (traits.full_mass / parent_mass).sqrt();
             let offset = glam::Vec2::new(parent.radius + child_mass.sqrt() + 0.5, 0.0);
             let mut child = make(*id + 1, parent.pos + offset, child_mass);
             child.born = ago(stage * budding);
@@ -466,12 +467,13 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
             _ => (5.0, col as u32 - 6, [0.6, 0.3][col - 7]),
         };
         let pos = glam::Vec2::new(LEFT + col as f32 * SPACING, y);
-        let value = traits.adult_mass * 2.0;
+        let value = traits.full_mass * 2.0;
         world.carcasses.push(evo_core::organism::Carcass {
+            part_sizes: None,
             pos,
             vel: glam::Vec2::ZERO,
             energy: value * left,
-            radius: traits.adult_radius,
+            radius: traits.full_radius,
             color: traits.color,
             species: 0,
             initial_energy: value,
@@ -505,21 +507,22 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
             0,
             &config,
             glam::Vec2::new(LEFT + col as f32 * SPACING - 4.0, y),
-            hunter_traits.adult_mass,
-            hunter_traits.adult_mass,
+            hunter_traits.full_mass,
+            hunter_traits.full_mass,
             Rng::new(*id),
             0,
         );
         o.heading = 0.0;
         o.steer_heading = 0.0;
-        let prey_at = o.pos + glam::Vec2::new(o.radius + traits.adult_radius + 1.0, 0.0);
+        let prey_at = o.pos + glam::Vec2::new(o.radius + traits.full_radius + 1.0, 0.0);
         world.fx.push(Fx {
             kind: FxKind::Engulf,
             pos: prey_at,
-            radius: traits.adult_radius,
+            radius: traits.full_radius,
             color: traits.color,
             tick: ago(secs),
             body: Some(FxBody {
+                part_sizes: None,
                 genome: base,
                 heading: 0.0,
                 seed: col as f32 * 0.13,
@@ -549,8 +552,8 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
                 0,
                 &config,
                 pos,
-                traits.adult_mass,
-                traits.adult_mass,
+                traits.full_mass,
+                traits.full_mass,
                 Rng::new(*id),
                 0,
             );
@@ -563,12 +566,13 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
             world.organisms.push(o);
             *id += 1;
         } else {
-            let value = traits.adult_mass * 2.0;
+            let value = traits.full_mass * 2.0;
             world.carcasses.push(evo_core::organism::Carcass {
+                part_sizes: None,
                 pos,
                 vel: glam::Vec2::ZERO,
                 energy: value * 0.7,
-                radius: traits.adult_radius,
+                radius: traits.full_radius,
                 color: traits.color,
                 species: 0,
                 initial_energy: value,
@@ -593,7 +597,7 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
     let traits = evo_core::Traits::decode(&hunter, &config);
     let mut prey = base;
     prey.0[gene::SIZE] = 0x28;
-    let prey_mass = evo_core::Traits::decode(&prey, &config).adult_mass;
+    let prey_mass = evo_core::Traits::decode(&prey, &config).full_mass;
     let y = y_of(first_row + 5);
     for col in 0..COLUMNS {
         let x = LEFT + col as f32 * SPACING;
@@ -608,7 +612,7 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
             0,
             &config,
             glam::Vec2::new(x, y),
-            traits.adult_mass,
+            traits.full_mass,
             1.0,
             Rng::new(*id),
             0,
@@ -652,6 +656,43 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
             *id += 1;
         }
         world.organisms.push(o);
+    }
+}
+
+/// Wasting away: three bodies, each from a healthy weight to the least it starves down to.
+fn emaciated_row(world: &mut World, row: usize, id: &mut u64) {
+    let config = world.config.clone();
+    let y = config.world.height - TOP - row as f32 * SPACING;
+    let mut base = world.ancestor;
+    base.0[gene::SIZE] = 0x40;
+    base.0[gene::PATTERN] = 0x50;
+    let traits = evo_core::Traits::decode(&base, &config);
+    for col in 0..COLUMNS {
+        let mut genome = base;
+        // (A round body, a long one and a segmented one, each in three states.)
+        genome.0[gene::ELONGATION] = [0, 0x90, 0x60][col / 3];
+        genome.0[gene::SEGMENTS] = [0, 0, 0x60][col / 3];
+        let mass = traits.adult_mass;
+        let mut o = Organism::new(
+            *id,
+            0,
+            0,
+            0,
+            genome,
+            0,
+            &config,
+            glam::Vec2::new(LEFT + col as f32 * SPACING, y),
+            mass,
+            mass,
+            Rng::new(*id),
+            0,
+        );
+        o.heading = 0.0;
+        o.set_mass(mass * [1.0, 0.7, 0.4][col % 3]);
+        o.energy = o.max_energy() * [0.8, 0.4, 0.1][col % 3];
+        o.hp = o.max_hp();
+        world.organisms.push(o);
+        *id += 1;
     }
 }
 

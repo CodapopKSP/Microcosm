@@ -160,7 +160,7 @@ pub(crate) fn god_pointer(
             let Some((name, genome)) = god.choices.get(god.choice).cloned() else {
                 return;
             };
-            let r = Traits::decode(&genome, &world.config).adult_radius;
+            let r = Traits::decode(&genome, &world.config).full_radius;
             ring(&mut gizmos, at, r.max(4.0 * cam.zoom), Color::srgba(0.6, 0.95, 0.85, 0.8));
             if clicked {
                 mouse.clear_just_released(MouseButton::Left);

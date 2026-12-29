@@ -20,7 +20,7 @@ use bevy::window::PrimaryWindow;
 use crate::camera::CameraState;
 use crate::sim::{Selection, SimState};
 use evo_core::Genome;
-use evo_core::parts::{self, BodyShape, Instance, PartKind};
+use evo_core::parts::{self, BodyShape, Instance, PartKind, PartSizes};
 
 pub const ATTRIBUTE_SHAPE: MeshVertexAttribute =
     MeshVertexAttribute::new("Organism_Shape", 0x5EED_0001, VertexFormat::Float32x4);
@@ -766,23 +766,24 @@ impl QuadBuffers {
     }
 }
 
-/// Laid-out body parts per genome (many organisms share a genome exactly).
+/// Laid-out body parts per genome, and the sizes they have just now if that's not as it says
+/// (many organisms share a genome exactly).
 #[derive(Default)]
 struct LayoutCache {
-    map: std::collections::HashMap<Genome, std::sync::Arc<Vec<Instance>>>,
+    map: std::collections::HashMap<(Genome, Option<PartSizes>), std::sync::Arc<Vec<Instance>>>,
 }
 
 impl LayoutCache {
-    fn get(&mut self, genome: &Genome) -> std::sync::Arc<Vec<Instance>> {
+    fn get(&mut self, genome: &Genome, sizes: Option<PartSizes>) -> std::sync::Arc<Vec<Instance>> {
         if self.map.len() > 50_000 {
             self.map.clear();
         }
         self.map
-            .entry(*genome)
+            .entry((*genome, sizes))
             .or_insert_with(|| {
                 let body = BodyShape::from_genome(genome);
                 let mut out = Vec::new();
-                parts::layout(&parts::decode_parts(genome), &body, &mut out);
+                parts::layout(&parts::decode_body_parts(genome, sizes.as_ref()), &body, &mut out);
                 std::sync::Arc::new(out)
             })
             .clone()
@@ -793,6 +794,8 @@ impl LayoutCache {
 /// new walls form across the waist, and the two come apart at `SPLIT` of the way through.
 pub const BUD_TIME: f32 = 1.3;
 const SPLIT: f32 = 0.8;
+/// Seconds a parent takes to shrink back to its new size (the inspector's dials slide with it).
+pub const SHRINK_TIME: f32 = BUD_TIME * SPLIT;
 /// Seconds a newborn's parts take to grow out once it has come apart.
 pub const SPROUT_TIME: f32 = 0.4;
 /// Seconds for a dead body's colours to drain to grey.
@@ -879,7 +882,7 @@ fn push_pocket(
     );
 }
 
-fn smooth(t: f32) -> f32 {
+pub fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -1296,7 +1299,7 @@ fn update_organisms(
 
     for c in &world.carcasses {
         let shape = BodyShape::from_genome(&c.genome);
-        let instances = cache.get(&c.genome);
+        let instances = cache.get(&c.genome, c.part_sizes);
         let extent = reach(&instances, &shape);
         if !visible(c.pos, c.radius * extent) {
             continue;
@@ -1373,7 +1376,7 @@ fn update_organisms(
         o.bud_offset != glam::Vec2::ZERO && o.born > 0 && since(o.born) < BUD_TIME
     };
     // How far the parent has shrunk back (0..1), and its drawn radius.
-    let shrunk = |o: &evo_core::Organism| smooth(since(o.budded_tick) / (BUD_TIME * SPLIT));
+    let shrunk = |o: &evo_core::Organism| smooth(since(o.budded_tick) / SHRINK_TIME);
     let parent_radius = |o: &evo_core::Organism| {
         if o.budded_tick > 0 && since(o.budded_tick) < BUD_TIME {
             o.radius * (o.bud_scale + (1.0 - o.bud_scale) * shrunk(o))
@@ -1555,7 +1558,7 @@ fn update_organisms(
         }
         let with_parts = t.part_count > 0 && radius >= parts_from;
         let instances = if with_parts {
-            Some(cache.get(&o.genome))
+            Some(cache.get(&o.genome, o.part_sizes))
         } else {
             None
         };
@@ -1630,7 +1633,7 @@ fn update_organisms(
                 unorm(energy),
                 unorm(health),
                 flags,
-                unorm(o.mass / t.adult_mass),
+                unorm(o.condition()),
             ],
             motion: [
                 unorm(moving),
@@ -1863,7 +1866,7 @@ fn update_organisms(
                 holds: Vec::new(),
             };
             let instances = if pose.parts_fade < 0.99 && pose.radius >= parts_from {
-                Some(cache.get(&body.genome))
+                Some(cache.get(&body.genome, body.part_sizes))
             } else {
                 None
             };

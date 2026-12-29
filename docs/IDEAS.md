@@ -20,6 +20,11 @@ Problems found and not yet fixed. Remove an entry when it's fixed.
   `crates/evo_app/src/ui/acts.rs`) and never reads the rule. Its description in
   `configs/default.toml` says "not used" until this is fixed. Fix: start the panel's drop from
   `config.events.sea_level_drop`, or remove the rule.
+- **A loaded world isn't exactly the one that was saved.** Light is worked out every other tick
+  (`LIGHT_INTERVAL` in `crates/evo_core/src/world.rs`), but always afresh on the first tick after
+  loading, so energies come out a few millionths off and the two slowly go their own ways. Nothing
+  a viewer would see; it only matters when comparing runs. Possible fix: wait for the next light
+  tick after loading, as the saved light is still there.
 - **In dense crowds, hunters can miss the nearest prey** (found after v0.7.3). An organism stops
   looking after the first 96 others in sight (`PERCEPTION_LIMIT` in `crates/evo_core/src/world.rs`),
   in the order the grid stores them, not by distance. So with long sight in a mat, the prey it
@@ -111,38 +116,29 @@ record the father).
 
 ## 4. Behaviours that depend on state
 
-**The goal.** Today each drive (toward light, warmth, prey, away from bigger organisms,
-toward kin…) has one fixed strength for life. Real behaviour depends on state: hungry versus
-full, young versus ready to breed, hurt, night versus day. A hard-coded "stop hunting when
-full" rule (see [Set-aside changes](#set-aside-changes)) would be one example; these should
-*evolve* instead.
+**The goal.** Drives and bodies that change with an organism's state (hungry, juvenile, bitten,
+in the dark), evolved rather than coded. Three modifiers on chromosome M, each "when
+*trigger*, *gene* reads as *value*". The first step is in (see "Modifiers" in
+[DESIGN.md](DESIGN.md) §6); the rest is being built.
 
-**Modulators (a new chromosome).** A few slots, like the body-part slots, each saying
-"*this state* changes *that drive* by *this much*":
+1. **Drives (done).** The M chromosome, its ten triggers, and modifiers that change the nine
+   drives and restlessness. The inspector lists them in plain English and lights up those that
+   are on.
+2. **Body parts (done).** The size of each of the eight part slots is a target too, and parts
+   grow and shrink to match: "adult → sheds its flagellum" is a larva that settles, "bitten →
+   grows its spines" a defence grown when it's needed.
+3. **Editor and manual.** The genome editor gets pickers for triggers and targets; the manual
+   gets a section (and its life stages brought up to date).
 
-- **Input (state):** hunger, readiness to breed, maturity (juvenile → adult), health, light
-  level (day and night), age, recent attack.
-- **Target:** any drive, or a threshold like "ignore food above X% energy" (the fullness
-  rule, turned into a gene).
-- **Gain:** signed. Optionally a threshold byte, so the effect switches on sharply instead
-  of gradually.
+**Bear in mind:** the first microbe splits in half, so its young are born adult and "juvenile"
+never comes on. Larvae can only appear in lineages that evolve smaller offspring.
 
-Mutation changes gains, and sometimes rewires which state affects which drive, like the
-part-type mutation does today. It's a tiny gene-regulation network.
+**Maybe later:** social triggers ("one of its kind nearby was bitten"), which would let alarm
+ripple through a school; a target for when to breed, which organisms that can't move could use
+too; genes in place of the fixed hunger rules.
 
-**What it could produce** (none of these would be coded directly):
-
-- **Breeding retreat:** ready to breed → avoid light → hide in dark caves to reproduce, come
-  out to feed.
-- **Daily migration:** darkness → rise; daylight → sink.
-- **Growing up:** juveniles school with kin and flee everything; adults hunt alone.
-- **Wounded:** hurt → flee more strongly.
-- **Satiety:** each species evolves its own fullness threshold.
-
-**Showing it:** the inspector translates each modulator into plain English ("seeks darkness
-when ready to breed"), and the current mood shows next to the activity label.
-
-**Cost:** a few multiply-adds per organism per steering decision; negligible.
+**Watch for:** whether modifiers spread because they pay or only drift. "Reproductive → seeks its
+own kind" has no payoff until there's sex ([§2](#2-sexual-reproduction)).
 
 ---
 
@@ -151,19 +147,16 @@ when ready to breed"), and the current mood shows next to the activity label.
 **The goal.** Juveniles and adults that differ in more than size, with eggs and
 metamorphosis as options that evolve gradually, not as fixed features.
 
-**Stage-specific body parts.** The body-part type byte has a spare bit (bit 7). Use it
-(plus a second flag) to mark a part as juvenile-only, adult-only or both. (Today any symmetry
-value above 5 reads as 5, so a set bit 7 reads as a ring of 6: the decoder has to mask it off
-first.) A larva with
-flagella for spreading out can settle into a sessile adult with a holdfast and fronds: a
-barnacle-style life cycle, from one genome.
+**Stage-specific body parts.** These come with the modifiers in
+[§4](#4-behaviours-that-depend-on-state): "when juvenile, flagellum large" and "when adult,
+holdfast large" make a barnacle-style life cycle from one genome, with no flags for it.
 
 **Metamorphosis.** A gene sets the size (or maturity) at which the stage switches. Switching
 re-decodes the organism's traits for the new stage and costs energy. Optionally there's a
 resting stage in between (still, maybe armoured) that's visible and vulnerable.
 
 **Stage-specific diet or behaviour.** A diet-shift gene (a larva scavenging marine snow, an
-adult hunting), and the maturity input to the modulators in
+adult hunting), and the maturity input to the modifiers in
 [§4](#4-behaviours-that-depend-on-state) for behaviour.
 
 **Eggs.** A gene for "egg time": 0 keeps today's live budding; above 0, offspring start as
@@ -294,33 +287,25 @@ to many tiny buds, but tiny offspring never appear. In two saved worlds (16,000 
 organisms, up to about 190 generations from the ancestor), 99.5–99.8% of newborns were 30–50%
 of their parent's mass.
 
-**Why:**
+**Done since:** the floor on newborn size is now radius 0.25 instead of 1
+(`reproduction.min_newborn_radius`), which also lets the smallest adults breed (they were
+sterile), and how much energy newborns start with is a gene (R3), down to none.
 
-- **A floor on newborn size.** A newborn's mass is the adult mass × the gene's fraction, but
-  never below 1 (`genes.min_radius` squared, in `reproduce()`). Most organisms are radius 1.4–3
-  (mass 2–9), so their smallest possible newborn is already 11–50% of the parent. Below that
-  the gene does nothing, so it drifts freely: in one save 7.8% of organisms carried R0 near `7x`
-  (about 2% newborns) with no effect at all.
-- **Large organisms rarely move the gene.** Only bodies of radius 8 or more can have small
-  newborns, and they're rare (under 1.5% of organisms in both saves). R0 starts at `FF` and
-  mutates in about 3% of births by a few steps; after 150–190 generations a lineage has had
-  about five mutations of it, moving it by about ±15. Reaching `80` (about 3% newborns) needs
-  sustained selection, and whether large organisms gain anything from small offspring hasn't
-  been tested.
-- **Small adults are sterile.** A parent keeps at least half its adult mass and a newborn needs
-  mass 1, so an adult lighter than 2 (radius under 1.41, Size gene below `10`) can never
-  reproduce. That's a hidden floor on body size.
+**Still in the way:**
+
+- **The gene moves slowly.** R0 starts at `FF` and mutates in about 3% of births by a few steps;
+  after 150–190 generations a lineage has had about five mutations of it, moving it by about
+  ±15. Reaching `80` (about 3% newborns) needs sustained selection, and whether anything gains
+  from small offspring hasn't been tested.
+- **Tiny newborns are fragile.** Almost anything can swallow them, and Brownian jitter and toxin
+  hit them harder. Many small bodies also cost performance.
 
 **Options:**
 
-- **Lower the newborn floor** (for example `min_radius` 0.5), which also removes the sterility
-  trap. Tiny newborns can be swallowed by almost anything, and Brownian jitter and toxin hit them
-  harder, so check that they can survive at all; more, smaller bodies also cost performance.
-- **Fix only the sterility:** an adult under mass 2 buds a newborn of half its own mass.
 - **Give small offspring a reason to pay:** eggs ([§5](#5-life-stages-eggs-and-metamorphosis))
   make the many-small versus few-large trade-off concrete.
-- **Test the selection first:** large organisms with R0 swept from `FF` down, compared on
-  population growth in a headless run.
+- **Test the selection first:** organisms with R0 swept from `FF` down, compared on population
+  growth in a headless run.
 
 ---
 
@@ -485,10 +470,10 @@ settles, so a change in behaviour isn't mistaken for a tuning result.
 
 ## Cross-cutting notes
 
-- **The genome grows.** Today it is 72 bytes (part forms and symbiosis are in). Modulators
-  (about 18 bytes), sex (about 4), life cycle (about 4) and body shape (about 4) would take
-  it to about 100. New chromosomes go at the end, so older genomes load with them zero (as
-  the symbiosis chromosome did), and the genome display in the UI gets longer.
+- **The genome grows.** Today it is 82 bytes (part forms, symbiosis and modifiers are in). Sex
+  (about 4), life cycle (about 4) and body shape (about 4) would take it to about 94. New
+  chromosomes go at the end, so older genomes load with them zero (as the symbiosis and
+  modifiers chromosomes did), and the genome display in the UI gets longer.
 - **Each feature starts at "off".** New genes should default to values that reproduce
   today's behaviour exactly, so existing balance survives and the feature has to be
   *evolved into*.

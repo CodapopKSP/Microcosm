@@ -672,7 +672,7 @@ fn entry_page(
     let mut y = stats.top();
     let tc = &cfg.time;
     for line in [
-        format!("size: radius {:.1}", t.adult_radius),
+        format!("size: radius {:.1}", t.full_radius),
         format!("lives: {}", format_game_duration(t.lifespan, tc)),
         format!("water: {:.0} °C ± {:.0}", t.temp_pref, t.temp_tol),
         format!("young: {} per brood", t.brood),

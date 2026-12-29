@@ -240,6 +240,8 @@ pub struct Part {
     pub count: u8,
     /// 0..1
     pub size: f32,
+    /// How much of it is there (0..1): less than all only while a modifier has it nearly shed.
+    pub presence: f32,
     pub anchor: Anchor,
     /// Radians, body-local (0 = forward, π = back).
     pub angle: f32,
@@ -323,8 +325,21 @@ pub fn has_previous(genome: &Genome, slot: usize) -> bool {
     (0..slot).any(|k| PartKind::from_code(genome.0[slot_offset(k)]).is_some())
 }
 
+/// The size byte of each part slot, as a body has them just now (see `remodel.rs`).
+pub type PartSizes = [u8; SLOTS];
+
+/// Below this size byte a part whose size a modifier changes dwindles to nothing, so that size 0
+/// is no part at all. (Others are as they always were: even the smallest is there.)
+const DWINDLES: f32 = 16.0;
+
 /// The non-empty parts of a genome, in slot order.
 pub fn decode_parts(genome: &Genome) -> Vec<Part> {
+    decode_body_parts(genome, None)
+}
+
+/// The parts of a body with this genome, at the sizes they have just now if they aren't as the
+/// genome says. One that has been shed is still listed, with a presence of 0.
+pub fn decode_body_parts(genome: &Genome, sizes: Option<&PartSizes>) -> Vec<Part> {
     let mut parts = Vec::with_capacity(SLOTS);
     for slot in 0..SLOTS {
         let o = slot_offset(slot);
@@ -332,11 +347,14 @@ pub fn decode_parts(genome: &Genome) -> Vec<Part> {
             continue;
         };
         let (anchor, angle) = decode_anchor(genome.0[o + 2]);
+        let size = sizes.map_or(genome.0[o + 1], |s| s[slot]) as f32;
+        let changes = sizes.is_some() && crate::modifiers::changes_part(genome, slot);
         parts.push(Part {
             slot,
             kind,
             count: symmetry_count(genome.0[o]),
-            size: genome.0[o + 1] as f32 / 255.0,
+            size: size / 255.0,
+            presence: if changes { (size / DWINDLES).min(1.0) } else { 1.0 },
             anchor,
             angle,
             toward: decode_form(kind, genome.0[o + 3]),
@@ -459,6 +477,8 @@ pub struct Instance {
     pub toward: Option<(PartKind, f32)>,
     pub slot: usize,
     pub size: f32,
+    /// How much of it is there (see [`Part::presence`]); its length and width allow for it.
+    pub presence: f32,
     /// Attachment point and direction (body-local).
     pub base: Vec2,
     pub dir: f32,
@@ -539,6 +559,8 @@ pub fn layout(parts: &[Part], body: &BodyShape, out: &mut Vec<Instance>) {
                 sink += share * 0.35;
             }
         }
+        length *= part.presence;
+        width *= part.presence;
         let start = out.len();
         let push = |out: &mut Vec<Instance>,
                     base: Vec2,
@@ -553,6 +575,7 @@ pub fn layout(parts: &[Part], body: &BodyShape, out: &mut Vec<Instance>) {
                     toward: part.toward,
                     slot: part.slot,
                     size: part.size,
+                    presence: part.presence,
                     base,
                     dir: wrap_angle(dir),
                     length,
@@ -649,6 +672,9 @@ pub fn describe(part: &Part, genome: &Genome, body: &BodyShape) -> String {
         Anchor::OnPrevious if body.segments > 1 => "on segment 1".to_string(),
         Anchor::OnPrevious => "on the body".to_string(),
     };
+    if part.presence <= 0.0 {
+        return format!("{what}, {place}, shed for now");
+    }
     format!("{what}, size {:.0}%, {place}, {facing}", part.size * 100.0)
 }
 

@@ -59,13 +59,13 @@ All the chemistry is described in §4.
 
 ## 2. The genome
 
-A genome is **72 bytes** in ten lettered chromosomes. **Every byte is one gene** and means one thing. Genes are written in hex, e.g. `B:20A050200000`.
+A genome is **82 bytes** in eleven lettered chromosomes. **Every byte is one gene** and means one thing. Genes are written in hex, e.g. `B:20A050200000`.
 
 | Chr | Byte | Gene | Decoding (g = byte, f = g/255) | Upkeep* |
 |-----|------|------|---------------------------|---------|
-| **B** Body | B0 | Size | Adult radius = 2^(g/32) (every `+0x20` doubles size: `20`=2, `40`=4, `80`=16, `C0`=64, `FF`≈250) | — |
+| **B** Body | B0 | Size | Full-term radius (§5) = 2^(g/32) (every `+0x20` doubles size: `20`=2, `40`=4, `80`=16, `C0`=64, `FF`≈250) | — |
 | | B1 | Buoyancy | `00` sinks, `80` neutral, `FF` floats (heavy parts pull it down) | 0.3 f |
-| | B2 | Reserves | Energy storage = (0.3 + 2.7 f) × mass | 0.3 f |
+| | B2 | Reserves | Energy storage = (0.3 + 2.7 f) × mass (at most the adult mass, §5) | 0.3 f |
 | | B3 | Longevity | Lifespan = 300 s × √radius × (1 + 3 f) | 0.4 f |
 | | B4 | Elongation | Round → 4:1 long (same area), tapering toward the tail. Less drag, slower turns | — |
 | | B5 | Segments | 1–6 body segments. Each extra segment makes the body 50% longer; parts can repeat on every segment | 0.05 per extra segment |
@@ -87,15 +87,19 @@ A genome is **72 bytes** in ten lettered chromosomes. **Every byte is one gene**
 | **N** Nature | N0–N8 | Drives | Signed: `80` = 0, full strength (±1) from `C0` toward / `40` away. See §6 | — |
 | | N9 | Restlessness | Cruising throttle and random wandering when nothing is sensed | — |
 | **P** Parts | P0–P31 | Eight body parts, 4 bytes each | See §3 | per part |
-| **R** Reproduction | R0 | Offspring size | Newborn mass = 0.5 × 2^(−(255−g)/32) × adult mass (`FF` = 50%, fission-like; `00` ≈ 0.2%) | — |
+| **R** Reproduction | R0 | Offspring size | Newborn mass = 0.5 × 2^(−(255−g)/32) × full-term mass (`FF` = 50%, fission-like; `00` ≈ 0.2%), and at least radius 0.25 | — |
 | | R1 | Brood size | 1 + (g >> 5) offspring per event (1–8) | — |
 | | R2 | Patience | Reproduce when reserves ≥ (30 + 70 f)% full | — |
+| | R3 | Newborn energy | Newborns start with their energy store at least f full, paid by the parent (`00` = empty) | — |
 | **T** Temperature | T0 | Preferred temp | 0–40 °C | — |
 | | T1 | Tolerance | ±1–15 °C | 0.4 f |
 | **S** Symbiosis | S0 | Resist digestion | Chance of surviving being swallowed whole, to live inside the hunter: 15% × f × (1 − the hunter's S3), or none if the hunter is its own species. See §5 | 0.15 f |
 | | S1 | Share | Living inside a host: the share of what it makes, and of the nitrogen it fixes, that it gives the host | — |
 | | S2 | Take | Living inside a host: draws up to 2 f × its own basal upkeep per second from the host's reserves | — |
 | | S3 | Digest | As a host: digests what lives inside it, a 5% × f × (1 − its S0) chance per second | 0.15 f |
+| **M** Modifiers | M0, M3, M6 | Trigger | Low 4 bits: the state that sets it off (0 = empty slot). High 4 bits: its threshold. See §6 | — |
+| | M1, M4, M7 | Target | The gene it changes: 0–8 a drive (N0–N8), 9 restlessness (N9), 10–17 the size of a part slot (P1–P8) | — |
+| | M2, M5, M8 | Value | What that gene reads as while the trigger is on, written as the gene itself is | — |
 
 \* **Upkeep** terms add to a multiplier on basal metabolism: `U = 1 + Σ upkeep`. A do-nothing blob is cheap; every capability has a running cost.
 
@@ -123,12 +127,13 @@ G: E0 FF 80 00 00 00   breathes oxygen for 88% of its needs, releases oxygen, ta
 H: 20 30               slow regeneration, fragile
 N: 80 80 80 80 80 80 80 80 80 00   no drives, never wanders
 P: 000000 000000 000000 000000 000000 000000 000000 000000   no parts
-R: FF 00 B0            fission-like: one half-size offspring when ~75% full
+R: FF 00 B0 80         fission-like: one half-size offspring when ~78% full, born with half its store
 T: 80 A0               prefers ~20 °C, ±10 °C
 S: 00 00 00 00         digested whenever it's swallowed; nothing lives inside it
+M: 000000 000000 000000   no modifiers
 ```
 
-Genomes written before the S chromosome existed (68 bytes, or text without `S:`) load with it all zero.
+Genomes written before the S chromosome existed (68 bytes, or text without `S:`) load with it all zero, and so do those from before the M chromosome (72 bytes, or text without `M:`). Those also get R3 = `80`, the half-full store every newborn had before the gene existed.
 
 Optionally (`population.vent_ancestor`), a second lineage can start at the vents; by default life has to find its way down on its own, via marine snow, shallow vents and mixed diets.
 
@@ -143,6 +148,7 @@ Applied independently to each gene of each offspring:
 - A part's **form** byte walks it toward a related kind (see §3): each mutation moves it about an eighth of the way, forward or back (4, 8 or 16 of 64 steps). Only a part that hasn't started changing picks a new path, so it never jumps from one half-made form to another. Past the end of its path it becomes the other kind, and its path leads back.
 - Whole parts: **duplication** (0.25% per offspring: a part is copied into an empty slot, often to a new place), **deletion** (0.5%), and **new parts** (0.5%: a random kind grows in an empty slot from its leftover bytes; a slot that has never held a part starts at a random place and angle, since its all-zero bytes would put every new part at the very front).
 - **Diet shifts** (0.5% per offspring): 30–60% of one diet gene's investment jumps to another diet in one step. Mixed diets are worse than both of their neighbours, so walking from one way of living to another (photosynthesis plus scavenging to photosynthesis plus hunting) means crossing a dip; a shift jumps it.
+- **Modifiers**: thresholds mutate at the normal rate and values at 3× it; a trigger or target switches to another at 0.15× it. Whole modifiers are copied (0.25% per offspring, half the time with a new trigger), lost (0.5%) or started anew (0.5%). A new one's value is a copy of the gene it targets, so it changes nothing until one of them drifts.
 
 Low mutation rates keep lineages coherent, so species persist and drift is visible. Deleted parts leave their size and placement bytes behind as cryptic variation that a later part can reuse.
 
@@ -252,9 +258,14 @@ So aerobes are cheap to run but die in dead zones; fermenters live anywhere oxyg
 
 ### Size, mass, growth
 
-- `mass = radius²`. Organisms are born small and **grow** toward their adult size (gene B0) by investing surplus energy, at up to 5% of their mass per second, costing **1.25 energy per unit mass** (more with heavy parts) and one unit of nutrients.
-- Juveniles keep half their reserves as a buffer and invest the rest in growth.
-- Only adults reproduce, so large organisms have long juvenile phases. Juveniles eat different things and are vulnerable to different predators — **ontogenetic niche shifts** come for free.
+- `mass = radius²` for a healthy body. Organisms **grow** by investing surplus energy, at up to 5% of their mass per second, costing **1.25 energy per unit mass** (more with heavy parts) and one unit of nutrients. They keep half their reserves as a buffer and invest the rest.
+- **Stages** go by body size:
+  - **Juvenile**: until it first reaches its *adult* mass. Being grown up is for good.
+  - **Adult**: at its adult mass, the full-term mass (gene B0) less the brood it can carry (R0 × R1, at most half of the full-term mass).
+  - **Reproductive**: what it grows beyond its adult mass is its young, up to *full term*. Giving birth takes it back to its adult size.
+- A cell that splits into equal halves makes two adults, with no juvenile stage. The smaller the offspring, the longer it stays a juvenile; juveniles eat different things and are vulnerable to different predators — **ontogenetic niche shifts** come for free.
+- **Losing mass** (being bitten, starving) doesn't make the body smaller, just lighter: what it had grown for its young goes first, taking the extra size with it, then its own weight. Under 75% of the healthy weight for its size it's **emaciated**: drawn sunken, wrinkled and drained of colour. Upkeep, HP and its nutrient store go by its weight; reach, drag and what can swallow it go by its size.
+- The **energy store** goes by the size of the adult body (or the juvenile's, while it's growing), not counting what's grown for the young. So giving birth and wasting away leave the store as big as it was, and a mother is as much emptier as what she gave her young. Fed again, it fills out before it grows.
 
 ### Energy budget (per second)
 
@@ -266,7 +277,7 @@ needs     = (basal + movement) × breathing/fermentation cost (§4)
 ```
 
 - Metabolism scales with `mass^0.75` (Kleiber; `metabolism.size_scaling` sets the power): large organisms are cheaper per unit mass but need more in total.
-- If reserves hit zero, the deficit comes out of HP (starvation).
+- If reserves hit zero, the body is burned for energy (1 per unit of mass, its nutrients going back into store) down to 40% of its healthy weight (`metabolism.wasting_floor`). Only then does the deficit come out of HP (starvation).
 
 ### Food sources
 
@@ -296,16 +307,15 @@ Energy moves up the food chain with losses, so predators are rarer than prey, an
 
 ### Reproduction
 
-When an organism is **adult** and its reserves are at least the patience threshold (R2), it **buds**: up to `brood` offspring (R1) of the newborn size (R0) grow out of its body and pinch off.
+When an organism is at **full term** and its reserves are at least the patience threshold (R2), it **buds**: up to `brood` offspring (R1) of the newborn size (R0) grow out of its body and pinch off.
 
-- The child's body comes **out of the parent's**: the parent loses the child's mass (fission-sized offspring leave two halves; a small bud barely changes the parent) and then regrows to adult size, paying the usual building cost (1.25 energy and 1 nutrient per unit of mass) as it grows. So a child's body costs the same as before; it's paid afterwards, as regrowth.
-- Each child gets starting reserves (50% of its capacity) and a quarter-full nutrient store from the parent. Reserves and nutrients the smaller parent can no longer hold go to the children, so nothing is wasted.
-- A parent keeps at least half its adult mass, so it can't split into more than its own body (a fission-sized brood is one child).
+- The child's body comes **out of the parent's**: the parent loses the child's mass (fission-sized offspring leave two halves; a small bud barely changes the parent), which takes it back to its adult size. It then grows the next brood, paying the usual building cost (1.25 energy and 1 nutrient per unit of mass) as it grows. - Each child gets starting reserves (the share of its capacity set by R3) and a quarter-full nutrient store from the parent. Reserves and nutrients the smaller parent can no longer hold go to the children, so nothing is wasted.
+- A parent keeps at least half its full-term mass, so it can't split into more than its own body (a fission-sized brood is one child).
 - Offspring appear beside the parent and mutate independently.
 
 The viewer shows the child swelling out of the parent through a neck that pinches off, while the parent shrinks by what it gave.
 
-- **r-strategists**: many tiny offspring, most of which die young.
+- **r-strategists**: many tiny offspring, born with little or no energy, most of which die young.
 - **K-strategists**: few large offspring.
 
 ### Death
@@ -313,6 +323,7 @@ The viewer shows the child swelling out of the parent through a neck that pinche
 | Cause | Result |
 |-------|--------|
 | HP reaches 0 (starvation, predation, temperature, spikes, suffocation, poison) | Corpse |
+| Bitten down to under 20% of the healthy weight for its size (`metabolism.min_condition`) | Corpse |
 | Old age (past lifespan: 20% chance per second) | Corpse |
 | Engulfed | No lasting corpse — eaten whole. The viewer shows it slide into the hunter's mouth, pass inside and be digested there as a greying, shrinking food vacuole over 3 seconds (purely visual: it's already dead). Unless it resists digestion and survives inside (below) |
 
@@ -367,16 +378,42 @@ Motile organisms (anything that can swim or walk) steer by a weighted sum of **d
 - When nothing is sensed, restlessness (N9) sets a cruising throttle and random turning.
 - There are two **senses**, and neither has a direction: what an organism detects is within that sense's radius, all round. **Sight** covers light (lures included), other organisms and carcasses, and is widened by eyes. **Smell** covers minerals, oxygen, detritus and temperature, and is widened by antennae. Everyone sees and smells 4 body radii around, without organs. Each eye or antenna widens its own radius, never the other, by its size (a stalk raises it 30%), up to +16 radii (`parts.sense_range`; a pair of full-size ones gives most of it). A part partway from eye to antenna adds to both, by its share of each. (Crowding is touch: 3 body radii, whatever the organs.) Fields (light, water chemistry, temperature) are compared across their sense's radius to find which way is better; bodies and carcasses are noticed anywhere in sight. Only individuals at least ~1/8 of the organism's own size are picked out — a whale doesn't track single bacteria; it swims toward dense food fields instead.
 - **Lures** count as light: anything with a positive light drive swims toward them.
-- **Kin** = the same species. Hunters spare their own species unless they're hungry (below 40% reserves they turn cannibal); a look-alike of another species is prey.
+- **Kin** = the same species. Hunters spare their own species unless they're hungry (below 40% reserves they turn cannibal, though not for 20 s after giving birth); a look-alike of another species is prey.
 
 Examples of what the drives can produce: phototaxis (+Light), vent-seeking (+Minerals, +Warmth), hunting (+Smaller), fleeing (−Larger), schooling (+Kin), mats and clumps (+Crowding) or spacing out (−Crowding). There's no drive to swim up or down: bodies float or sink by buoyancy, and the light drive finds the light.
+
+### Modifiers
+
+Up to three **modifiers** (chromosome M) make drives and body parts depend on state. Each reads "when *trigger*, *gene* is *value*", such as "when juvenile, seeks its own kind (100%)". The value **replaces** the gene's own, fading in around the threshold; when two change the same gene, the later slot has the last word. They act on each steering decision, before hunger scales the food drives.
+
+| Code | Trigger | Threshold (0–15) |
+|------|---------|------------------|
+| 1 | Hungry | Reserves below 95% … 5% |
+| 2 | Sated | Reserves above 5% … 95% |
+| 3 | Juvenile: hasn't reached adult size yet | — |
+| 4 | Adult: has reached it (once is for good), carrying young or not | — |
+| 5 | Reproductive: carrying young that are over 5% … 95% grown | |
+| 6 | Bitten in the last 2 … 32 s | |
+| 7 | Crowded: several others right by it | — |
+| 8 | Dark: light below 0.55% … 100% of the surface's at noon (two levels to a halving) | |
+| 9 | Bright: light above that | |
+| 10 | Emaciated: under 75% of a healthy weight, from starving or being bitten | — |
+
+**Body parts** are targets too: the size of any of the eight part slots, such as "when adult, sheds its flagellum". The genome stays as inherited (species go by it); the body follows.
+
+- A part takes 15 s to go from nothing to full size, or back. Each step up costs what building the body with the bigger part would have, and is paid from whatever energy it has: unlike the body's own growth, it keeps no reserve. Shedding is free and gives nothing back.
+- Upkeep, drag and everything the part does go by its size just now. For a part a modifier changes, size 0 is no part at all; other parts are never quite nothing, however small.
+- Newborns start with their parts as the *juvenile* (or *adult*, if born full-grown) modifiers have them. The rest grow or shrink from there.
+- A modifier belongs to a slot, so it goes on working on a part that turns into another kind. New ones only target parts the organism has.
+
+Below 40% reserves an organism takes its own kind for strangers, so a kin drive does nothing while it's that hungry, modified or not.
 
 ---
 
 ## 7. Species
 
 - Every organism carries a **species ID** inherited from its parent.
-- Distance between genomes = weighted mean of per-gene differences. Color genes weigh 25%, part size and placement 30% (and only when both genomes have a part in that slot), everything else 100%. Each gene contributes at most 0.3 of its range (size up to 0.5; colour genes up to 0.15 after their weight), so one large jump can't make a species on its own: it takes changes in several genes. A different kind of part in a slot counts 0.5; a part partway to another kind counts that share of it, so the distance grows smoothly as the part changes. The symbiosis genes (S) add their differences without counting toward the mean's weight, so genomes that agree on them are exactly as far apart as they were before chromosome S existed.
+- Distance between genomes = weighted mean of per-gene differences. Color genes weigh 25%, part size and placement 30% (and only when both genomes have a part in that slot), everything else 100%. Each gene contributes at most 0.3 of its range (size up to 0.5; colour genes up to 0.15 after their weight), so one large jump can't make a species on its own: it takes changes in several genes. A different kind of part in a slot counts 0.5; a part partway to another kind counts that share of it, so the distance grows smoothly as the part changes. The symbiosis genes (S) add their differences without counting toward the mean's weight, so genomes that agree on them are exactly as far apart as they were before chromosome S existed. Modifiers are the same: each adds at most 0.3, by how far apart two that do the same job are, or else by how much each changes its gene (so one that does nothing yet doesn't count).
 - If a newborn's distance from its species' **founder genome** exceeds the species threshold, it founds a **new species**. The new species records its parent species and founding time. So does a newborn that has grown a kind of part the founder lacked (a changing part counts as the kind it's closer to) big enough to matter: that kind makes up at least `new_part_share` (30%) of its parts by bulk (0.2 + 0.8 × size for every copy, a changing part by its share of each kind), with the bare body counted as `new_part_body` (one) full-size part. So a full-size flagellum on a bare body is a new species, but a tiny eye on it, or a full-size eye among three big parts of other kinds, isn't. The same goes for a newborn whose main diet clearly differs from the founder's (leading it by `diet_margin`); however close their genes, those are a different kind of organism.
 - A species is **established** (named, listed, charted) once it reaches 20 living members. Variants that die out before that are forgotten.
 - **Names** are generated pseudo-Latin binomials. The genus is inherited unless the distance from the genus founder exceeds a larger threshold or the main diet switches, so related species share a genus name (*Rubrovorax lentus*, *Rubrovorax magnus*). Names describe the organism:

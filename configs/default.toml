@@ -73,8 +73,8 @@ size_doubling = 32.0           # Size-gene steps per doubling of radius: radius 
 speed_scale = 20.0             # Max speed = swimming strength (0-1, from parts) × speed_scale × √radius
 lifespan_base = 300.0          # Lifespan (s) = lifespan_base × √radius × (1 to longevity_max, by longevity gene)
 longevity_max = 4.0            # Lifespan multiplier at longevity gene FF (see lifespan_base)
-reserves_min = 0.3             # Energy store at reserves gene 00, in multiples of body mass
-reserves_max = 3.0             # Energy store at reserves gene FF, in multiples of body mass
+reserves_min = 0.3             # Energy store at reserves gene 00, in multiples of body mass (at most adult mass)
+reserves_max = 3.0             # Energy store at reserves gene FF, in multiples of body mass (at most adult mass)
 toughness_min = 0.3            # Max HP per unit of body mass at toughness gene 00
 toughness_max = 2.0            # Max HP per unit of body mass at toughness gene FF
 regen_min = 0.002              # Healing per second at regeneration gene 00, as a fraction of max HP
@@ -110,6 +110,7 @@ contact_margin = 2.0           # Distance from rock, beyond the body, that count
 shell_insulation = 1.0         # Temperature tolerance each full-size shell plate adds (± °C; smaller plates add less)
 base_sense = 4.0               # Range of both sight and smell without eyes or antennae, in body radii
 form_penalty = 0.15            # How much worse a part halfway between two kinds does each job (less nearer either end)
+remodel_time = 15.0            # Time a part takes to grow from nothing to full size, or be shed, when a modifier changes it (sim seconds)
 
 # Running cost of each capability at full strength, as a fraction of basal metabolism.
 [upkeep]
@@ -185,9 +186,11 @@ move_cost = 3.0                # Swimming at full throttle costs this × basal m
 build_cost = 1.25              # Energy to build one unit of body mass
 body_energy = 1.0              # Energy in one unit of body mass when eaten or decomposed
 growth_rate = 0.05             # Fastest growth per second, as a fraction of current mass
-growth_buffer = 0.5            # Juveniles keep this fraction of their energy store before spending on growth
+growth_buffer = 0.5            # The body (and the young it carries) grows only on energy above this fraction of the store; parts changed by modifiers ignore it
 regen_cost = 1.5               # Energy spent per HP healed
-starvation_damage = 1.0        # HP lost per unit of energy deficit when the energy store is empty
+wasting_floor = 0.4            # Starving burns body mass, down to this fraction of the healthy weight for its size; then it loses HP
+min_condition = 0.2            # A body bitten down to less than this fraction of its healthy weight dies
+starvation_damage = 1.0        # HP lost per unit of energy deficit once there's no more body mass to burn
 temp_stress_cost = 0.5         # Basal metabolism × (1 + this × temperature stress), stress counted up to 4
 temp_damage = 0.05             # Fraction of max HP lost per second per unit of stress beyond tolerance
 old_age_death_rate = 0.2       # Chance per second of dying once past lifespan
@@ -251,7 +254,7 @@ eddy_period = 180.0            # Sim seconds for the eddy pattern to change subs
 mixing_depth = 450.0           # Depth of the surface layer where eddies act (units)
 
 [reproduction]
-newborn_reserves = 0.5         # Newborns start with this fraction of their energy store filled, paid by the parent
+min_newborn_radius = 0.25      # Smallest a newborn can be (radius), whatever its parent's offspring size gene says
 cooldown = 2.0                 # Shortest time between a parent's offspring (sim seconds)
 
 [mutation]
@@ -266,6 +269,11 @@ part_duplicate = 0.0025        # Chance per offspring that a part is copied into
 part_delete = 0.005            # Chance per offspring that a part is removed
 part_new = 0.005               # Chance per offspring that a new part grows in an empty slot
 diet_shift = 0.005             # Chance per offspring that 30-60% of one diet gene moves to another
+modifier_rewire_multiplier = 0.15  # A behaviour modifier's trigger and target each change at this × the normal rate
+modifier_value_multiplier = 3.0  # A behaviour modifier's value mutates at this × the normal rate
+modifier_duplicate = 0.0025    # Chance per offspring that a behaviour modifier is copied into an empty slot
+modifier_delete = 0.005        # Chance per offspring that a behaviour modifier is lost
+modifier_new = 0.005           # Chance per offspring that a new behaviour modifier starts in an empty slot
 
 [species]
 threshold = 0.035              # Genetic distance from the species founder at which a newborn founds a new species
@@ -281,7 +289,7 @@ established = 20               # Living members a species needs before it's name
 
 [population]
 # The ancestor: a tiny, floating, green photosynthesizer with no parts, so it can't move.
-ancestor = "B:20A050200000 C:55C000 D:FF000000 G:E0FF80000000 H:2030 N:80808080808080808000 P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 R:FF00B0 T:80A0"
+ancestor = "B:20A050200000 C:55C000 D:FF000000 G:E0FF80000000 H:2030 N:80808080808080808000 P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 R:FF00B080 T:80A0"
 initial = 2000
 spawn_min_depth = 0.0    # life starts between these depths...
 spawn_depth = 300.0

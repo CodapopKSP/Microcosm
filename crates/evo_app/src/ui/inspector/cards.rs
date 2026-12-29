@@ -262,17 +262,19 @@ fn defences(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
 /// How many young it has at once and how big they're born, drawn round it to scale.
 fn breeding(ui: &mut egui::Ui, r: Rect, o: &Organism) {
     let t = &o.traits;
+    let born = t.child_mass / t.adult_mass;
     let lines = [
         Line(format!("{} young", t.brood), TEXT),
-        Line(format!("born {} grown", pct(t.birth_fraction)), MUTED),
+        Line(format!("born {} grown", pct(born)), MUTED),
         Line(format!("at {} energy", pct(t.repro_threshold)), MUTED),
     ];
     let about = vec![
         format!(
-            "Has up to {} at a time, each born with {} of its adult mass, whenever its energy \
-             reaches {}.",
+            "Has up to {} at a time, each born with {} of its adult mass and its store at least \
+             {} full, once it has grown big enough to carry them and its energy reaches {}.",
             t.brood,
-            pct(t.birth_fraction),
+            pct(born),
+            pct(t.newborn_energy),
             pct(t.repro_threshold)
         ),
     ];
@@ -283,7 +285,7 @@ fn breeding(ui: &mut egui::Ui, r: Rect, o: &Organism) {
     // To scale, unless they'd overlap.
     let around = parent + 11.0;
     let room = if shown > 2 { around * (TAU / shown as f32 * 0.5).sin() - 0.8 } else { 8.0 };
-    let child = (parent * t.birth_fraction.sqrt()).clamp(1.5, room.clamp(1.5, 8.0));
+    let child = (parent * born.sqrt()).clamp(1.5, room.clamp(1.5, 8.0));
     let color = color32(t.color);
     p.circle_filled(c, parent, color);
     for k in 0..shown {

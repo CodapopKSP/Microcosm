@@ -43,7 +43,7 @@ fn main() {
         pull.push((g.length() * 30.0).min(1.0));
         let cap = o.max_nutrients(&w.config);
         store.push(o.nutrients / cap.max(1e-6));
-        if o.mass < o.traits.adult_mass * 0.98 {
+        if o.mass < o.traits.full_mass * 0.98 {
             growing += 1;
             if o.nutrients < 0.05 * cap { starved += 1; }
         }

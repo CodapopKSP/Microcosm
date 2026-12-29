@@ -25,7 +25,7 @@ use crate::environment::Environment;
 use crate::organism::{Activity, DeathCause, Organism};
 use crate::parts::BodyShape;
 use crate::stats::EventKind;
-use crate::world::{Budding, Fx, FxBurst, FxKind, MAX_FX, bud, grow, ready_to_bud, regenerate};
+use crate::world::{Budding, Fx, FxBurst, FxKind, MAX_FX, bud, grow, ready_to_bud, regenerate, starve};
 
 /// Chance that `prey`, swallowed whole by `hunter`, survives to live inside it: its resistance
 /// against the hunter's digestion, if the hunter has room for it. Never inside its own species:
@@ -98,7 +98,7 @@ pub fn seed(id: u64) -> f32 {
 }
 
 /// One tick of the inclusions' lives inside `host` (called from its `act`, after its own).
-pub(crate) fn carry(host: &mut Organism, cfg: &Config, env: &Environment) {
+pub(crate) fn carry(host: &mut Organism, cfg: &Config, env: &Environment, tick: u64) {
     let mut inclusions = std::mem::take(&mut host.inclusions);
     let mut room = cfg.symbiosis.room * host.mass - carried_of(&inclusions);
     let max_mass = max_mass(host, cfg);
@@ -112,6 +112,7 @@ pub(crate) fn carry(host: &mut Organism, cfg: &Config, env: &Environment) {
         let before = inc.mass;
         let grow_room = room.min(max_mass - inc.mass).max(0.0);
         live_inside(host, inc, cfg, env, grow_room);
+        crate::world::remodel_in_turn(inc, false, cfg, env, tick);
         room -= inc.mass - before;
     }
     host.inclusions = inclusions;
@@ -230,17 +231,16 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
     if stress > 1.0 {
         temperature_damage = met.temp_damage * (stress - 1.0).min(10.0) * max_hp * dt;
     }
-    let mut starvation = 0.0;
-    if inc.energy < 0.0 {
-        starvation = -inc.energy * met.starvation_damage;
-        inc.energy = 0.0;
-    }
+    let starvation = starve(inc, cfg);
     inc.hp -= temperature_damage + starvation;
     regenerate(inc, cfg);
     grow(inc, cfg, room);
     inc.energy = inc.energy.min(inc.max_energy());
     inc.hp = inc.hp.min(inc.max_hp());
-    inc.nutrients = inc.nutrients.min(inc.max_nutrients(cfg));
+    // (What it can't store, from the body it burns when starving, goes to its host.)
+    let excess = (inc.nutrients - inc.max_nutrients(cfg)).max(0.0);
+    inc.nutrients -= excess;
+    host.nutrients += excess;
 
     if inc.age > inc.traits.lifespan && inc.rng.chance(met.old_age_death_rate * dt) {
         inc.dead = Some(DeathCause::OldAge);
@@ -339,8 +339,7 @@ impl World {
                     continue;
                 }
                 let sc = &budding.config.symbiosis;
-                let child_mass = (inc.traits.adult_mass * inc.traits.birth_fraction)
-                    .max(budding.config.genes.min_radius.powi(2));
+                let child_mass = inc.traits.child_mass;
                 let slots = sc.max_inclusions.saturating_sub(host.inclusions.len());
                 let by_mass = ((sc.room * host.mass - carried(host)) / child_mass).max(0.0) as usize;
                 let fits = slots.min(by_mass) as u32;
@@ -683,7 +682,7 @@ mod tests {
             0,
             &world.config,
             pos,
-            t.adult_mass,
+            t.full_mass,
             t.adult_mass * t.reserve_factor * 0.8,
             Rng::new(id),
             0,
@@ -965,7 +964,7 @@ mod tests {
         let o = w.organisms.iter_mut().find(|o| o.id == h).unwrap();
         let limit = max_mass(o, &w.config);
         let inc = &mut o.inclusions[0];
-        inc.traits.adult_mass = limit * 4.0;
+        inc.traits.full_mass = limit * 4.0;
         inc.energy = inc.max_energy();
         inc.nutrients = inc.max_nutrients(&w.config);
         for _ in 0..600 {

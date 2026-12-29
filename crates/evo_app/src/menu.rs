@@ -2052,7 +2052,7 @@ fn ancestor_column(
         ui.label(
             egui::RichText::new(format!(
                 "Adult radius {:.1}  ·  {}  ·  {}",
-                traits.adult_radius,
+                traits.full_radius,
                 if traits.is_motile() {
                     "can move"
                 } else {

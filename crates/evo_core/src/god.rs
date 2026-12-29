@@ -38,7 +38,7 @@ impl World {
     /// exactly this genome. Returns the ids of those placed.
     pub fn spawn_at(&mut self, genome: Genome, pos: Vec2, count: u32) -> Vec<u64> {
         let traits = Traits::decode(&genome, &self.config);
-        let r = traits.adult_radius;
+        let r = traits.full_radius;
         let species = self.species_for(&genome);
         let spread = spawn_spread(r, count);
         let mut placed = Vec::new();
@@ -57,7 +57,7 @@ impl World {
             let Some(p) = spot else { continue };
             let id = self.next_id;
             self.next_id += 1;
-            let mass = traits.adult_mass;
+            let mass = traits.full_mass;
             let mut o = Organism::new(
                 id,
                 0,
@@ -68,7 +68,7 @@ impl World {
                 &self.config,
                 p,
                 mass,
-                PLACED_ENERGY * mass * traits.reserve_factor,
+                PLACED_ENERGY * traits.adult_mass * traits.reserve_factor,
                 rng,
                 self.tick,
             );
@@ -381,7 +381,7 @@ mod tests {
     fn organisms_are_only_placed_in_the_water() {
         let mut w = world();
         let at = open_water(&w);
-        let r = Traits::decode(&w.ancestor, &w.config).adult_radius;
+        let r = Traits::decode(&w.ancestor, &w.config).full_radius;
         assert!(w.has_room_at(at, r));
         // The surface falls to below the spot: there's no water there any more.
         assert!(w.act_sea_level(1000.0));

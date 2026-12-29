@@ -344,7 +344,10 @@ fn header(
         chip(ui, o.activity.label(), None);
         let diet = o.traits.main_diet();
         chip(ui, DIET_NAMES[diet], Some(diet_color(diet)));
-        chip(ui, if o.is_adult() { "Adult" } else { "Juvenile" }, None);
+        chip(ui, o.stage().label(), None);
+        if o.is_emaciated() {
+            chip(ui, "Emaciated", Some(DANGER));
+        }
     });
     ui.add_space(6.0);
     actions(ui, world, o, selection)
@@ -621,7 +624,7 @@ pub(crate) fn body(ui: &mut egui::Ui, world: &World, o: &Organism) {
 /// Each kind of part on its body, in words.
 fn part_list(ui: &mut egui::Ui, o: &Organism) {
     let shape = BodyShape::from_genome(&o.genome);
-    let list = parts::decode_parts(&o.genome);
+    let list = parts::decode_body_parts(&o.genome, o.part_sizes.as_ref());
     if list.is_empty() {
         ui.label(
             RichText::new("No body parts: it drifts, sensing only what's right around it.")

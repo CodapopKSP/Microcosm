@@ -450,7 +450,7 @@ pub(crate) fn acts_pointer(
         }
         Act::Create => {
             let c = &mut acts.create;
-            let r = evo_core::Traits::decode(&c.genome, &world.config).adult_radius;
+            let r = evo_core::Traits::decode(&c.genome, &world.config).full_radius;
             let room = world.has_room_at(at, r);
             let color = if room {
                 Color::srgba(0.55, 1.0, 0.7, 0.9)

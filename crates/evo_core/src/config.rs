@@ -667,6 +667,8 @@ pub struct PartsConfig {
     /// A part halfway from one kind to another does each job this much worse than its share
     /// alone would (less nearer either end, none at the ends), so pure forms stay worth having.
     pub form_penalty: f32,
+    /// Seconds a part takes to go between no size and full size, when a modifier changes it.
+    pub remodel_time: f32,
     /// No longer used (sight and smell share `sense_range` and `base_sense`); still read from older saves.
     #[serde(skip_serializing, rename = "eye_range")]
     pub legacy_eye_range: Option<f32>,
@@ -697,6 +699,7 @@ impl Default for PartsConfig {
             base_sense: 4.0,
             shell_insulation: 1.0,
             form_penalty: 0.15,
+            remodel_time: 15.0,
             legacy_eye_range: None,
             legacy_smell_range: None,
             legacy_antenna_range: None,
@@ -921,7 +924,12 @@ pub struct MetabolismConfig {
     pub growth_buffer: f32,
     /// Energy per HP regenerated.
     pub regen_cost: f32,
-    /// HP lost per unit of energy deficit when starving.
+    /// Starving burns body mass, down to this fraction of what a body its size should weigh; only
+    /// then does it lose HP.
+    pub wasting_floor: f32,
+    /// A body bitten down to less than this fraction of what it should weigh dies.
+    pub min_condition: f32,
+    /// HP lost per unit of energy deficit when starving with nothing left to burn.
     pub starvation_damage: f32,
     /// Metabolism multiplier per unit of temperature stress.
     pub temp_stress_cost: f32,
@@ -942,6 +950,8 @@ impl Default for MetabolismConfig {
             growth_rate: 0.05,
             growth_buffer: 0.5,
             regen_cost: 1.5,
+            wasting_floor: 0.4,
+            min_condition: 0.2,
             starvation_damage: 1.0,
             temp_stress_cost: 0.5,
             temp_damage: 0.05,
@@ -1154,8 +1164,11 @@ impl Default for CurrentsConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReproductionConfig {
-    /// Newborns start with this fraction of their reserve capacity (paid by the parent).
-    pub newborn_reserves: f32,
+    /// Smallest a newborn can be (radius), whatever its parent's offspring size gene says.
+    pub min_newborn_radius: f32,
+    /// No longer used (it's a gene now, R3); still read from older saves.
+    #[serde(skip_serializing, rename = "newborn_reserves")]
+    pub legacy_newborn_reserves: Option<f32>,
     /// Minimum seconds between reproduction events.
     pub cooldown: f32,
 }
@@ -1163,7 +1176,8 @@ pub struct ReproductionConfig {
 impl Default for ReproductionConfig {
     fn default() -> Self {
         Self {
-            newborn_reserves: 0.5,
+            min_newborn_radius: 0.25,
+            legacy_newborn_reserves: None,
             cooldown: 2.0,
         }
     }
@@ -1197,6 +1211,18 @@ pub struct MutationConfig {
     pub part_new: f32,
     /// Chance per offspring of a diet shift: 30–60% of one diet gene moves to another at once.
     pub diet_shift: f32,
+    /// A modifier's trigger and target each switch to another this many times as often as other
+    /// genes mutate.
+    pub modifier_rewire_multiplier: f32,
+    /// A modifier's value mutates this many times as often as other genes (a new one starts out
+    /// doing nothing, and has a way to go).
+    pub modifier_value_multiplier: f32,
+    /// Chance per offspring that a modifier is copied into an empty slot.
+    pub modifier_duplicate: f32,
+    /// Chance per offspring that a modifier is lost.
+    pub modifier_delete: f32,
+    /// Chance per offspring that a new modifier starts in an empty slot.
+    pub modifier_new: f32,
 }
 
 impl Default for MutationConfig {
@@ -1213,6 +1239,11 @@ impl Default for MutationConfig {
             part_delete: 0.005,
             part_new: 0.005,
             diet_shift: 0.005,
+            modifier_rewire_multiplier: 0.15,
+            modifier_value_multiplier: 3.0,
+            modifier_duplicate: 0.0025,
+            modifier_delete: 0.005,
+            modifier_new: 0.005,
         }
     }
 }
@@ -1297,7 +1328,7 @@ impl Default for PopulationConfig {
         Self {
             ancestor: "B:20A050200000 C:55C000 D:FF000000 G:E0FF80000000 H:2030 \
                        N:80808080808080808000 \
-                       P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 R:FF00B0 T:80A0"
+                       P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 R:FF00B080 T:80A0"
                 .into(),
             initial: 2000,
             spawn_min_depth: 0.0,

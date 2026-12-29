@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::genome::{Genome, drive, gene};
-use crate::parts::{self, BodyShape, Instance, PartKind};
+use crate::modifiers::{self, Modifier};
+use crate::parts::{self, BodyShape, Instance, PartKind, PartSizes};
 
 /// The mouth's radius, × the head's half-width.
 pub const MOUTH_WIDTH: f32 = 0.85;
@@ -32,6 +33,8 @@ pub struct Zone {
 /// and legs, inside hosts, and for drawing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TraitDetails {
+    /// Radius at full term (the most it grows to), and as an adult carrying no young.
+    pub full_radius: f32,
     pub adult_radius: f32,
     /// Body shape: 0..1 elongation and 1..6 segments.
     pub elongation: f32,
@@ -52,9 +55,12 @@ pub struct TraitDetails {
     pub crawl_dirs: [f32; 8],
     /// Body-relative direction its holdfasts point (the side it latches on with).
     pub anchor_dir: f32,
-    /// Newborn mass as a fraction of adult mass.
+    /// Newborn mass, and as a fraction of the full-term mass.
+    pub child_mass: f32,
     pub birth_fraction: f32,
     pub brood: u32,
+    /// How full a newborn's energy store is (0..1), paid by the parent.
+    pub newborn_energy: f32,
     /// Eyes and antennae on the body (for descriptions; see the two sense ranges).
     pub eye_count: u8,
     pub antenna_count: u8,
@@ -72,6 +78,10 @@ pub struct TraitDetails {
     pub color: [f32; 3],
     pub saturation: u8,
     pub pattern: u8,
+    /// Its behaviour modifiers, by slot (see `modifiers.rs`).
+    pub modifiers: [Option<Modifier>; modifiers::SLOTS],
+    /// Whether any of them changes the size of a part it has.
+    pub remodels: bool,
 }
 
 impl std::ops::Deref for Traits {
@@ -98,6 +108,9 @@ pub struct Traits {
     /// `t.color`, `t.grasps`.
     pub details: Box<TraitDetails>,
 
+    /// Mass at full term: the most it grows to, just before it gives birth.
+    pub full_mass: f32,
+    /// Mass once grown up. What it gains beyond this becomes its young.
     pub adult_mass: f32,
 
     /// The mouth: its center's distance ahead of the body center, and its radius (body radii).
@@ -150,6 +163,8 @@ pub struct Traits {
 
     /// Signed drive weights (see `genome::drive`).
     pub drives: [f32; drive::COUNT],
+    /// Has behaviour modifiers that may change those (or the restlessness).
+    pub modified: bool,
 
     /// Reserve fullness required to reproduce.
     pub repro_threshold: f32,
@@ -367,12 +382,16 @@ fn sum_parts(instances: &[Instance], radius: f32, config: &Config) -> PartSums {
     let large = large_swimmer(radius, pc.large_swimmer_radius);
     let mut p = PartSums::default();
     for (index, inst) in instances.iter().enumerate() {
+        // (Shed: see `remodel.rs`.)
+        if inst.presence <= 0.0 {
+            continue;
+        }
         let size = inst.size;
         // Even a tiny part weighs and costs something.
-        let bulk = 0.2 + 0.8 * size;
+        let bulk = (0.2 + 0.8 * size) * inst.presence;
         let cos = inst.dir.cos();
         let raised = match inst.attached_to {
-            Some(at) => 1.0 + (pc.stalk_bonus - 1.0) * instances[at].share(PartKind::Stalk),
+            Some(at) => 1.0 + (pc.stalk_bonus - 1.0) * instances[at].share(PartKind::Stalk) * instances[at].presence,
             None => 1.0,
         };
         // A part between two kinds does some of each one's job (by its share of each), and
@@ -392,7 +411,7 @@ fn sum_parts(instances: &[Instance], radius: f32, config: &Config) -> PartSums {
             p.mass += share * spec.mass * bulk;
             p.upkeep += share * spec.upkeep * bulk;
             p.drag += share * spec.drag * bulk;
-            let s = size * share * knack;
+            let s = size * share * knack * inst.presence;
             match kind {
                 PartKind::Flagellum => {
                     // A whip pushes the body away from the side it's on.
@@ -451,7 +470,7 @@ fn sum_parts(instances: &[Instance], radius: f32, config: &Config) -> PartSums {
                 }
                 PartKind::Jaw => p.jaws += s * cos.max(0.15),
                 PartKind::Shell => {
-                    let w = share * knack;
+                    let w = share * knack * inst.presence;
                     for (k, v) in p.shell.iter_mut().enumerate() {
                         *v += side_weight(inst.dir, k) * (0.4 + 0.6 * size) * w;
                     }
@@ -465,21 +484,28 @@ fn sum_parts(instances: &[Instance], radius: f32, config: &Config) -> PartSums {
 }
 
 impl Traits {
+    /// The traits of a body just as its genome says.
     pub fn decode(genome: &Genome, config: &Config) -> Traits {
+        Traits::decode_body(genome, None, config)
+    }
+
+    /// The traits of a body whose parts have these sizes just now (see `remodel.rs`), or as the
+    /// genome says.
+    pub fn decode_body(genome: &Genome, sizes: Option<&PartSizes>, config: &Config) -> Traits {
         let gc = &config.genes;
         let pc = &config.parts;
         let up = &config.upkeep;
         let light = &config.light;
         let f = |i: usize| genome.frac(i);
 
-        let adult_radius =
+        let full_radius =
             gc.min_radius * 2f32.powf(genome.get(gene::SIZE) as f32 / gc.size_doubling);
-        let adult_mass = adult_radius * adult_radius;
+        let full_mass = full_radius * full_radius;
 
         let body = BodyShape::from_genome(genome);
         let mut instances = Vec::with_capacity(parts::MAX_INSTANCES);
-        parts::layout(&parts::decode_parts(genome), &body, &mut instances);
-        let mut p = sum_parts(&instances, adult_radius, config);
+        parts::layout(&parts::decode_body_parts(genome, sizes), &body, &mut instances);
+        let mut p = sum_parts(&instances, full_radius, config);
 
         // Tentacles: keep the widest grasps.
         p.grasps.sort_by(|a, b| {
@@ -513,14 +539,20 @@ impl Traits {
 
         let mut drives = [0.0; drive::COUNT];
         for (k, d) in drives.iter_mut().enumerate() {
-            // Drives reach full strength halfway to either end of the byte's range, so a few
-            // mutations are enough to change behavior.
-            *d = (genome.signed(gene::DRIVES + k) * 2.0).clamp(-1.0, 1.0);
+            *d = modifiers::drive_value(genome.get(gene::DRIVES + k));
         }
+        let modifiers = modifiers::decode_all(genome);
 
         let birth_fraction =
             0.5 * 2f32.powf(-((255 - genome.get(gene::OFFSPRING_SIZE)) as f32) / 32.0);
         let brood = 1 + (genome.get(gene::BROOD) >> 5) as u32;
+        // A brood is made of at most half the full-term body; the rest is the adult.
+        let child_mass = (full_mass * birth_fraction)
+            .max(config.reproduction.min_newborn_radius.powi(2))
+            .min(0.5 * full_mass);
+        let birth_fraction = child_mass / full_mass;
+        let carried = brood.min((0.5 / birth_fraction + 1e-3) as u32).max(1);
+        let adult_mass = full_mass - child_mass * carried as f32;
         let repro_threshold = 0.3 + 0.7 * f(gene::PATIENCE);
 
         // Swimming: thrust against drag in each direction. Long bodies slip through the water
@@ -622,10 +654,11 @@ impl Traits {
 
         Traits {
             details: Box::new(TraitDetails {
-                adult_radius,
+                full_radius,
+                adult_radius: adult_mass.sqrt(),
                 elongation: body.elongation,
                 segments: body.segments,
-                part_count: instances.len() as u8,
+                part_count: instances.iter().filter(|i| i.presence > 0.0).count() as u8,
                 armor,
                 spikes,
                 armor_sides,
@@ -637,8 +670,10 @@ impl Traits {
                 } else {
                     0.0
                 },
+                child_mass,
                 birth_fraction,
                 brood,
+                newborn_energy: f(gene::NEWBORN_ENERGY),
                 eye_count: p.eye_count,
                 antenna_count: p.antenna_count,
                 grasps,
@@ -649,7 +684,10 @@ impl Traits {
                 color,
                 saturation,
                 pattern: genome.get(gene::PATTERN),
+                modifiers,
+                remodels: (0..parts::SLOTS).any(|k| modifiers::changes_part(genome, k)),
             }),
+            full_mass,
             adult_mass,
             mouth_offset,
             mouth_radius,
@@ -657,7 +695,7 @@ impl Traits {
             buoyancy,
             reserve_factor: lerp(gc.reserves_min, gc.reserves_max, reserves),
             lifespan: gc.lifespan_base
-                * adult_radius.sqrt()
+                * full_radius.sqrt()
                 * lerp(1.0, gc.longevity_max, longevity),
             chemo,
             scavenge,
@@ -676,6 +714,7 @@ impl Traits {
             walk_turn,
             restlessness,
             drives,
+            modified: modifiers.iter().any(Option::is_some),
             repro_threshold,
             sight_radii,
             smell_radii,
@@ -772,8 +811,14 @@ pub fn describe_gene(index: usize, genome: &Genome, traits: &Traits, config: &Co
     if (gene::PARTS..gene::PARTS + parts::SLOT_BYTES * parts::SLOTS).contains(&index) {
         return describe_part_gene(index, genome);
     }
+    if index >= gene::MODIFIERS {
+        return describe_modifier_gene(index, genome);
+    }
     match index {
-        gene::SIZE => format!("adult radius {:.1}", traits.adult_radius),
+        gene::SIZE => format!(
+            "adult radius {:.1}, {:.1} at full term",
+            traits.adult_radius, traits.full_radius
+        ),
         gene::BUOYANCY => {
             let b = genome.signed(gene::BUOYANCY);
             if b.abs() < 0.05 {
@@ -847,10 +892,11 @@ pub fn describe_gene(index: usize, genome: &Genome, traits: &Traits, config: &Co
         }
         gene::OFFSPRING_SIZE => format!(
             "newborn {} of adult mass",
-            pct_precise(traits.birth_fraction)
+            pct_precise(traits.child_mass / traits.adult_mass)
         ),
         gene::BROOD => format!("{} per brood", traits.brood),
         gene::PATIENCE => format!("breeds at {} reserves", pct(traits.repro_threshold)),
+        gene::NEWBORN_ENERGY => format!("newborn's store {} full", pct(traits.newborn_energy)),
         gene::TEMP_PREF => format!("{:.1} °C", traits.temp_pref),
         gene::TEMP_TOL => format!("±{:.1} °C", traits.temp_tol),
         gene::RESIST_DIGESTION => {
@@ -886,6 +932,22 @@ pub fn describe_gene(index: usize, genome: &Genome, traits: &Traits, config: &Co
             let _ = config;
             String::new()
         }
+    }
+}
+
+/// Meaning of one byte of a modifier slot.
+fn describe_modifier_gene(index: usize, genome: &Genome) -> String {
+    let slot = (index - gene::MODIFIERS) / modifiers::SLOT_BYTES;
+    let first = modifiers::slot_offset(slot);
+    let Some(m) = Modifier::decode(genome, slot) else {
+        return if index == first { "none".into() } else { "unused".into() };
+    };
+    match index - first {
+        0 => format!("when {}", m.trigger.describe(m.level)),
+        1 => modifiers::target_gene(m.target)
+            .map(|i| format!("changes {} ({})", crate::genome::gene_info(i).name, crate::genome::gene_code(i)))
+            .unwrap_or_default(),
+        _ => modifiers::describe(genome, slot).unwrap_or_default(),
     }
 }
 
@@ -1083,7 +1145,7 @@ mod tests {
     fn ancestor_decodes_as_designed() {
         let (g, config) = ancestor();
         let t = Traits::decode(&g, &config);
-        assert!((t.adult_radius - 2.0).abs() < 1e-4);
+        assert!((t.full_radius - 2.0).abs() < 1e-4);
         assert!((t.photo - 1.0).abs() < 1e-6);
         assert_eq!(t.hunt, 0.0);
         assert!(!t.is_motile());
@@ -1105,12 +1167,12 @@ mod tests {
     fn size_gene_doubles_every_0x20() {
         let (mut g, config) = ancestor();
         g.0[gene::SIZE] = 0x40;
-        let r4 = Traits::decode(&g, &config).adult_radius;
+        let r4 = Traits::decode(&g, &config).full_radius;
         g.0[gene::SIZE] = 0x60;
-        let r8 = Traits::decode(&g, &config).adult_radius;
+        let r8 = Traits::decode(&g, &config).full_radius;
         assert!((r4 - 4.0).abs() < 1e-3 && (r8 - 8.0).abs() < 1e-3);
         g.0[gene::SIZE] = 0xFF;
-        assert!(Traits::decode(&g, &config).adult_radius > 240.0);
+        assert!(Traits::decode(&g, &config).full_radius > 240.0);
     }
 
     #[test]
@@ -1224,7 +1286,7 @@ mod tests {
         // A flagellum at the back pushes a microbe forward (not back, not sideways).
         let (g, config) = with_part(PartKind::Flagellum, 0, 0x80, 16);
         let t = Traits::decode(&g, &config);
-        assert!(t.is_motile() && t.max_speed(t.adult_radius) > 5.0);
+        assert!(t.is_motile() && t.max_speed(t.full_radius) > 5.0);
         assert!(t.turn_rate > 0.0);
         let half_pi = std::f32::consts::FRAC_PI_2;
         assert!(t.swim_toward(0.0) > 5.0 * t.swim_toward(half_pi));

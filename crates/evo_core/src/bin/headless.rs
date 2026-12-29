@@ -331,7 +331,7 @@ fn diagnostics(world: &World) {
         gain += o.gain_rate;
         cost += o.cost_rate;
         efrac += o.energy / o.max_energy().max(1e-6);
-        adult += o.is_adult() as u32 as f32;
+        adult += o.is_full_term() as u32 as f32;
         depth += h - o.pos.y;
         agefrac += o.age / o.traits.lifespan;
         light += world.env.light.level_at(o.pos);

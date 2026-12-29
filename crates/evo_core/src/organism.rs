@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 use crate::genome::{GeneMask, Genome};
 use crate::rng::Rng;
+use crate::parts::PartSizes;
+use crate::remodel;
 use crate::traits::Traits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -92,6 +94,32 @@ impl DeathCause {
     }
 }
 
+/// Fraction of a size that counts as having reached it.
+const GROWN: f32 = 0.999;
+/// Lighter than this fraction of what a body its size should weigh is emaciated.
+pub const EMACIATED: f32 = 0.75;
+
+/// Where an organism is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Growing up.
+    Juvenile,
+    /// Grown up, not carrying young yet.
+    Adult,
+    /// Growing beyond its adult size: the extra becomes its young.
+    Reproductive,
+}
+
+impl Stage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Stage::Juvenile => "Juvenile",
+            Stage::Adult => "Adult",
+            Stage::Reproductive => "Reproductive",
+        }
+    }
+}
+
 /// What an organism took from and gave to the water this tick (amounts, not rates),
 /// plus how its breathing went. Written in the parallel act phase, applied to the fields after.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -152,6 +180,10 @@ pub struct Details {
     /// Genes that differ from the parent's (bit i = gene i).
     #[serde(with = "crate::genome::gene_mask_serde")]
     pub mutations: GeneMask,
+    /// The size of each of its parts just now, if modifiers change them (see `remodel.rs`);
+    /// otherwise they're as its genome says.
+    #[serde(default)]
+    pub part_sizes: Option<PartSizes>,
     /// Tick this organism was last bitten, and where on its body (an angle from its heading).
     #[serde(default)]
     pub hurt_tick: u64,
@@ -225,7 +257,12 @@ pub struct Organism {
     pub prev_pos: Vec2,
     pub vel: Vec2,
     pub heading: f32,
+    /// What it weighs. Less than `frame` when it has been bitten or has starved.
     pub mass: f32,
+    /// What a healthy body its size weighs (radius²). It doesn't shrink as the organism wastes
+    /// away, except that what it had grown beyond its adult size, for its young, is lost first.
+    #[serde(default)]
+    pub frame: f32,
     pub radius: f32,
     pub energy: f32,
     pub hp: f32,
@@ -260,6 +297,9 @@ pub struct Organism {
     pub age: f32,
     pub repro_cooldown: f32,
     pub rng: Rng,
+    /// Has reached adult size (once is for good).
+    #[serde(default)]
+    pub grown: bool,
 
     pub activity: Activity,
     /// Last steering decision (reused between decision ticks).
@@ -282,7 +322,7 @@ pub struct Organism {
     #[serde(skip)]
     pub chem: Chem,
     /// The water current where it is, refreshed every few ticks (it changes slowly).
-    #[serde(skip)]
+    #[serde(default)]
     pub water: Vec2,
     pub dead: Option<DeathCause>,
     /// What lives inside it (`symbiosis.rs`): whole organisms, carried along, that live on the
@@ -312,13 +352,21 @@ impl Organism {
         rng: Rng,
         tick: u64,
     ) -> Self {
-        let traits = Traits::decode(&genome, config);
+        let mut traits = Traits::decode(&genome, config);
+        // (Halves of a cell that split in two are as big as adults get.)
+        let grown = mass >= traits.adult_mass * GROWN;
+        let part_sizes =
+            traits.remodels.then(|| remodel::at_birth(&genome, &traits.modifiers, grown));
+        if part_sizes.is_some() {
+            traits = Traits::decode_body(&genome, part_sizes.as_ref(), config);
+        }
         let mut o = Self {
             details: Box::new(Details {
                 parent,
                 generation,
                 genome,
                 mutations,
+                part_sizes,
                 hurt_tick: 0,
                 hurt_dir: 0.0,
                 tear: 0.0,
@@ -341,6 +389,7 @@ impl Organism {
             vel: Vec2::ZERO,
             heading: 0.0,
             mass,
+            frame: mass,
             radius: mass.sqrt(),
             energy: 0.0,
             hp: 0.0,
@@ -356,6 +405,7 @@ impl Organism {
             age: 0.0,
             repro_cooldown: 0.0,
             rng,
+            grown,
             activity: Activity::Drifting,
             steer_heading: 0.0,
             steer_throttle: 0.0,
@@ -378,6 +428,17 @@ impl Organism {
         o
     }
 
+    /// Work out its traits afresh, from its genome and the parts it has just now.
+    pub fn decode_traits(&mut self, config: &Config) {
+        self.traits = Traits::decode_body(&self.genome, self.part_sizes.as_ref(), config);
+    }
+
+    /// Give its parts these sizes.
+    pub fn set_part_sizes(&mut self, sizes: PartSizes, config: &Config) {
+        self.part_sizes = Some(sizes);
+        self.decode_traits(config);
+    }
+
     #[inline]
     pub fn max_nutrients(&self, config: &Config) -> f32 {
         self.mass * config.chemistry.nutrient_store
@@ -388,9 +449,11 @@ impl Organism {
         self.mass * config.chemistry.nutrient_per_mass + self.nutrients.max(0.0)
     }
 
+    /// The most energy it can store: by the size of its body, not counting what it has grown for
+    /// its young. So neither giving birth nor wasting away changes how full a given amount is.
     #[inline]
     pub fn max_energy(&self) -> f32 {
-        self.mass * self.traits.reserve_factor
+        self.frame.min(self.traits.adult_mass) * self.traits.reserve_factor
     }
 
     #[inline]
@@ -398,9 +461,45 @@ impl Organism {
         self.mass * self.traits.hp_factor
     }
 
+    /// Whether it has grown as big as it gets, carrying all its young.
     #[inline]
-    pub fn is_adult(&self) -> bool {
-        self.mass >= self.traits.adult_mass * 0.999
+    pub fn is_full_term(&self) -> bool {
+        self.mass >= self.traits.full_mass * GROWN
+    }
+
+    /// Whether its body is as big as an adult's, or bigger.
+    #[inline]
+    pub fn is_adult_size(&self) -> bool {
+        self.mass >= self.traits.adult_mass * GROWN
+    }
+
+    /// How far along it is growing its young, 0 (a bare adult, or a juvenile) .. 1 (full term).
+    pub fn gestation(&self) -> f32 {
+        let t = &self.traits;
+        if !self.grown {
+            return 0.0;
+        }
+        ((self.mass - t.adult_mass) / (t.full_mass - t.adult_mass).max(1e-6)).clamp(0.0, 1.0)
+    }
+
+    /// Its weight as a fraction of a healthy body's its size: 1 unless it has lost mass.
+    #[inline]
+    pub fn condition(&self) -> f32 {
+        (self.mass / self.frame.max(1e-6)).min(1.0)
+    }
+
+    pub fn is_emaciated(&self) -> bool {
+        self.condition() < EMACIATED
+    }
+
+    pub fn stage(&self) -> Stage {
+        if !self.grown {
+            Stage::Juvenile
+        } else if self.gestation() > 0.02 {
+            Stage::Reproductive
+        } else {
+            Stage::Adult
+        }
     }
 
     #[inline]
@@ -416,7 +515,8 @@ impl Organism {
     #[inline]
     pub fn set_mass(&mut self, mass: f32) {
         self.mass = mass.max(1e-4);
-        self.radius = self.mass.sqrt();
+        self.frame = self.mass.max(self.frame.min(self.traits.adult_mass));
+        self.radius = self.frame.sqrt();
     }
 }
 
@@ -457,6 +557,8 @@ pub struct Carcass {
     /// The dead organism's genome (its body plan, for drawing) and an id-derived seed.
     #[serde(default)]
     pub genome: Genome,
+    #[serde(default)]
+    pub part_sizes: Option<PartSizes>,
     #[serde(default)]
     pub seed: f32,
     /// Tick it was last eaten from, and on which side (an angle from its heading).
