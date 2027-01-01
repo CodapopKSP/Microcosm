@@ -329,10 +329,17 @@ pub fn chromosome_of(index: usize) -> &'static Chromosome {
         .expect("gene index out of range")
 }
 
-/// Code like `B0` for gene `index`.
+/// Code like `B0` for gene `index`; those of parts and modifiers go by their slot, `P1.0` to
+/// `P8.3` and `M1.0` to `M3.2`.
 pub fn gene_code(index: usize) -> String {
     let c = chromosome_of(index);
-    format!("{}{}", c.letter, index - c.start)
+    let k = index - c.start;
+    let slot = match c.letter {
+        'P' => parts::SLOT_BYTES,
+        'M' => modifiers::SLOT_BYTES,
+        _ => return format!("{}{k}", c.letter),
+    };
+    format!("{}{}.{}", c.letter, k / slot + 1, k % slot)
 }
 
 pub fn gene_info(index: usize) -> GeneInfo {
@@ -1031,6 +1038,9 @@ mod tests {
         assert_eq!(gene_code(gene::SIZE), "B0");
         assert_eq!(gene_code(gene::HUNT), "D3");
         assert_eq!(gene_code(gene::TOXIN), "G4");
+        assert_eq!(gene_code(gene::PARTS), "P1.0");
+        assert_eq!(gene_code(parts::slot_offset(7) + 3), "P8.3");
+        assert_eq!(gene_code(gene::MODIFIERS + 8), "M3.2");
         assert_eq!(
             gene_info(parts::slot_offset(2) + 1).kind,
             GeneKind::PartSize

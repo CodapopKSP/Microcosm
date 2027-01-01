@@ -11,7 +11,7 @@ seed = 1                 # life, events, random vents and currents: same seed + 
 map = "Deep Ocean"       # world size and terrain from configs/maps/<map>.map or .toml (same for every seed)
 
 [time]
-dt = 0.0333333333              # Sim seconds per tick; 1x speed runs 1/dt ticks per real second
+dt = 0.05                      # Sim seconds per tick; 1x speed runs 1/dt ticks per real second. Only for new worlds
 day_length = 600.0             # Sim seconds in one day/night cycle
 year_length = 6.0              # Days in one year (one full cycle of seasons)
 
@@ -104,8 +104,6 @@ tentacle_reach = 1.0           # A tentacle grasps within this fraction of its l
 frond_span = 0.45              # Extra light-catching width per unit of frond length (body radii)
 frond_uptake = 0.3             # Extra nutrient-uptake surface per unit of frond length
 stalk_bonus = 1.3              # Multiplier on how well a part on the tip of a stalk works
-lure_brightness = 0.3          # Light of a full-strength lure, as a fraction of surface noon light
-lure_radius = 160.0            # Glow radius of a full-strength lure (units)
 contact_margin = 2.0           # Distance from rock, beyond the body, that counts as touching it (units)
 shell_insulation = 1.0         # Temperature tolerance each full-size shell plate adds (± °C; smaller plates add less)
 base_sense = 4.0               # Range of both sight and smell without eyes or antennae, in body radii
@@ -203,7 +201,8 @@ filter_rate = 0.05             # Extra detritus while swimming = filter_rate × 
 carcass_rate = 0.5             # Carcass mass eaten per second = carcass_rate × radius²
 assimilation = 0.8             # Fraction of the energy in eaten food that is gained
 engulf_ratio = 0.6             # Prey with radius up to this × the hunter's radius can be swallowed whole
-engulf_rate = 1.0              # Chance per second of swallowing prey in contact, at full hunting gene
+engulf_rate = 1.0              # Chance per second of swallowing prey in contact, at full hunting gene, for the largest it can swallow
+engulf_size_power = 2.0        # Smaller prey goes down faster: × (largest it can swallow ÷ prey radius) to this power (2 = same mass per second, 0 = same time each)
 anchor_engulf_resist = 3.0     # Prey held onto rock by a holdfast is this × harder to swallow whole
 latch_engulf_resist = 3.0      # Prey held onto a bigger organism by a holdfast is this × harder to swallow whole
 kin_hunger = 0.6               # Hunters attack their own species only when hunger is above this (0 = fed, 1 = starving)
@@ -211,6 +210,7 @@ min_hunt = 0.05                # Hunting gene below this does nothing
 body_contact = 0.0             # Eating rate for food touching the body away from the mouth, relative to at the mouth (0 = not at all)
 mouth_arc = 90.0               # Arc in front of the head it eats through (degrees, centred on the mouth); food elsewhere: see body_contact
 tentacle_pull = 10.0           # Speed tentacles pull held food to the mouth (× √hunter radius), shared by mass, units/s
+latch_pull_time = 1.0          # Seconds a full-strength tentacle takes to pull a full-strength holdfast off the body it's latched onto
 bite_rate = 0.3                # Mass bitten off per second = bite_rate × hunter radius², at full hunting gene and jaws
 armor_protection = 0.99        # Fraction of damage blocked at full armor
 spike_damage = 0.9             # Damage to an attacker per unit of prey mass taken, at full spikes (× its HP per mass)
@@ -220,21 +220,24 @@ hunger_max = 1.7               # Food drive when starving (see hunger_min)
 # Living inside another organism: something swallowed whole that resists digestion.
 [symbiosis]
 max_inclusions = 4             # Most organisms one host can carry inside it
-max_radius = 0.6               # Largest radius of an organism living inside a host, × the host's radius (see also room)
+max_radius = 0.6               # Greatest length of an organism living inside a host, × the host's width (bodies only, without parts; see also room)
 latch_max_radius = 0.15        # Largest radius of an organism latched onto a bigger one's outside by a holdfast, × the bigger one's radius
+latch_overlap = 0.2            # Most that two latched onto the same body can overlap, × the smaller one's diameter; the smaller lets go
 room = 0.35                    # Most that everything inside a host can weigh, × the host's mass
 survival = 0.15                # Chance of surviving being swallowed, at full resist-digestion gene in a host that doesn't digest
 take_rate = 2.0                # Energy drawn from the host per second at full take gene, × the organism's own basal upkeep
 digest_rate = 0.05             # Chance per second that a host at full digest gene digests an organism inside with no resistance
 nutrient_rate = 0.02           # Nutrients drawn from the host's store per second, × the mass of the organism inside
 burst_damage = 0.75            # Bursting out costs the host this × (mass bursting out / its own mass) of its HP
+burst_delay = 10.0             # Seconds something living inside puts up with no room to grow before it bursts out
 
 [physics]
 buoyancy_speed = 3.0           # Vertical drift at full buoyancy (× √radius), units/s
-brownian = 8.0                 # Random jitter speed at radius 1, units/s; scales as 1 / radius
+brownian = 8.0                 # Random jitter speed, units/s: up to brownian / radius
+brownian_min_radius = 2.0      # Anything smaller than this jitters as if it were this size (2 = the first plankton, grown)
 brownian_neighbours = 6        # An organism with more others than this right by it is in a crowd, and does not jitter
 response = 20.0                # How fast velocity follows thrust, per second, / √radius
-push_stiffness = 0.5           # Fraction of the overlap between two bodies resolved per tick
+push_stiffness = 0.5           # Fraction of the overlap between two bodies resolved every 1/30 s
 crowd_blocking = 7.0           # How firmly crowded organisms keep from being pressed into each other by swimming, floating and currents (0 = not at all; 7 = fully once they overlap by 1/7 of a radius)
 armor_speed_penalty = 0.15     # Fraction of max speed lost at full armor
 part_density = 1.5             # Sinking per unit of part mass (as a fraction of body mass), in buoyancy units
@@ -254,7 +257,7 @@ eddy_period = 180.0            # Sim seconds for the eddy pattern to change subs
 mixing_depth = 450.0           # Depth of the surface layer where eddies act (units)
 
 [reproduction]
-min_newborn_radius = 0.25      # Smallest a newborn can be (radius), whatever its parent's offspring size gene says
+min_newborn_radius = 0.5       # Smallest a newborn can be (radius), whatever its parent's offspring size gene says
 cooldown = 2.0                 # Shortest time between a parent's offspring (sim seconds)
 
 [mutation]

@@ -72,17 +72,6 @@ pub fn draw(ui: &mut egui::Ui, world: &World, pos: Vec2) {
                     "of the light here is caught by bodies".into(),
                 );
             }
-            if env.any_glow {
-                let glow = env.glow.sample(pos);
-                if glow > 1e-6 {
-                    row(
-                        ui,
-                        "Lure glow",
-                        format!("{:.1}%", glow / noon * 100.0),
-                        "of noon light, from lures nearby".into(),
-                    );
-                }
-            }
 
             // Temperature.
             let temp = env.temperature.sample(pos);

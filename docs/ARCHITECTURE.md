@@ -31,15 +31,15 @@ The core has **no rendering dependencies**. Headless runs (tuning, benchmarks, l
 | `species.rs` | Species and genera: founding by genetic distance, new part kinds and diet switches; names, populations, extinctions |
 | `stats.rs` | Time series samples, event log |
 | `map.rs` | Painted maps from the map editor (`configs/maps/<name>.map`): a rock mask, cave mask (dark water that sheds detritus), water level, permanent vents and vent spawn points |
-| `notebook.rs` | The field notebook: species the viewer recorded and their specimens' genomes (saved with the world, no effect on the simulation) |
+| `notebook.rs` | The field notebook: species the viewer recorded, their specimens' genomes and the viewer's notes (nicknames are in `species.rs`; saved with the world, no effect on the simulation) |
 | `rng.rs` | Small deterministic PRNG (wyrand) |
 | `rules.rs` | Rulesets: the config's tuning keys minus the per-world ones (map, seed, starting life), stored as the differences from the defaults; the shareable file format (a `[ruleset]` name table, which `Config` ignores, so it's also a config file), tolerant parsing (unknown keys skipped and reported), applying to a new or running world (`START_ONLY` keys stay in a running one) |
 
 ## The tick
 
-`World::step()` advances one tick (1/30 sim-second by default):
+`World::step()` advances one tick (1/20 sim-second by default):
 
-1. **Environment and events**: advance the clock; roll for new events and expire old ones; every 3 ticks update minerals, detritus (and its rotting), vents and climate; dissolved gases, nutrients, toxin and the air five times a second; temperature every second.
+1. **Environment and events**: advance the clock; roll for new events and expire old ones; five times a second update minerals, detritus (and its rotting), vents, climate, dissolved gases, nutrients, toxin and the air; temperature every second.
 2. **Grids and light**: one parallel pass over organisms builds a compact entry array. From that: rebuild the spatial grids (counting sort), deposit bodies (with their fronds) into the light field, then propagate light column by column (in parallel). Lures are splatted into a glow field.
 3. **Think** (parallel, read-only): each organism finds contacts within its tentacle reach (collision push, prey, carcass) and, if motile, sees neighbors and light within its sight radius, reads the other field gradients across its smell radius, and combines its drives (as its modifiers have them just now) into a heading and throttle. Output: one `Intent` per organism.
 4. **Act** (parallel; each organism mutates only itself; then organisms latched onto bigger ones are carried along with them): touching rock, anchoring, turning, swimming or walking, currents, buoyancy, terrain collision, metabolism with breathing or fermentation, photosynthesis (limited by CO₂ or minerals), nitrogen fixation, toxins, temperature, healing, nutrient-limited growth, aging; then the lives of whatever it carries inside (their light, sharing and taking, digestion), through its own `chem`. What it exchanged with the water is recorded in `Organism::chem`, not applied yet. Then events apply (plague deaths, impacts, barrier terrain rebuilds).
@@ -55,7 +55,9 @@ The main techniques:
 - **Multi-level spatial grid.** Cell sizes 16/64/256/1024. Each body lives in the finest level whose cells fit it, so microbes and giants are both cheap to query. Large organisms don't perceive individual microbes (queries skip levels whose bodies are too small).
 - **Small organism records.** Together the organisms are bigger than the CPU's cache, so `Organism` and `Traits` hold only what's read for most organisms every tick. The rest sits behind a pointer in `Details` and `TraitDetails`, and reads as if it were still there (`o.genome`, `o.traits.color`). Put new fields in those unless every organism needs them every tick.
 - **Compact staging.** Even so, organisms are big structs. Hot passes read a small entry array instead.
-- **Not every tick.** Light and the lures' glow, steering, currents and the water's chemistry are each worked out every few ticks (the `*_INTERVAL` constants in `world.rs`), as are the contacts of bodies that can neither move nor hunt.
+- **Not every tick.** Light and the lures' glow, steering, currents and the water's chemistry are each worked out every few ticks (the `*_INTERVAL` constants in `world.rs`). Drifters (`Organism::drifts`: they can't move, hunt or grab, and carry nothing inside) move every tick, but sense, live and trade with the water every other tick, for two ticks at once (`Intent::span`).
+- **Nothing inside rock.** Often half of each water grid is rock. `Field` keeps the runs of water in each row (`Runs`), and everything that goes through a grid skips the rest. Call `Field::rock_changed` after changing `solid`. (Temperature is the exception: it's sensed through rock.)
+- **Any tick length.** What happens a bit each tick (pushing apart, pressure, jitter) goes through `Pace` in `world.rs`, which scales it to come to the same per second whatever `time.dt` is. A running world never changes its `dt`: its clock counts ticks.
 - **One pass for life events.** Who is ready to breed, dead, or carrying something that is, is found in a single pass over the organisms (`LifeEvents`).
 - **No per-tick allocation** in the hot paths. Scratch buffers are reused.
 - **rayon** for think/act and light propagation.
@@ -78,7 +80,7 @@ The main techniques:
 | `editor.rs` | The map editor (`--editor`). Export shows a map's file to share (`paths::export_map`, `paths::reveal`); the Import window (a drop zone and a path field, also on the New world screen) adds a `.map` file to the player's maps (`paths::import_map`) |
 | `genome_editor.rs` | The genome editor (`--genome-editor`): every gene as a slider and hex value, part-slot pickers, the organism drawn live by the renderer in a small paused world, saved as presets (`paths.rs`) |
 | `paths.rs` | Where files live: the user data folder (saves, maps, organisms, rules), the built-in config and maps |
-| `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar: vitals as dials, a wheel of its drives, its diet and tiles that unfold in `inspector/dashboard.rs`, and small cards with drawings in `inspector/cards.rs`), species list, charts, event ticker, the pause menu (`pause.rs`, Esc), Acts of God (`acts.rs`, with the organism maker in `create.rs`, which shares the genome editor's sliders), field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
+| `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar: vitals as dials, a wheel of its drives, its diet in `inspector/dashboard.rs`, the rows that unfold below them in `inspector/lower.rs`, small cards with drawings in `inspector/cards.rs`, tiles picturing its parts in `inspector/anatomy.rs`, and its genome as a karyotype in `inspector/karyotype.rs`), species list, charts, event ticker, the pause menu (`pause.rs`, Esc), Acts of God (`acts.rs`, with the organism maker in `create.rs`, which shares the genome editor's sliders), field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
 
 The viewer interpolates organism positions between ticks, so motion stays smooth at any speed.
 

@@ -493,7 +493,7 @@ fn species_share(
         }
         let s = &samples[i];
         response.on_hover_ui_at_pointer(|ui| {
-            ui.label(egui::RichText::new(world.species.name(id)).strong());
+            ui.label(egui::RichText::new(world.species.full_name(id)).strong());
             ui.label(format_game_date(s.time, &world.config.time));
             let n = pop_of(s, id);
             ui.label(format!(
@@ -612,7 +612,7 @@ fn moment(ui: &mut egui::Ui, world: &World, selection: &mut Selection, pinned: &
                 super::swatch(ui, sp.color, 10.0);
             }
             let gone = world.species.get(id).is_some_and(|sp| sp.extinct.is_some());
-            let mut text = format!("{} — {}", world.species.name(id), share(n));
+            let mut text = format!("{} — {}", world.species.full_name(id), share(n));
             if gone {
                 text += " · since gone";
             }
@@ -1171,7 +1171,7 @@ fn tree(
                     ));
                 }
                 if labels {
-                    let mut text = s.name.clone();
+                    let mut text = reg.called(s.id).to_string();
                     if hidden > 0 {
                         text += &format!("  (+{hidden})");
                     }
@@ -1250,10 +1250,10 @@ fn tree(
                 response.on_hover_ui_at_pointer(|ui| {
                     ui.horizontal(|ui| {
                         super::swatch(ui, s.color, 12.0);
-                        ui.label(egui::RichText::new(&s.name).strong());
+                        ui.label(egui::RichText::new(reg.full_name(id)).strong());
                     });
                     if let Some(p) = parent_of(id) {
-                        ui.label(format!("Descended from {}", reg.name(p)));
+                        ui.label(format!("Descended from {}", reg.full_name(p)));
                     }
                     ui.label(format!(
                         "Founded in {}",

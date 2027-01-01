@@ -168,7 +168,7 @@ impl World {
         }
         let time = self.time();
         self.happenings.add_plague(root, time, &self.config);
-        let name = self.species.name(root).to_string();
+        let name = self.species.full_name(root);
         self.log(
             EventKind::Disaster,
             format!("Plague! A disease sweeps through {name}, {pop} strong."),

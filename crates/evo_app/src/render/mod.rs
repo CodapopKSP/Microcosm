@@ -20,6 +20,7 @@ use bevy::window::PrimaryWindow;
 use crate::camera::CameraState;
 use crate::sim::{Selection, SimState};
 use evo_core::Genome;
+use evo_core::organism::Carcass;
 use evo_core::parts::{self, BodyShape, Instance, PartKind, PartSizes};
 
 pub const ATTRIBUTE_SHAPE: MeshVertexAttribute =
@@ -427,9 +428,14 @@ fn update_background(
             && let Some(data) = image.data.as_mut()
         {
             let (nx, ny) = (light.nx, light.ny);
+            data.fill(0);
             for x in 0..nx {
                 let column = &light.level[x * ny..(x + 1) * ny];
-                for (y, &level) in column.iter().enumerate() {
+                // (Down to where it's dark: under rock it is all the way.)
+                for (y, &level) in column.iter().enumerate().rev() {
+                    if level <= 0.0 {
+                        break;
+                    }
                     let v = (level / max_sun).clamp(0.0, 1.0).sqrt();
                     data[(ny - 1 - y) * nx + x] = (v * 255.0) as u8;
                 }
@@ -444,7 +450,7 @@ fn update_background(
             let m = &env.minerals;
             let (nx, ny) = (m.nx, m.ny);
             for y in 0..ny {
-                for x in 0..nx {
+                for x in m.near_water(y) {
                     let p = glam::Vec2::new((x as f32 + 0.5) * m.cell, (y as f32 + 0.5) * m.cell);
                     let minerals = m.data[m.index(x, y)];
                     // (Averages the finer detritus cells under it.)
@@ -469,7 +475,7 @@ fn update_background(
             let scale = |v: f32, max: f32| ((v / max).clamp(0.0, 1.0) * 255.0) as u8;
             let deep = cfg.chemistry.nutrient_deep.max(1e-3);
             for y in 0..ny {
-                for x in 0..nx {
+                for x in f.near_water(y) {
                     let k = f.index(x, y);
                     let i = ((ny - 1 - y) * nx + x) * 4;
                     data[i] = scale(f.data[k], 1.5);
@@ -803,6 +809,8 @@ pub const DEATH_FADE: f32 = 0.4;
 /// Seconds a dying body takes to burst open, and the ways it can (the shader's `corpse`).
 pub const CORPSE_BURST: f32 = 0.7;
 pub const CORPSE_KINDS: u8 = 4;
+/// A carcass starts to fade away once this fraction of it is gone.
+const CARCASS_FADE: f32 = 0.75;
 /// Seconds tentacles take to reach for something they grab, and to let go of it.
 pub const GRASP_TIME: f32 = 0.25;
 const RELEASE_TIME: f32 = 0.35;
@@ -906,7 +914,7 @@ fn kind_margin(kind: PartKind) -> f32 {
         PartKind::Fin => 0.2,
         PartKind::Fluke => 0.25,
         PartKind::Leg => 0.45,
-        PartKind::Holdfast => 0.1,
+        PartKind::Holdfast => 0.3,
         PartKind::Stalk => 0.12,
         PartKind::Eye => 0.02,
         PartKind::Antenna => 0.3,
@@ -914,6 +922,52 @@ fn kind_margin(kind: PartKind) -> f32 {
         PartKind::Spine => 0.05,
         PartKind::Jaw => 0.35,
         PartKind::Shell => 0.08,
+    }
+}
+
+/// The longest a body gets (half its length, in radii): fully elongated, with six segments.
+const MAX_HALF_LENGTH: f32 = 7.0;
+
+/// The farthest a body with this many parts could reach from its center (in radii), without
+/// working out where they are: each on the tip of the one before.
+fn farthest(half_length: f32, part_count: usize) -> f32 {
+    half_length * 1.4 + part_count.min(parts::SLOTS) as f32 * parts::MAX_LENGTH + parts::MAX_WIDTH
+}
+
+/// Which pixels of the view have a dot already.
+struct DotMap {
+    /// The pixel (in the world's grid of them, so dots don't flicker as the view moves) at the
+    /// view's corner, and how many there are across and up.
+    corner: glam::IVec2,
+    size: glam::IVec2,
+    px: f32,
+    taken: Vec<u64>,
+}
+
+impl DotMap {
+    fn new(view_min: glam::Vec2, view_max: glam::Vec2, px: f32) -> DotMap {
+        // (With a margin: dots just outside the view reach into it.)
+        let corner = (view_min / px).floor().as_ivec2() - 2;
+        let size = (view_max / px).ceil().as_ivec2() + 2 - corner;
+        DotMap {
+            corner,
+            size,
+            px,
+            taken: vec![0; (size.x as usize * size.y as usize).div_ceil(64)],
+        }
+    }
+
+    /// Take the pixel at `pos`. False if it's taken already, or out of view.
+    fn claim(&mut self, pos: glam::Vec2) -> bool {
+        let at = (pos / self.px).floor().as_ivec2() - self.corner;
+        if at.cmplt(glam::IVec2::ZERO).any() || at.cmpge(self.size).any() {
+            return false;
+        }
+        let i = at.y as usize * self.size.x as usize + at.x as usize;
+        let bit = 1 << (i % 64);
+        let free = self.taken[i / 64] & bit == 0;
+        self.taken[i / 64] |= bit;
+        free
     }
 }
 
@@ -1027,6 +1081,7 @@ fn swallow_pose(
 /// Everything about the owner that its part quads share.
 struct PartOwner {
     pos: glam::Vec2,
+    shape: BodyShape,
     radius: f32,
     heading: f32,
     seed: f32,
@@ -1131,8 +1186,16 @@ fn push_parts(
     if owner.grow <= 0.0 {
         return;
     }
+    // Parts are rooted a little under the wall, so that none comes off it where it ripples or
+    // (starved) has sunk in.
+    let thin = 1.0 - smooth((owner.quad.state[3] as f32 / 255.0 - 0.4) / 0.5);
+    let root = (0.05 + 0.08 * thin) * owner.radius;
     for (index, inst) in instances.iter().enumerate() {
         let length = inst.length * owner.radius * owner.grow;
+        let rooted = inst.attached_to.is_none()
+            && !matches!(inst.main_kind(), PartKind::Eye | PartKind::Shell);
+        let root = if rooted { root.min(length) } else { 0.0 };
+        let length = length + root;
         // On another part's tip: carried by that tip's sway and turn.
         let (base, mut angle) = match inst.attached_to.filter(|&p| p < placed.len()) {
             Some(p) => {
@@ -1144,10 +1207,11 @@ fn push_parts(
                     owner.heading + inst.dir + turn,
                 )
             }
-            None => (
-                owner.pos + rot.rotate(inst.base * owner.radius),
-                owner.heading + inst.dir,
-            ),
+            None => {
+                let angle = owner.heading + inst.dir;
+                let base = owner.pos + rot.rotate(inst.base * owner.radius);
+                (base - glam::Vec2::from_angle(angle) * root, angle)
+            }
         };
         // A tentacle holding something swings to touch it, bowing out to keep its length.
         let mut chord = length;
@@ -1207,7 +1271,17 @@ fn push_parts(
         let center = p.base + axis * (chord * 0.5);
         let half_width = inst.width * owner.radius * owner.grow / chord * 0.5;
         let margin = part_margin(inst) + 2.0 * px / chord;
-        let hx = 0.5 + margin.min(0.3);
+        // A shell plate bends back around the body.
+        let sag = if inst.share(PartKind::Shell) <= 0.0 {
+            0.0
+        } else if inst.attached_to.is_some() {
+            0.15 * half_width
+        } else {
+            let across = 0.5 * inst.width;
+            owner.shape.sag(inst.base, inst.dir, across) * half_width / across.max(1e-6)
+        };
+        let sag = sag.min(4.0);
+        let hx = 0.5 + margin.min(0.3) + sag;
         let hy = half_width + margin + bend.abs();
         let mut quad = owner.quad;
         quad.shape = [hx, hy, half_width, chord / px];
@@ -1220,7 +1294,7 @@ fn push_parts(
         // Partway to another kind: that kind in the high nibble, how far in the wound slot
         // (which parts don't otherwise use).
         let (toward, amount) = inst.toward.map_or((0, 0.0), |(k, t)| (k.code(), t));
-        quad.wound = [unorm(amount), 0, 0, 0];
+        quad.wound = [unorm(amount), unorm(sag / 4.0), 0, 0];
         quad.body = [
             inst.kind.code() | toward << 4,
             unorm(inst.size),
@@ -1297,11 +1371,26 @@ fn update_organisms(
         ]
     };
 
+    // Bodies this small are drawn as dots of the smallest size. Zoomed out, thousands can be on
+    // the same few pixels: only the topmost at each pixel is drawn.
+    let dot_below = 0.8 * px;
+    let mut carcass_dots = DotMap::new(view_min, view_max, px);
     for c in &world.carcasses {
+        let at = c.prev_pos.lerp(c.pos, alpha);
+        // (Before looking up its parts, which is slow.)
         let shape = BodyShape::from_genome(&c.genome);
+        if !visible(at, c.radius * farthest(shape.half_length, parts::SLOTS)) {
+            continue;
+        }
+        if c.radius < dot_below
+            && selection.carcass.is_none()
+            && !carcass_dots.claim(at)
+        {
+            continue;
+        }
         let instances = cache.get(&c.genome, c.part_sizes);
         let extent = reach(&instances, &shape);
-        if !visible(c.pos, c.radius * extent) {
+        if !visible(at, c.radius * extent) {
             continue;
         }
         let ext = (body_extent(&shape) * c.radius).max(glam::Vec2::splat(min_half));
@@ -1316,9 +1405,9 @@ fn update_organisms(
                 FLAG_DEAD | if selection.carcass == Some(crate::sim::CarcassMark::of(c)) { FLAG_SELECTED } else { 0 },
                 255,
             ],
-            // Dying: the colours drain to grey just after death.
+            // Fading away as the last of it goes; the colours drain to grey just after death.
             motion: [
-                0,
+                unorm(smooth((c.consumed() - CARCASS_FADE) / (Carcass::GONE - CARCASS_FADE))),
                 flash(c.died_tick, DEATH_FADE),
                 0,
                 flash(c.hurt_tick, 0.5),
@@ -1326,17 +1415,18 @@ fn update_organisms(
             chem: [0; 4],
             // Where it's bitten, then where and how it burst open, and how far.
             wound: {
-                let at = burst_side(&instances, &shape, c.seed);
+                let burst = burst_side(&instances, &shape, c.seed);
                 let kind = (c.seed * 1000.0).round() as u8 % CORPSE_KINDS;
                 let open = match c.died_tick {
                     0 => 1.0,
                     tick => smooth(world.tick.saturating_sub(tick) as f32 * dt / CORPSE_BURST),
                 };
-                [wound(c.hurt_dir, &shape)[0], unorm(at / std::f32::consts::TAU), kind, unorm(open)]
+                [wound(c.hurt_dir, &shape)[0], unorm(burst / std::f32::consts::TAU), kind, unorm(open)]
             },
         };
         let owner = PartOwner {
-            pos: c.pos,
+            pos: at,
+            shape,
             radius: c.radius,
             heading: c.heading,
             seed: c.seed,
@@ -1349,7 +1439,7 @@ fn update_organisms(
         if draw_parts {
             push_parts(&mut b, &instances, &owner, false, px, now);
         }
-        b.push_oriented(c.pos, ext, glam::Vec2::from_angle(c.heading), quad);
+        b.push_oriented(at, ext, glam::Vec2::from_angle(c.heading), quad);
         if draw_parts {
             push_parts(&mut b, &instances, &owner, true, px, now);
         }
@@ -1384,29 +1474,6 @@ fn update_organisms(
             o.radius
         }
     };
-    let wanted: std::collections::HashSet<u64> = world
-        .organisms
-        .iter()
-        .filter(|o| dividing(o))
-        .map(|o| o.parent)
-        .collect();
-    // The parents of those: where they're drawn, their radius after dividing and how much
-    // bigger they were before, heading and shape.
-    let parents: std::collections::HashMap<u64, (glam::Vec2, f32, f32, f32, BodyShape)> =
-        if wanted.is_empty() {
-            Default::default()
-        } else {
-            world
-                .organisms
-                .iter()
-                .filter(|o| wanted.contains(&o.id))
-                .map(|o| {
-                    let shape = BodyShape::new(o.traits.elongation, o.traits.segments);
-                    let pos = o.prev_pos.lerp(o.pos, alpha);
-                    (o.id, (pos, o.radius, o.bud_scale, o.heading, shape))
-                })
-                .collect()
-        };
     // Bursting out: for a moment after its birth, a newborn that burst out of a host is drawn
     // still inside, pushing the host's wall out until it tears, then slipping out to where it
     // was born while the wall heals.
@@ -1424,6 +1491,64 @@ fn update_organisms(
             torn.insert(burst.host, (f.tick, burst, 0.0));
         }
     }
+    // Only those that could be in view get any further: most of the world usually isn't, and
+    // looking up what parts each has is slow. (Newborns bursting out are drawn at their hosts.)
+    let mut nearby: Vec<usize> = (0..world.organisms.len())
+        .filter(|&i| {
+            let o = &world.organisms[i];
+            let mut half = o.radius * o.bud_scale.max(1.0);
+            if o.budded_tick > 0 && since(o.budded_tick) < BUD_TIME {
+                // Its newborn is drawn beside it, and needs it to be found.
+                half *= farthest(MAX_HALF_LENGTH, parts::SLOTS);
+            } else {
+                let shape = BodyShape::new(o.traits.elongation, o.traits.segments);
+                half *= farthest(shape.half_length, o.traits.part_count as usize);
+            }
+            if dividing(o) {
+                half += 2.0 * o.bud_offset.length();
+            }
+            visible(o.pos, half.max(min_half) + o.pos.distance(o.prev_pos))
+                || !bursting.is_empty() && bursting.contains_key(&o.id)
+        })
+        .collect();
+    // (From the last drawn to the first, to keep the ones on top.)
+    let mut dots = DotMap::new(view_min, view_max, px);
+    let mut kept = nearby.len();
+    for k in (0..nearby.len()).rev() {
+        let o = &world.organisms[nearby[k]];
+        let shown = o.radius >= dot_below
+            || selection.organism == Some(o.id)
+            || selection.species == Some(o.species)
+            || dots.claim(o.prev_pos.lerp(o.pos, alpha));
+        if shown {
+            kept -= 1;
+            nearby[kept] = nearby[k];
+        }
+    }
+    nearby.drain(..kept);
+    let wanted: std::collections::HashSet<u64> = nearby
+        .iter()
+        .map(|&i| &world.organisms[i])
+        .filter(|o| dividing(o))
+        .map(|o| o.parent)
+        .collect();
+    // The parents of those: where they're drawn, their radius after dividing and how much
+    // bigger they were before, heading and shape.
+    let parents: std::collections::HashMap<u64, (glam::Vec2, f32, f32, f32, BodyShape)> =
+        if wanted.is_empty() {
+            Default::default()
+        } else {
+            nearby
+                .iter()
+                .map(|&i| &world.organisms[i])
+                .filter(|o| wanted.contains(&o.id))
+                .map(|o| {
+                    let shape = BodyShape::new(o.traits.elongation, o.traits.segments);
+                    let pos = o.prev_pos.lerp(o.pos, alpha);
+                    (o.id, (pos, o.radius, o.bud_scale, o.heading, shape))
+                })
+                .collect()
+        };
     let mut burst_hosts: std::collections::HashMap<u64, &evo_core::Organism> = Default::default();
     if !bursting.is_empty() {
         let hosts: std::collections::HashSet<u64> = bursting
@@ -1444,12 +1569,12 @@ fn update_organisms(
     }
     // Newborns go last, so each is drawn over its parent (or the host it bursts out of).
     // So do those latched onto a bigger organism's outside.
-    let latched = world.organisms.iter().any(|o| o.latch.is_some());
+    let latched = nearby.iter().any(|&i| world.organisms[i].latch.is_some());
     let order: Vec<usize> = if wanted.is_empty() && bursting.is_empty() && !latched {
-        (0..world.organisms.len()).collect()
+        nearby
     } else {
         let (born, rest): (Vec<usize>, Vec<usize>) =
-            (0..world.organisms.len()).partition(|&i| {
+            nearby.into_iter().partition(|&i| {
                 let o = &world.organisms[i];
                 dividing(o) || o.latch.is_some() || bursting.contains_key(&o.id)
             });
@@ -1538,7 +1663,10 @@ fn update_organisms(
                 .sqrt();
             let dir = glam::Vec2::from_angle(heading + burst.exit);
             // From beside its parent, to pressing against the wall, to outside.
+            // (One that outgrew its host leaves as it was: only a newborn has yet to fill out.)
+            let newborn = o.born == f.tick;
             let start = host
+                .filter(|_| newborn)
                 .and_then(|h| h.inclusions.iter().position(|i| i.id == o.parent))
                 .map_or(dir * (0.42 * wall), |k| {
                     guest_place(k, heading, host_r, &host_shape, o.radius, &shape).0
@@ -1549,8 +1677,14 @@ fn update_organisms(
             // It springs out, slowing as it goes.
             let through = 1.0 - (1.0 - through).powi(2);
             pos = (at + start.lerp(pressed, push)).lerp(pos, through);
-            radius = o.radius * (0.6 + 0.4 * push);
-            grow = smooth((age - BURST_OUT) / SPROUT_TIME);
+            if newborn {
+                radius = o.radius * (0.6 + 0.4 * push);
+                grow = smooth((age - BURST_OUT) / SPROUT_TIME);
+            } else {
+                // (Drawn inside no bigger than there's room for: `guest_place`.)
+                let inside = o.radius.min(0.4 * host_r);
+                radius = inside + (o.radius - inside) * through;
+            }
             if age < BURST_PUSH {
                 let tint = linear_tint(f.color);
                 pocket = Some((host_r, tint, 1.0 - smooth(age / BURST_PUSH)));
@@ -1595,7 +1729,12 @@ fn update_organisms(
             }
         }
         let seed = ((o.id.wrapping_mul(2_654_435_761) >> 8) % 1000) as f32 / 1000.0;
-        let ext = (body_extent(&shape) * radius).max(glam::Vec2::splat(min_half));
+        let mut ext = body_extent(&shape);
+        if t.scavenge > 0.35 && t.hunt < 0.3 {
+            // Room for the proboscis and its cilia (see `mouth` in the shader).
+            ext.x = ext.x.max(shape.nose() + shape.head_width());
+        }
+        let ext = (ext * radius).max(glam::Vec2::splat(min_half));
         let energy = o.energy / o.max_energy().max(1e-6);
         let health = o.hp / o.max_hp().max(1e-6);
         let max_speed = t.max_speed(o.radius).max(t.crawl_coeff * o.radius.sqrt());
@@ -1690,6 +1829,7 @@ fn update_organisms(
         };
         let owner = PartOwner {
             pos,
+            shape,
             radius,
             heading: o.heading,
             seed,
@@ -1858,6 +1998,7 @@ fn update_organisms(
             part_quad.motion[0] = unorm(pose.parts_fade);
             let owner = PartOwner {
                 pos: pose.pos,
+                shape,
                 radius: pose.radius,
                 heading: pose.heading,
                 seed: body.seed,
@@ -2090,5 +2231,24 @@ mod season_tests {
         // Midwinter: snow and ice.
         let (snow, ice) = at(0.875);
         assert!(snow > 0.99 && ice > 0.99);
+    }
+}
+
+#[cfg(test)]
+mod dot_tests {
+    use super::*;
+
+    #[test]
+    fn one_dot_per_pixel() {
+        let at = glam::Vec2::new;
+        let mut dots = DotMap::new(at(100.0, 50.0), at(500.0, 250.0), 4.0);
+        assert!(dots.claim(at(201.0, 101.0)));
+        assert!(!dots.claim(at(203.0, 103.0)), "the same pixel");
+        assert!(dots.claim(at(205.0, 101.0)), "the next one");
+        // The view's corners, and dots just outside that reach into it.
+        for p in [at(100.0, 50.0), at(500.0, 250.0), at(95.0, 45.0), at(505.0, 255.0)] {
+            assert!(dots.claim(p), "{p}");
+        }
+        assert!(!dots.claim(at(0.0, 0.0)), "out of view");
     }
 }

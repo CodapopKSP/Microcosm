@@ -372,8 +372,9 @@ fn draw(
     // Frame it in the space between the panels.
     if let (Ok(window), Some(o)) = (windows.single(), state.world.organisms.first()) {
         let (w, h) = (window.width(), window.height());
-        let left = GENES_W + 28.0;
-        let right = ABOUT_W + 28.0;
+        let scale = ctx.zoom_factor();
+        let left = (GENES_W + 28.0) * scale;
+        let right = (ABOUT_W + 28.0) * scale;
         let free_w = (w - left - right).max(200.0);
         let across = 2.0 * reach_radii(&o.genome) * o.radius;
         let zoom = (across / (0.5 * free_w.min(h))).max(0.01) * ed.zoom;

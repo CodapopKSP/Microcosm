@@ -15,6 +15,60 @@ pub struct Field {
     pub solid: Vec<bool>,
     #[serde(skip)]
     scratch: Vec<f32>,
+    /// Where the water is, found from `solid` when first needed (see [`Field::find_water`]).
+    #[serde(skip)]
+    pub(crate) water: Runs,
+    /// The same, and the rock right beside it (which shows when a picture of it is smoothed).
+    #[serde(skip)]
+    near_water: Runs,
+}
+
+/// The runs of cells in each row that matter, as `(first, past the last)`: often half of a grid is
+/// inside rock, and nothing there is worked out.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Runs {
+    /// Where each row's runs start in `runs`, and where the last one's end. Empty = not found yet.
+    rows: Vec<usize>,
+    runs: Vec<(usize, usize)>,
+}
+
+impl Runs {
+    fn find(nx: usize, ny: usize, wanted: impl Fn(usize, usize) -> bool) -> Runs {
+        let mut found = Runs {
+            rows: vec![0],
+            runs: Vec::new(),
+        };
+        for y in 0..ny {
+            let mut x = 0;
+            while x < nx {
+                let start = x;
+                while x < nx && wanted(x, y) {
+                    x += 1;
+                }
+                if x > start {
+                    found.runs.push((start, x));
+                }
+                x += 1;
+            }
+            found.rows.push(found.runs.len());
+        }
+        found
+    }
+
+    #[inline]
+    pub fn row(&self, y: usize) -> &[(usize, usize)] {
+        &self.runs[self.rows[y]..self.rows[y + 1]]
+    }
+
+    /// Go through every cell in the runs of a grid `nx` wide, by index in ascending order.
+    #[inline]
+    pub fn each(&self, nx: usize, mut f: impl FnMut(usize)) {
+        for y in 0..self.rows.len().saturating_sub(1) {
+            for &(a, b) in self.row(y) {
+                (y * nx + a..y * nx + b).for_each(&mut f);
+            }
+        }
+    }
 }
 
 impl Field {
@@ -28,7 +82,58 @@ impl Field {
             data: vec![value; nx * ny],
             solid: vec![false; nx * ny],
             scratch: Vec::new(),
+            water: Runs::default(),
+            near_water: Runs::default(),
         }
+    }
+
+    /// To be called when `solid` has changed: where the water is has to be found anew.
+    pub(crate) fn rock_changed(&mut self) {
+        self.water = Runs::default();
+        self.near_water = Runs::default();
+    }
+
+    /// Find where the water is, unless that's known. What was left inside rock is cleared, as from
+    /// here on it's skipped.
+    pub(crate) fn find_water(&mut self) {
+        if !self.water.rows.is_empty() {
+            return;
+        }
+        let (nx, ny) = (self.nx, self.ny);
+        self.scratch.clear();
+        self.scratch.resize(self.data.len(), 0.0);
+        for (v, _) in self.data.iter_mut().zip(&self.solid).filter(|(_, rock)| **rock) {
+            *v = 0.0;
+        }
+        let solid = &self.solid;
+        self.water = Runs::find(nx, ny, |x, y| !solid[y * nx + x]);
+        self.near_water = Runs::find(nx, ny, |x, y| {
+            let (x1, y1) = ((x + 1).min(nx - 1), (y + 1).min(ny - 1));
+            (y.saturating_sub(1)..=y1)
+                .any(|y| solid[y * nx + x.saturating_sub(1)..=y * nx + x1].contains(&false))
+        });
+    }
+
+    /// The cells of row `y` in the water or right beside it, for drawing.
+    pub fn near_water(&self, y: usize) -> impl Iterator<Item = usize> {
+        let known = !self.near_water.rows.is_empty();
+        let runs = if known { self.near_water.row(y) } else { &[] };
+        let all = if known { 0..0 } else { 0..self.nx };
+        runs.iter().flat_map(|&(a, b)| a..b).chain(all)
+    }
+
+    /// Go through the water in parallel, row by row: `f` gets the row and each run of cells.
+    pub(crate) fn each_water_row(&mut self, f: impl Fn(usize, &mut [f32]) + Sync) {
+        self.find_water();
+        let water = &self.water;
+        self.data
+            .par_chunks_mut(self.nx)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for &(a, b) in water.row(y) {
+                    f(y, &mut row[a..b]);
+                }
+            });
     }
 
     #[inline]
@@ -132,40 +237,43 @@ impl Field {
         if rate <= 0.0 {
             return;
         }
+        self.find_water();
         let (nx, ny) = (self.nx, self.ny);
-        let data = &self.data;
-        let solid = &self.solid;
-        self.scratch.resize(data.len(), 0.0);
+        let (data, solid, water) = (&self.data, &self.solid, &self.water);
         self.scratch
             .par_chunks_mut(nx)
             .enumerate()
             .for_each(|(y, row)| {
-                for x in 0..nx {
-                    let i = y * nx + x;
-                    if solid[i] {
-                        row[x] = 0.0;
-                        continue;
-                    }
-                    let v = data[i];
-                    let mut flux = 0.0;
-                    let mut visit = |j: usize| {
-                        if !solid[j] {
-                            flux += data[j] - v;
-                        }
+                let at = |y: usize| (&data[y * nx..][..nx], &solid[y * nx..][..nx]);
+                let (here, rock) = at(y);
+                // (At the grid's edges, the cell itself: no difference, so nothing flows.)
+                let (below, rock_below) = at(y.saturating_sub(1));
+                let (above, rock_above) = at((y + 1).min(ny - 1));
+                let flow = |from: f32, to: f32, rock: bool| if rock { 0.0 } else { from - to };
+                for &(a, b) in water.row(y) {
+                    // Along the row, only the ends of a run can be next to rock.
+                    let ends = |x: usize| {
+                        let (l, r) = (x.saturating_sub(1), (x + 1).min(nx - 1));
+                        flow(here[l], here[x], rock[l]) + flow(here[r], here[x], rock[r])
                     };
-                    if x > 0 {
-                        visit(i - 1);
+                    let up_down = |x: usize, v: f32, flux: f32| {
+                        let flux = flux + flow(below[x], v, rock_below[x]);
+                        v + rate * (flux + flow(above[x], v, rock_above[x]))
+                    };
+                    row[a] = up_down(a, here[a], ends(a));
+                    row[b - 1] = up_down(b - 1, here[b - 1], ends(b - 1));
+                    if b - a > 2 {
+                        let n = b - a - 2;
+                        let (l, m, r) = (&here[a..][..n], &here[a + 1..][..n], &here[a + 2..][..n]);
+                        let (d, u) = (&below[a + 1..][..n], &above[a + 1..][..n]);
+                        let (rd, ru) = (&rock_below[a + 1..][..n], &rock_above[a + 1..][..n]);
+                        let out = &mut row[a + 1..][..n];
+                        for x in 0..n {
+                            let v = m[x];
+                            let flux = (l[x] - v) + (r[x] - v) + flow(d[x], v, rd[x]);
+                            out[x] = v + rate * (flux + flow(u[x], v, ru[x]));
+                        }
                     }
-                    if x + 1 < nx {
-                        visit(i + 1);
-                    }
-                    if y > 0 {
-                        visit(i - nx);
-                    }
-                    if y + 1 < ny {
-                        visit(i + nx);
-                    }
-                    row[x] = v + rate * flux;
                 }
             });
         std::mem::swap(&mut self.data, &mut self.scratch);
@@ -197,31 +305,33 @@ impl Field {
     /// Move `fraction(x)` of each cell's content one cell up or down, all at once: what a cell
     /// gives and gets depends only on the contents before, so the rows can go in parallel.
     fn shift_rows(&mut self, up: bool, fraction: impl Fn(usize) -> f32 + Sync) {
+        self.find_water();
         let (nx, ny) = (self.nx, self.ny);
-        let (data, solid) = (&self.data, &self.solid);
-        self.scratch.resize(data.len(), 0.0);
+        let (data, solid, water) = (&self.data, &self.solid, &self.water);
         self.scratch
             .par_chunks_mut(nx)
             .enumerate()
             .for_each(|(y, out)| {
                 let row = |y: usize| (&data[y * nx..][..nx], &solid[y * nx..][..nx]);
-                let (here, rock) = row(y);
-                out.copy_from_slice(here);
+                let here = row(y).0;
                 let (above, below) = ((y + 1 < ny).then(|| y + 1), y.checked_sub(1));
                 let (to, from) = if up { (above, below) } else { (below, above) };
-                if let Some(to) = to {
-                    let (_, rock_to) = row(to);
-                    for x in 0..nx {
-                        if !rock[x] && !rock_to[x] {
-                            out[x] -= here[x] * fraction(x);
+                for &(a, b) in water.row(y) {
+                    out[a..b].copy_from_slice(&here[a..b]);
+                    if let Some(to) = to {
+                        let (_, rock_to) = row(to);
+                        for x in a..b {
+                            if !rock_to[x] {
+                                out[x] -= here[x] * fraction(x);
+                            }
                         }
                     }
-                }
-                if let Some(from) = from {
-                    let (content, rock_from) = row(from);
-                    for x in 0..nx {
-                        if !rock[x] && !rock_from[x] {
-                            out[x] += content[x] * fraction(x);
+                    if let Some(from) = from {
+                        let (content, rock_from) = row(from);
+                        for x in a..b {
+                            if !rock_from[x] {
+                                out[x] += content[x] * fraction(x);
+                            }
                         }
                     }
                 }
@@ -232,8 +342,8 @@ impl Field {
     /// Multiply every cell by `factor`.
     pub fn decay(&mut self, factor: f32) {
         let keep = factor.clamp(0.0, 1.0);
-        self.data.par_chunks_mut(self.nx).for_each(|row| {
-            for v in row {
+        self.each_water_row(|_, cells| {
+            for v in cells {
                 *v -= *v * (1.0 - keep);
             }
         });
@@ -271,6 +381,29 @@ mod tests {
             f.data[f.index(0, 1)] > 9.9,
             "should settle on top of the rock"
         );
+    }
+
+    #[test]
+    fn rock_that_comes_and_goes_leaves_nothing_behind() {
+        let mut f = Field::new(320.0, 320.0, 32.0, 1.0);
+        f.diffuse(0.2);
+        let (rock, water) = (f.index(5, 5), f.index(6, 5));
+        // Rock rises over a cell: what it held is gone, and nothing flows in.
+        f.solid[rock] = true;
+        f.rock_changed();
+        for _ in 0..3 {
+            f.diffuse(0.2);
+            f.advect_vertical(0.5, false, None);
+            assert_eq!(f.data[rock], 0.0);
+        }
+        assert!(f.near_water(5).any(|x| x == 5), "it's beside water");
+        // And the water comes back into it from around.
+        f.solid[rock] = false;
+        f.rock_changed();
+        let before = f.total();
+        f.diffuse(0.2);
+        assert!(f.data[rock] > 0.0 && f.data[water] > 0.0);
+        assert!((f.total() - before).abs() < 1e-3);
     }
 
     #[test]

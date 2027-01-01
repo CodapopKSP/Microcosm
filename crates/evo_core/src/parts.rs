@@ -22,6 +22,9 @@ use std::f32::consts::{PI, TAU};
 use crate::genome::{Genome, gene};
 
 pub const SLOTS: usize = 8;
+/// The longest and widest any part gets (body radii; see `PartKind::spec`).
+pub const MAX_LENGTH: f32 = 3.2;
+pub const MAX_WIDTH: f32 = 1.4;
 /// Most part instances one organism can have (after symmetry and repetition).
 pub const MAX_INSTANCES: usize = 48;
 
@@ -144,7 +147,7 @@ impl PartKind {
             PartKind::Stalk => "raises the parts attached to it",
             PartKind::Eye => "sees light, creatures and carcasses from further away",
             PartKind::Antenna => "smells chemicals and feels temperature from further away",
-            PartKind::Lure => "glows; creatures drawn to light swim toward it",
+            PartKind::Lure => "passes for a small creature; those drawn to smaller ones swim toward it",
             PartKind::Spine => "hurts attackers",
             PartKind::Jaw => "bites (works best facing forward)",
             PartKind::Shell => "armor that blocks damage but weighs you down",
@@ -372,6 +375,10 @@ pub const SEGMENT_OVERLAP: f32 = 1.12;
 /// The head segment is this much wider than its neighbors.
 pub const HEAD_WIDTH: f32 = 1.08;
 
+/// How far apart (in distance over a bead's own half-axes) two beads start to run together at
+/// the waist between them, as drawn.
+pub const WAIST_BLEND: f32 = 0.4;
+
 /// Body shape in body-local units (1.0 = the body's radius, x = forward).
 ///
 /// Elongation stretches the body (keeping its area) and tapers it toward the tail; each extra
@@ -447,6 +454,23 @@ impl BodyShape {
         let b = self.segment_width(k);
         // Outward normal of an ellipse at parametric angle theta.
         (Vec2::new(cx + a * cos, b * sin), (sin / b).atan2(cos / a))
+    }
+
+    /// How far back from a line touching the body at `at` (facing `dir`) its outline curves, half
+    /// a plate's width `across` from there: how much the plate has to bend to lie on it.
+    pub fn sag(&self, at: Vec2, dir: f32, across: f32) -> f32 {
+        let (a, b) = if self.segments <= 1 {
+            (self.half_length, self.width_at(at.x))
+        } else {
+            let (_, half) = self.segment(0);
+            let k = ((self.half_length - at.x) / (2.0 * half)).max(0.0) as u8;
+            (half * SEGMENT_OVERLAP, self.segment_width(k.min(self.segments - 1)))
+        };
+        // The ellipse's radius of curvature where its outline faces `dir`.
+        let support = ((a * dir.cos()).powi(2) + (b * dir.sin()).powi(2)).sqrt();
+        let radius = (a * b).powi(2) / support.powi(3).max(1e-6);
+        // (Around a pointed end it can't bend all the way.)
+        (across * across / (2.0 * radius.max(1e-3))).min(1.5 * across)
     }
 
     /// The front of the head (distance from the center along x).
@@ -682,6 +706,27 @@ pub fn describe(part: &Part, genome: &Genome, body: &BodyShape) -> String {
 mod tests {
     use super::*;
 
+    /// Shell plates bend to the body they're on: hardly along a long flank, a lot round its end.
+    #[test]
+    fn plates_bend_to_the_body() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let bend = |elongation: f32, segments: u8, theta: f32, across: f32| {
+            let body = BodyShape::new(elongation, segments);
+            let (at, dir) = body.attach(segments - 1, theta);
+            body.sag(at, dir, across)
+        };
+        // A round body of radius 1: as a circle curves.
+        for theta in [0.0, 1.0, FRAC_PI_2, PI] {
+            assert!((bend(0.0, 1, theta, 0.2) - 0.02).abs() < 1e-3);
+        }
+        assert!(bend(1.0, 1, FRAC_PI_2, 0.2) < 0.005);
+        assert!(bend(1.0, 1, 0.0, 0.2) > 0.1);
+        // Segments are beads of their own.
+        assert!(bend(0.0, 6, FRAC_PI_2, 0.2) > 0.03);
+        // A wide one can't go all the way round a point.
+        assert!(bend(1.0, 1, 0.0, 0.7) <= 1.5 * 0.7);
+    }
+
     #[test]
     fn a_part_with_none_before_it_is_said_to_be_on_the_body() {
         let shell = PartKind::Shell.code() | 1 << 4;
@@ -811,6 +856,14 @@ mod tests {
         // Front attachment is at the nose.
         let (p, dir) = b.attach(0, 0.0);
         assert!((p.x - b.half_length).abs() < 1e-5 && dir.abs() < 1e-5);
+    }
+
+    #[test]
+    fn no_part_outgrows_the_limits() {
+        for code in 1..=15 {
+            let spec = PartKind::from_code(code).unwrap().spec();
+            assert!(spec.length.1 <= MAX_LENGTH && spec.width.1 <= MAX_WIDTH);
+        }
     }
 
     #[test]

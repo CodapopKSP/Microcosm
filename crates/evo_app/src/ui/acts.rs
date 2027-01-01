@@ -421,8 +421,8 @@ pub(crate) fn acts_pointer(
                             use evo_core::symbiosis::{has_room, too_big};
                             let (fits, big) = match (world.find(guest), world.find(id)) {
                                 (Some(g), Some(h)) => (
-                                    has_room(h, g.mass, &world.config),
-                                    too_big(h, g.mass, &world.config),
+                                    has_room(h, g, &world.config),
+                                    too_big(h, g, &world.config),
                                 ),
                                 _ => (false, false),
                             };

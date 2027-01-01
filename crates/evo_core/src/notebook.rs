@@ -9,6 +9,8 @@ use crate::genome::Genome;
 
 /// Most specimens sketched in one entry (more don't fit on its half page).
 pub const MAX_SPECIMENS: usize = 4;
+/// Most characters in an entry's note.
+pub const MAX_NOTE: usize = 240;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -27,6 +29,9 @@ pub struct Entry {
     pub time: f64,
     /// Oldest first.
     pub specimens: Vec<Specimen>,
+    /// What the viewer wrote about it.
+    #[serde(default)]
+    pub note: String,
 }
 
 /// One recorded organism.
@@ -84,6 +89,17 @@ impl Notebook {
         self.entries.iter().find(|e| e.species == species)
     }
 
+    /// Write `note` in a species' entry, in place of what was there. It's one paragraph.
+    pub fn set_note(&mut self, species: u32, note: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.species == species) {
+            e.note = note
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(MAX_NOTE)
+                .collect();
+        }
+    }
+
     /// Tear out a species' entry.
     pub fn remove(&mut self, species: u32) {
         self.entries.retain(|e| e.species != species);
@@ -91,9 +107,9 @@ impl Notebook {
 }
 
 impl World {
-    /// The species an organism's notebook entry is for: its named species (a variant goes
+    /// The species an organism's notebook entry and nickname are for: its named species (a variant goes
     /// under the named species it came from).
-    fn notebook_species(&self, species: u32) -> u32 {
+    pub fn notebook_species(&self, species: u32) -> u32 {
         self.species.established_ancestor(species).unwrap_or(species)
     }
 
@@ -163,6 +179,7 @@ impl World {
             name,
             time,
             specimens: vec![specimen],
+            note: String::new(),
         });
         Recorded::NewEntry
     }
@@ -221,6 +238,11 @@ mod tests {
         let mut w = world();
         let id = w.organisms[0].id;
         w.record_specimen(id);
+        let species = w.notebook.entries[0].species;
+        let name = w.species.name(species).to_string();
+        assert_eq!(w.species.full_name(species), name);
+        w.species.set_nickname(species, "Glowbug ");
+        w.notebook.set_note(species, "Found by the\nsurface.");
         let dir = std::env::temp_dir().join(format!("evo_notebook_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("nb.bin");
@@ -229,5 +251,13 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(back.notebook.entries.len(), 1);
         assert_eq!(back.notebook.entries[0].specimens[0].organism, id);
+        assert_eq!(back.notebook.entries[0].note, "Found by the surface.");
+        assert_eq!(back.species.called(species), "Glowbug");
+        assert_eq!(back.species.full_name(species), format!("Glowbug ({name})"));
+        // The nickname outlives the entry, and an empty one takes it away.
+        w.notebook.remove(species);
+        assert_eq!(w.species.nickname(species), Some("Glowbug"));
+        w.species.set_nickname(species, "  ");
+        assert_eq!(w.species.called(species), name);
     }
 }

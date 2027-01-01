@@ -10,7 +10,7 @@
 //! - **Handed down:** when the host buds, its inclusions are shared out between it and its
 //!   offspring. A lineage passed down this way does well when its host does.
 //! - **Bursting out:** an inclusion ready to divide in a host with no room bursts out as
-//!   free-living offspring, wounding the host.
+//!   free-living offspring, wounding the host. One with no room left to grow bursts out itself.
 //! - **Escaping:** when the host dies, they get out into the water; if the host was swallowed
 //!   whole, each tries to survive inside the new hunter instead.
 //!
@@ -32,29 +32,37 @@ use crate::world::{Budding, Fx, FxBurst, FxKind, MAX_FX, bud, grow, ready_to_bud
 /// cannibals digest what they swallow.
 pub fn survival(prey: &Organism, hunter: &Organism, config: &Config) -> f32 {
     let resist = prey.traits.resist_digestion;
-    if resist <= 0.0 || prey.species == hunter.species || !has_room(hunter, prey.mass, config) {
+    if resist <= 0.0 || prey.species == hunter.species || !has_room(hunter, prey, config) {
         return 0.0;
     }
     config.symbiosis.survival * resist * (1.0 - hunter.traits.digest)
 }
 
-/// Whether `host` has room for another inclusion of `mass`: it's small enough to live inside
-/// it, and there's space left.
-pub fn has_room(host: &Organism, mass: f32, config: &Config) -> bool {
+/// Whether `host` has room for `inc` as another inclusion: it's small enough to live inside it,
+/// and there's space left.
+pub fn has_room(host: &Organism, inc: &Organism, config: &Config) -> bool {
     let sc = &config.symbiosis;
-    !too_big(host, mass, config)
+    !too_big(host, inc, config)
         && host.inclusions.len() < sc.max_inclusions
-        && carried(host) + mass <= sc.room * host.mass
+        && carried(host) + inc.mass <= sc.room * host.mass
 }
 
-/// Whether something of `mass` is too big to live inside `host` at all.
-pub fn too_big(host: &Organism, mass: f32, config: &Config) -> bool {
-    mass > max_mass(host, config)
+/// Whether `inc` is too big to live inside `host` at all.
+pub fn too_big(host: &Organism, inc: &Organism, config: &Config) -> bool {
+    inc.mass > max_mass(host, inc, config)
 }
 
-/// The most an inclusion of `host` may weigh (`symbiosis.max_radius`).
-pub fn max_mass(host: &Organism, config: &Config) -> f32 {
-    (config.symbiosis.max_radius * host.radius).powi(2)
+/// The most `inc` may weigh inside `host`: its body is at most `symbiosis.max_radius` × as long
+/// as the host's is wide, so that a long one, or one in a thin host, doesn't stick out. (Bodies
+/// only, without their parts.)
+pub fn max_mass(host: &Organism, inc: &Organism, config: &Config) -> f32 {
+    let width = shape_of(host).half_width * host.radius;
+    (config.symbiosis.max_radius * width / shape_of(inc).half_length).powi(2)
+}
+
+/// Whether an inclusion has had no room to grow for so long that it's bursting out.
+pub fn outgrown(inc: &Organism) -> bool {
+    inc.dead.is_none() && inc.cramped >= 1.0
 }
 
 /// The mass of everything a host carries.
@@ -101,7 +109,6 @@ pub fn seed(id: u64) -> f32 {
 pub(crate) fn carry(host: &mut Organism, cfg: &Config, env: &Environment, tick: u64) {
     let mut inclusions = std::mem::take(&mut host.inclusions);
     let mut room = cfg.symbiosis.room * host.mass - carried_of(&inclusions);
-    let max_mass = max_mass(host, cfg);
     let shape = shape_of(host);
     for (k, inc) in inclusions.iter_mut().enumerate() {
         inc.prev_pos = inc.pos;
@@ -110,8 +117,16 @@ pub(crate) fn carry(host: &mut Organism, cfg: &Config, env: &Environment, tick: 
             continue;
         }
         let before = inc.mass;
-        let grow_room = room.min(max_mass - inc.mass).max(0.0);
+        let grow_room = room.min(max_mass(host, inc, cfg) - inc.mass).max(0.0);
         live_inside(host, inc, cfg, env, grow_room);
+        // It would grow on, but there's no room left for it.
+        let left = grow_room - (inc.mass - before);
+        let stuck = inc.mass < inc.traits.full_mass
+            && left < 1e-3 * inc.mass
+            && inc.energy > cfg.metabolism.growth_buffer * inc.max_energy()
+            && inc.nutrients > 0.0;
+        let step = cfg.time.dt / cfg.symbiosis.burst_delay.max(1e-3);
+        inc.cramped = (inc.cramped + if stuck { step } else { -step }).clamp(0.0, 1.0);
         crate::world::remodel_in_turn(inc, false, cfg, env, tick);
         room -= inc.mass - before;
     }
@@ -233,8 +248,8 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
     }
     let starvation = starve(inc, cfg);
     inc.hp -= temperature_damage + starvation;
-    regenerate(inc, cfg);
-    grow(inc, cfg, room);
+    regenerate(inc, cfg, dt);
+    grow(inc, cfg, dt, room);
     inc.energy = inc.energy.min(inc.max_energy());
     inc.hp = inc.hp.min(inc.max_hp());
     // (What it can't store, from the body it burns when starving, goes to its host.)
@@ -258,6 +273,7 @@ fn live_inside(host: &mut Organism, inc: &mut Organism, cfg: &Config, env: &Envi
 fn take_in(o: &mut Organism, host: &Organism, tick: u64) {
     o.swallowed = None;
     o.inside_since = tick;
+    o.cramped = 0.0;
     o.activity = Activity::Inside;
     o.grasps.clear();
     o.bud_offset = Vec2::ZERO;
@@ -270,6 +286,7 @@ fn take_in(o: &mut Organism, host: &Organism, tick: u64) {
 /// Let `o` out of its host into the water at `pos`, living free again.
 fn let_out(o: &mut Organism, pos: Vec2, vel: Vec2) {
     o.inside_since = 0;
+    o.cramped = 0.0;
     o.swallowed = None;
     o.activity = Activity::Drifting;
     o.host_flow = 0.0;
@@ -295,7 +312,7 @@ pub(crate) fn hand_down(parent: &mut Organism, children: &mut [Organism], config
         // (The dead stay, for the parent to absorb.)
         if pick < n
             && parent.inclusions[k].dead.is_none()
-            && has_room(&children[pick], parent.inclusions[k].mass, config)
+            && has_room(&children[pick], &parent.inclusions[k], config)
         {
             let mut inc = parent.inclusions.swap_remove(k);
             let child = &mut children[pick];
@@ -311,8 +328,8 @@ pub(crate) fn hand_down(parent: &mut Organism, children: &mut [Organism], config
 
 impl World {
     /// Inclusions ready to divide do so: inside the host while it has room, else bursting out
-    /// of it as free-living offspring.
-    /// `hosts` are those with something ready; returns those it killed.
+    /// of it as free-living offspring. One that has outgrown its room bursts out itself.
+    /// `hosts` are those with something ready to do either; returns those it killed.
     pub(crate) fn breed_inclusions(&mut self, hosts: &[u32]) -> Vec<u32> {
         let mut killed = Vec::new();
         let tick = self.tick;
@@ -335,7 +352,18 @@ impl World {
                 let host = &mut self.organisms[h];
                 let inc = &host.inclusions[k];
                 if !ready_to_bud(inc) {
-                    k += 1;
+                    let biggest = |i: &Organism| !outgrown(i) || i.mass <= inc.mass;
+                    if host.dead.is_none() && outgrown(inc) && host.inclusions.iter().all(biggest) {
+                        let inc = host.inclusions.swap_remove(k);
+                        // (The others have more room now.)
+                        for other in &mut host.inclusions {
+                            other.cramped = 0.0;
+                        }
+                        self.stats.symbiosis.burst_out += 1;
+                        self.burst_out(h, k, vec![inc], &mut freed, &mut killed);
+                    } else {
+                        k += 1;
+                    }
                     continue;
                 }
                 let sc = &budding.config.symbiosis;
@@ -359,52 +387,8 @@ impl World {
                     // No room: the offspring burst out through the wall nearest their parent,
                     // side by side, wounding the host.
                     let children = bud(&mut inc, brood, &mut budding);
-                    let out: f32 = children.iter().map(|c| c.mass).sum();
                     budding.stats.symbiosis.burst_out += children.len() as u64;
-                    let host = &mut self.organisms[h];
-                    let rest = rest_offset(k, host.heading, host.radius, &shape_of(host));
-                    let out_at = rest.to_angle();
-                    for (n, mut child) in children.into_iter().enumerate() {
-                        // The first straight out, the rest to either side of it in turn.
-                        let apart = (2.0 * child.radius + 0.5) / (host.radius + child.radius);
-                        let side = if n % 2 == 1 { 1.0 } else { -1.0 };
-                        let angle = out_at + side * n.div_ceil(2) as f32 * apart;
-                        let dir = Vec2::from_angle(angle);
-                        let pos = host.pos + dir * (host.radius + child.radius + 0.5);
-                        let pos = if self.terrain.is_free(pos, child.radius) {
-                            pos
-                        } else {
-                            host.pos
-                        };
-                        let vel = host.vel + dir * 2.0;
-                        let_out(&mut child, pos, vel);
-                        if self.fx.len() < MAX_FX {
-                            self.fx.push(Fx {
-                                kind: FxKind::Burst,
-                                pos: host.pos,
-                                radius: host.radius,
-                                color: host.traits.color,
-                                tick,
-                                body: None,
-                                burst: Some(FxBurst {
-                                    host: host.id,
-                                    child: child.id,
-                                    heading: host.heading,
-                                    exit: angle - host.heading,
-                                    first: n == 0,
-                                }),
-                            });
-                        }
-                        freed.push(child);
-                    }
-                    if out > 0.0 {
-                        let damage = self.config.symbiosis.burst_damage * out / host.mass;
-                        host.hp -= damage * host.max_hp();
-                        if host.hp <= 0.0 {
-                            host.dead = Some(DeathCause::Disease);
-                            killed.push(h as u32);
-                        }
-                    }
+                    self.burst_out(h, k, children, &mut freed, &mut killed);
                 }
                 // Back where it was (after any newborns): every inclusion is visited once.
                 let host = &mut self.organisms[h];
@@ -419,6 +403,63 @@ impl World {
             self.note_symbiont(inside, host);
         }
         killed
+    }
+
+    /// `out` burst out of the host at `h` through the wall nearest where its `k`th inclusion
+    /// rests, side by side, wounding it. They're added to `freed`, and the host to `killed` if
+    /// it dies of it.
+    fn burst_out(
+        &mut self,
+        h: usize,
+        k: usize,
+        out: Vec<Organism>,
+        freed: &mut Vec<Organism>,
+        killed: &mut Vec<u32>,
+    ) {
+        let mass: f32 = out.iter().map(|c| c.mass).sum();
+        let host = &mut self.organisms[h];
+        let out_at = rest_offset(k, host.heading, host.radius, &shape_of(host)).to_angle();
+        for (n, mut child) in out.into_iter().enumerate() {
+            // The first straight out, the rest to either side of it in turn.
+            let apart = (2.0 * child.radius + 0.5) / (host.radius + child.radius);
+            let side = if n % 2 == 1 { 1.0 } else { -1.0 };
+            let angle = out_at + side * n.div_ceil(2) as f32 * apart;
+            let dir = Vec2::from_angle(angle);
+            let pos = host.pos + dir * (host.radius + child.radius + 0.5);
+            let pos = if self.terrain.is_free(pos, child.radius) {
+                pos
+            } else {
+                host.pos
+            };
+            let vel = host.vel + dir * 2.0;
+            let_out(&mut child, pos, vel);
+            if self.fx.len() < MAX_FX {
+                self.fx.push(Fx {
+                    kind: FxKind::Burst,
+                    pos: host.pos,
+                    radius: host.radius,
+                    color: host.traits.color,
+                    tick: self.tick,
+                    body: None,
+                    burst: Some(FxBurst {
+                        host: host.id,
+                        child: child.id,
+                        heading: host.heading,
+                        exit: angle - host.heading,
+                        first: n == 0,
+                    }),
+                });
+            }
+            freed.push(child);
+        }
+        if mass > 0.0 {
+            let damage = self.config.symbiosis.burst_damage * mass / host.mass;
+            host.hp -= damage * host.max_hp();
+            if host.hp <= 0.0 && host.dead.is_none() {
+                host.dead = Some(DeathCause::Disease);
+                killed.push(h as u32);
+            }
+        }
     }
 
     /// The first time a named species breeds inside a host, say so.
@@ -438,8 +479,8 @@ impl World {
         s.symbiont = true;
         let text = format!(
             "Symbiosis: {} now lives and breeds inside {}.",
-            self.species.name(a),
-            self.species.name(b)
+            self.species.full_name(a),
+            self.species.full_name(b)
         );
         self.log(EventKind::Species, text, None, Some(a));
     }
@@ -471,7 +512,7 @@ impl World {
             let fits = h < self.organisms.len()
                 && h != i
                 && self.organisms[h].dead.is_none()
-                && has_room(&self.organisms[h], self.organisms[i].mass, &self.config);
+                && has_room(&self.organisms[h], &self.organisms[i], &self.config);
             if !fits {
                 let o = &mut self.organisms[i];
                 o.dead = None;
@@ -487,7 +528,7 @@ impl World {
             host.inclusions.push(o);
             self.stats.symbiosis.survived += 1;
             for mut c in carried {
-                if has_room(host, c.mass, &self.config) {
+                if has_room(host, &c, &self.config) {
                     take_in(&mut c, host, tick);
                     host.inclusions.push(c);
                 } else {
@@ -612,10 +653,10 @@ impl World {
             .iter()
             .position(|o| o.id == host && o.dead.is_none())
             .ok_or("No host there")?;
-        if too_big(&self.organisms[h], self.organisms[g].mass, &self.config) {
+        if too_big(&self.organisms[h], &self.organisms[g], &self.config) {
             return Err("Too big to live inside that one");
         }
-        if !has_room(&self.organisms[h], self.organisms[g].mass, &self.config) {
+        if !has_room(&self.organisms[h], &self.organisms[g], &self.config) {
             return Err("No room inside: it carries too much already");
         }
         let mut o = self.organisms.swap_remove(g);
@@ -959,26 +1000,74 @@ mod tests {
         assert_eq!(survival(b, hst, &w.config), 0.0);
         assert!(survival(s, hst, &w.config) > 0.0);
         assert!(w.implant(big, h).is_err());
-        // One that would grow past the limit inside stops at it.
-        w.implant(small, h).unwrap();
-        let o = w.organisms.iter_mut().find(|o| o.id == h).unwrap();
-        let limit = max_mass(o, &w.config);
-        let inc = &mut o.inclusions[0];
-        inc.traits.full_mass = limit * 4.0;
-        inc.energy = inc.max_energy();
-        inc.nutrients = inc.max_nutrients(&w.config);
-        for _ in 0..600 {
-            w.step();
-            let o = w.organisms.iter_mut().find(|o| o.id == h).unwrap();
-            if let Some(inc) = o.inclusions.first_mut() {
-                inc.energy = inc.max_energy();
-                inc.nutrients = inc.max_nutrients(&w.config);
+    }
+
+    /// One that outgrows its host bursts out, wounding it, and grows on.
+    /// What counts is how long the one inside is and how wide the host.
+    #[test]
+    fn long_bodies_need_wider_hosts() {
+        let mut w = world();
+        let shaped = |elongation: u8, segments: u8| {
+            move |w: &World| {
+                let mut g = alga(w, 0xFF, 0, 0);
+                g.0[gene::ELONGATION] = elongation;
+                g.0[gene::SEGMENTS] = segments;
+                g
+            }
+        };
+        let wide = add(&mut w, hunter, SUNLIT);
+        let thin = add(&mut w, |w| { let mut g = hunter(w); g.0[gene::ELONGATION] = 0xFF; g }, SUNLIT);
+        let ids = [(0, 0), (0xFF, 0), (0, 0xFF)].map(|(e, s)| add(&mut w, shaped(e, s), SUNLIT));
+        // All of the same mass: as much as a round one can have inside the wide host, nearly.
+        let r = 0.9 * w.config.symbiosis.max_radius * host(&w, wide).radius;
+        for o in &mut w.organisms {
+            if ids.contains(&o.id) {
+                o.set_mass(r * r);
             }
         }
-        let o = host(&w, h);
-        let grown = o.inclusions[0].mass;
-        assert!(grown <= max_mass(o, &w.config) * 1.001, "{grown} > {}", max_mass(o, &w.config));
-        assert!(grown > max_mass(o, &w.config) * 0.9, "it grows up to the limit: {grown}");
+        let lives = |h: u64, id: u64| survival(host(&w, id), host(&w, h), &w.config) > 0.0;
+        assert!(lives(wide, ids[0]), "round in a wide host");
+        assert!(!lives(wide, ids[1]) && !lives(wide, ids[2]), "long or segmented");
+        assert!(!lives(thin, ids[0]), "round in a thin host");
+    }
+
+    #[test]
+    fn what_outgrows_its_host_bursts_out() {
+        let mut w = world();
+        let h = add(&mut w, hunter, SUNLIT);
+        let small = add(&mut w, |w| alga(w, 0xFF, 0, 0), SUNLIT + Vec2::new(60.0, 0.0));
+        w.implant(small, h).unwrap();
+        let o = w.organisms.iter_mut().find(|o| o.id == h).unwrap();
+        let limit = max_mass(o, &o.inclusions[0], &w.config);
+        o.inclusions[0].traits.full_mass = limit * 4.0;
+        let mut largest_inside = 0.0f32;
+        let mut wounded = false;
+        for _ in 0..3000 {
+            let find = |o: &&mut Organism| o.id == h || o.id == small;
+            for o in w.organisms.iter_mut().filter(find) {
+                let o = if o.id == h { o.inclusions.first_mut() } else { Some(o) };
+                if let Some(o) = o {
+                    o.energy = o.max_energy();
+                    o.nutrients = o.max_nutrients(&w.config);
+                }
+            }
+            let hp = host(&w, h).hp;
+            w.step();
+            match host(&w, h).inclusions.first() {
+                Some(inc) => largest_inside = largest_inside.max(inc.mass),
+                None => wounded |= host(&w, h).hp < hp,
+            }
+            // (Not for its hunter to catch again.)
+            if let Some(o) = w.organisms.iter_mut().find(|o| o.id == small) {
+                o.pos = SUNLIT + Vec2::new(200.0, 0.0);
+            }
+        }
+        assert!(largest_inside > 0.9 * limit, "it grows up to the limit: {largest_inside}");
+        assert!(largest_inside < 1.01 * limit, "and no further inside: {largest_inside}");
+        assert!(wounded, "it wounds its host");
+        let o = w.organisms.iter().find(|o| o.id == small).expect("it lives free");
+        assert!(o.mass > 1.2 * limit, "it grows on: {} of {limit}", o.mass);
+        assert_eq!(w.stats.symbiosis.burst_out, 1);
     }
 
     #[test]

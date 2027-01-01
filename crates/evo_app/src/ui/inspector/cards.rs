@@ -1,10 +1,11 @@
-//! Four small cards on the organism card, each a drawing with its numbers beside it: how it
-//! moves, how far it senses, what guards it and how it breeds. Everything is in view; hovering
-//! says the rest in words. The drawings show the body from above, facing up.
+//! Small cards on the organism card, each a drawing with its numbers beside it: how it moves, how
+//! far it senses, what guards it, how tough it is, its climate, the water, its young and its
+//! company. Hovering says the rest in words. The drawings show the body from above, facing up.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy_egui::egui::{self, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, vec2};
+use evo_core::genome::{gene, gene_code};
 use evo_core::parts::BodyShape;
 use evo_core::{Organism, World};
 
@@ -27,18 +28,479 @@ const DRAWING: f32 = 60.0;
 /// A line of text on a card.
 struct Line(String, Color32);
 
-/// The four cards, two to a row, `gap` apart.
-pub(super) fn show(ui: &mut egui::Ui, world: &World, o: &Organism, gap: f32) {
+/// Cards side by side, two to a row, `gap` apart.
+fn grid<const N: usize>(ui: &mut egui::Ui, gap: f32) -> [Rect; N] {
     let w = ui.available_width();
-    let (all, _) = ui.allocate_exact_size(vec2(w, HEIGHT * 2.0 + gap), Sense::hover());
+    let rows = N.div_ceil(2) as f32;
+    let (all, _) = ui.allocate_exact_size(vec2(w, rows * (HEIGHT + gap) - gap), Sense::hover());
     let size = vec2((w - gap) / 2.0, HEIGHT);
-    let at = |col: f32, row: f32| {
+    std::array::from_fn(|k| {
+        let (col, row) = ((k % 2) as f32, (k / 2) as f32);
         Rect::from_min_size(all.min + vec2(col * (size.x + gap), row * (HEIGHT + gap)), size)
+    })
+}
+
+/// What it can do and take: how it moves, senses, guards itself and how tough it is.
+pub(super) fn show_abilities(ui: &mut egui::Ui, world: &World, o: &Organism, gap: f32) {
+    let [a, b, c, d] = grid(ui, gap);
+    moves(ui, a, world, o);
+    senses(ui, b, world, o);
+    defences(ui, c, world, o);
+    health(ui, d, o);
+}
+
+/// Where it lives: the climate and the water, and its chemistry with that.
+pub(super) fn show_surroundings(ui: &mut egui::Ui, world: &World, o: &Organism, gap: f32) {
+    let [a, b] = grid(ui, gap);
+    climate(ui, a, world, o);
+    water(ui, b, world, o);
+    let t = &o.traits;
+    let genes = [
+        (gene::RESPIRATION, t.aerobic),
+        (gene::OXYGENIC, t.oxygenic),
+        (gene::UPTAKE, t.uptake),
+        (gene::FIXATION, t.fixation),
+        (gene::TOXIN, t.toxin),
+        (gene::RESISTANCE, t.resistance),
+    ];
+    gauges(ui, world, o, "Chemistry", &genes);
+}
+
+/// Its young, its host and its guests.
+pub(super) fn show_relations(ui: &mut egui::Ui, world: &World, o: &Organism, gap: f32) {
+    let [a, b] = grid(ui, gap);
+    breeding(ui, a, o);
+    company(ui, b, world, o);
+    let t = &o.traits;
+    let genes = [
+        (gene::RESIST_DIGESTION, t.resist_digestion),
+        (gene::SHARE, t.share),
+        (gene::TAKE, t.take),
+        (gene::DIGEST, t.digest),
+    ];
+    gauges(ui, world, o, "Symbiosis", &genes);
+}
+
+/// A card as wide as two, with a gauge for each of these genes and how strong it is (0-1). All
+/// are always there, at nothing too.
+fn gauges(ui: &mut egui::Ui, world: &World, o: &Organism, title: &str, genes: &[(usize, f32)]) {
+    const ROW: f32 = 22.0;
+    const TOP: f32 = 22.0;
+    let rows = genes.len().div_ceil(2) as f32;
+    let size = vec2(ui.available_width(), TOP + rows * ROW + 6.0);
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(r, 8.0, Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+    let at = r.min + vec2(10.0, 5.0);
+    p.text(at, egui::Align2::LEFT_TOP, title.to_uppercase(), FontId::proportional(10.0), MUTED);
+    let wide = (r.width() - 34.0) / 2.0;
+    for (k, &(i, x)) in genes.iter().enumerate() {
+        let corner = vec2(10.0 + (k % 2) as f32 * (wide + 14.0), TOP + (k / 2) as f32 * ROW);
+        let cell = Rect::from_min_size(r.min + corner, vec2(wide, ROW));
+        let has = x >= 0.0005;
+        let (name, number) = if has { (MUTED, TEXT) } else { (MUTED.gamma_multiply(0.6), MUTED.gamma_multiply(0.6)) };
+        let y = cell.top() + 7.0;
+        let font = FontId::proportional(12.0);
+        p.text(Pos2::new(cell.left(), y), egui::Align2::LEFT_CENTER, gene_info(i).name, font.clone(), name);
+        p.text(Pos2::new(cell.right(), y), egui::Align2::RIGHT_CENTER, pct(x), font, number);
+        let track = Rect::from_min_size(Pos2::new(cell.left(), cell.top() + 15.0), vec2(wide, 3.0));
+        p.rect_filled(track, 1.5, FAINT_TRACK);
+        if has {
+            let mut fill = track;
+            fill.set_width((wide * x.min(1.0)).max(3.0));
+            p.rect_filled(fill, 1.5, ACCENT);
+        }
+        ui.interact(cell, ui.id().with(("gauge", i)), Sense::hover()).on_hover_ui(|ui| {
+            let means = describe_gene(i, &o.genome, &o.traits, &world.config);
+            ui.label(format!("{} ({}): {means}.", gene_info(i).name, gene_code(i)));
+        });
+    }
+}
+
+/// How fast it goes, in a few words.
+pub(super) fn speed(o: &Organism) -> String {
+    let t = &o.traits;
+    let speed = |coeff: f32| format!("{:.0} u/s", coeff * o.radius.sqrt());
+    match (t.speed_coeff > 0.0, t.crawl_coeff > 0.0) {
+        (true, _) => speed(t.speed_coeff),
+        (false, true) => format!("Walks {}", speed(t.crawl_coeff)),
+        (false, false) => "Can't move".into(),
+    }
+}
+
+/// How far it sees and smells.
+pub(super) fn ranges(world: &World, o: &Organism) -> (f32, f32) {
+    let range = |radii: f32| (radii * o.radius).min(world.config.genes.sense_cap);
+    (range(o.traits.sight_radii), range(o.traits.smell_radii))
+}
+
+/// How well its best guarded side is guarded: by shell, by spines.
+fn guards(world: &World, o: &Organism) -> (f32, f32) {
+    let most = |sides: &[f32; 4]| sides.iter().copied().fold(0.0, f32::max);
+    let block = world.config.feeding.armor_protection;
+    (most(&o.traits.armor_sides) * block, most(&o.traits.spikes_sides))
+}
+
+fn text_at(ui: &egui::Ui, at: Pos2, text: &str, color: Color32) -> f32 {
+    let drawn = ui.painter().text(
+        at,
+        egui::Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(12.5),
+        color,
+    );
+    drawn.right()
+}
+
+/// An ability's sign, about 12 across.
+#[derive(Clone, Copy)]
+enum Sign {
+    Speed,
+    Sight,
+    Smell,
+    Shell,
+    Spines,
+    Poison,
+}
+
+fn sign(p: &Painter, c: Pos2, which: Sign, color: Color32) {
+    let at = |x: f32, y: f32| c + vec2(x, y);
+    let line = Stroke::new(1.5, color);
+    match which {
+        Sign::Speed => {
+            for x in [-4.0, 1.0] {
+                p.add(Shape::line(vec![at(x, -4.0), at(x + 4.0, 0.0), at(x, 4.0)], line));
+            }
+        }
+        Sign::Sight => {
+            let lid = |k: f32| (0..=8).map(move |i| i as f32 / 4.0 - 1.0).map(move |x| (x * 6.5, k * (1.0 - x * x)));
+            for k in [-4.2, 4.2] {
+                p.add(Shape::line(lid(k).map(|(x, y)| at(x, y)).collect(), Stroke::new(1.2, color)));
+            }
+            p.circle_filled(c, 2.0, color);
+        }
+        // Wafts of scent.
+        Sign::Smell => {
+            for x in [-4.0, 0.0, 4.0] {
+                let waft = (0..=10).map(|i| i as f32).map(|i| at(x + (i * 0.75).sin() * 1.4, i - 5.0));
+                p.add(Shape::line(waft.collect(), Stroke::new(1.2, color)));
+            }
+        }
+        Sign::Shell => {
+            let shield = [(-4.5, -5.0), (4.5, -5.0), (4.5, 0.5), (0.0, 5.5), (-4.5, 0.5)];
+            p.add(Shape::convex_polygon(shield.map(|(x, y)| at(x, y)).to_vec(), color, Stroke::NONE));
+        }
+        Sign::Spines => {
+            for x in [-4.0, 0.0, 4.0] {
+                let tall = if x == 0.0 { 6.0 } else { 3.0 };
+                let spike = vec![at(x - 1.9, 5.0), at(x, -tall), at(x + 1.9, 5.0)];
+                p.add(Shape::convex_polygon(spike, color, Stroke::NONE));
+            }
+        }
+        Sign::Poison => {
+            p.circle_filled(at(0.0, 1.8), 3.6, color);
+            let top = vec![at(-3.2, 0.2), at(0.0, -6.0), at(3.2, 0.2)];
+            p.add(Shape::convex_polygon(top, color, Stroke::NONE));
+        }
+    }
+}
+
+/// Its body: a sketch of it, and beside that its shape, colours and size, and what it costs to run.
+pub(super) fn show_body(ui: &mut egui::Ui, o: &Organism, gap: f32) {
+    let t = &o.traits;
+    let [sketch, r] = grid(ui, gap);
+    anatomy::portrait(ui, o, sketch);
+    let p = ui.painter().clone();
+    p.rect_filled(r, 8.0, Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+    let lines = [
+        (lower::shape(o), 13.5, TEXT),
+        (lower::looks(o), 11.5, MUTED),
+        (format!("radius {:.1} of {:.1}", o.radius, t.full_radius), 11.5, MUTED),
+        (format!("upkeep ×{:.2}", t.upkeep), 11.5, MUTED),
+    ];
+    let height = 15.5;
+    let mut y = r.center().y - height * lines.len() as f32 * 0.5;
+    for (text, size, color) in lines {
+        let galley = dashboard::fitted(ui, &[(text, size, color)], r.width() - 20.0);
+        p.galley(Pos2::new(r.left() + 10.0, y + (height - galley.size().y) * 0.5), galley, color);
+        y += height;
+    }
+    ui.interact(r, ui.id().with("shape"), Sense::hover()).on_hover_ui(|ui| {
+        let hue = t.hue as f32 / 256.0 * 360.0;
+        let saturation = 20.0 + 80.0 * t.saturation as f32 / 255.0;
+        ui.label(format!("Hue {hue:.0}°, {saturation:.0}% saturated."));
+        ui.label(format!(
+            "Radius {:.1} now, {:.1} as an adult and {:.1} when about to give birth.",
+            o.radius, t.adult_radius, t.full_radius
+        ));
+        ui.label(format!(
+            "Its parts and abilities make living cost it {:.2} times what it would cost a bare \
+             body of its mass.",
+            t.upkeep
+        ));
+    });
+}
+
+/// Its abilities at a glance, in `r`: how fast it goes, how far it senses and whatever guards it,
+/// each a sign and a number. Returns them in words, to hover.
+pub(super) fn abilities_gist(ui: &egui::Ui, r: Rect, world: &World, o: &Organism) -> Vec<String> {
+    let t = &o.traits;
+    let (sight, smell) = ranges(world, o);
+    let (shell, spines) = guards(world, o);
+    let fast = match (t.speed_coeff > 0.0, t.crawl_coeff > 0.0) {
+        (true, _) => t.speed_coeff * o.radius.sqrt(),
+        (false, true) => t.crawl_coeff * o.radius.sqrt(),
+        _ => 0.0,
     };
-    moves(ui, at(0.0, 0.0), world, o);
-    senses(ui, at(1.0, 0.0), world, o);
-    defences(ui, at(0.0, 1.0), world, o);
-    breeding(ui, at(1.0, 1.0), o);
+    let goes_without = MUTED.gamma_multiply(0.6);
+    let goes = if t.is_motile() { ACCENT } else { goes_without };
+    let share = |x: f32| format!("{:.0}", x * 100.0);
+    let mut items = vec![
+        (Sign::Speed, format!("{fast:.0}"), " u/s", goes),
+        (Sign::Sight, format!("{sight:.0}"), " u", SIGHT),
+        (Sign::Smell, format!("{smell:.0}"), " u", SMELL),
+        // (Always there, like the senses, but dim with no poison.)
+        (Sign::Poison, share(t.toxin), "%", if t.toxin >= 0.02 { POISON } else { goes_without }),
+    ];
+    let mut about = vec![speed(o), format!("Sees {sight:.0} u"), format!("Smells {smell:.0} u")];
+    about.push(if t.toxin >= 0.02 {
+        format!("Leaks poison: {}", pct(t.toxin))
+    } else {
+        "Not poisonous".into()
+    });
+    for (which, amount, least, color, name) in [
+        (Sign::Spines, spines, 0.01, CORAL, "Spines"),
+        (Sign::Shell, shell, 0.01, SHELL, "Shell blocks"),
+    ] {
+        if amount >= least {
+            items.push((which, share(amount), "%", color));
+            about.push(format!("{name} {}", pct(amount)));
+        }
+    }
+    // With their units if there's room.
+    let width = |units: bool| -> f32 {
+        let font = FontId::proportional(12.5);
+        items
+            .iter()
+            .map(|(_, n, unit, _)| {
+                let text = if units { format!("{n}{unit}") } else { n.clone() };
+                let g = ui.painter().layout_no_wrap(text, font.clone(), TEXT);
+                g.size().x + 27.0
+            })
+            .sum()
+    };
+    let units = width(true) <= r.width();
+    let mut x = r.left();
+    for (which, number, unit, color) in items {
+        sign(ui.painter(), Pos2::new(x + 7.0, r.center().y), which, color);
+        let text = if units { number + unit } else { number };
+        x = text_at(ui, Pos2::new(x + 17.0, r.center().y), &text, MUTED) + 10.0;
+    }
+    about
+}
+
+/// The energy it gains or loses by its host (if it's `hosted`) or its guests: in short, its colour,
+/// and in words.
+fn gains(o: &Organism, hosted: bool) -> (String, Color32, String) {
+    let gains = if hosted { -o.host_flow } else { o.inclusions.iter().map(|i| i.host_flow).sum() };
+    match gains {
+        g if g >= 0.00005 => (format!("+{}/s", rate(g)), ACCENT, format!("It gains {} energy/s by it.", rate(g))),
+        g if g <= -0.00005 => (format!("−{}/s", rate(-g)), CORAL, format!("It loses {} energy/s by it.", rate(-g))),
+        _ => ("±0".into(), MUTED, "It neither gains nor loses energy by it.".into()),
+    }
+}
+
+/// Its relations at a glance, in `r`: itself beside one of its young, to scale, and how many it
+/// has at a time; then whoever lives inside it, or whom it lives in, and the energy it gains or
+/// loses by it. Returns them in words, to hover.
+pub(super) fn relations_gist(ui: &egui::Ui, r: Rect, world: &World, o: &Organism) -> Vec<String> {
+    let t = &o.traits;
+    let p = ui.painter();
+    let (y, own) = (r.center().y, color32(t.color));
+    let born = t.child_mass / t.adult_mass;
+    p.circle_filled(Pos2::new(r.left() + 7.0, y), 7.0, own);
+    // (Area goes with mass.)
+    let young = (7.0 * born.sqrt()).clamp(1.5, 7.0);
+    p.circle_filled(Pos2::new(r.left() + 17.0 + young, y), young, own.gamma_multiply(0.7));
+    let after = r.left() + 23.0 + young * 2.0;
+    text_at(ui, Pos2::new(after, y), &format!("×{}, {} size", t.brood, pct(born)), MUTED);
+    let mut about =
+        vec![format!("Has {} young at a time, each born with {} of its adult mass.", t.brood, pct(born))];
+
+    let mut x = r.left() + 121.0;
+    let hosted = if let Some(host) = world.host_of(o.id) {
+        let skin = color32(host.traits.color);
+        let c = Pos2::new(x + 9.0, y);
+        p.circle(c, 9.0, skin.gamma_multiply(0.3), Stroke::new(1.5, skin));
+        p.circle_filled(c + vec2(2.0, 2.0), 3.5, own);
+        x += 24.0;
+        true
+    } else if o.inclusions.is_empty() {
+        return about;
+    } else {
+        // Up to three, then how many more.
+        for guest in o.inclusions.iter().take(3) {
+            p.circle_filled(Pos2::new(x + 4.0, y), 4.0, color32(guest.traits.color));
+            x += 10.0;
+        }
+        if o.inclusions.len() > 3 {
+            x = text_at(ui, Pos2::new(x, y), &format!("+{}", o.inclusions.len() - 3), MUTED);
+        }
+        x += 5.0;
+        false
+    };
+    about.push(format!("{}.", lower::company(world, o)));
+    let (text, color, words) = gains(o, hosted);
+    text_at(ui, Pos2::new(x, y), &text, color);
+    about.push(words);
+    about
+}
+
+/// A thermometer: what it tolerates, what it likes best, and how warm it is here.
+fn climate(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
+    let t = &o.traits;
+    let (word, off, here) = lower::climate(world, o);
+    let color = lower::climate_color(off);
+    let lines = [
+        Line(format!("{here:.0} °C here"), TEXT),
+        Line(word.into(), color),
+        Line(format!("likes {:.0} °C", t.temp_pref), MUTED),
+        Line(format!("stands ±{:.0}°", t.temp_tol), MUTED),
+    ];
+    let about = vec![
+        format!("Likes {:.1} °C best, and tolerates {}.", t.temp_pref, lower::tolerates(o)),
+        lower::climate_cost(world, off),
+    ];
+    let c = card(ui, r, "Climate", &lines, about);
+    let p = ui.painter();
+    let (top, bottom) = (c.y - 26.0, c.y + 26.0);
+    let most = world.config.genes.temp_max.max(1.0);
+    let y = |temp: f32| bottom - (bottom - top) * (temp / most).clamp(0.0, 1.0);
+    let tube = |from: f32, to: f32| Rect::from_x_y_ranges(c.x - 5.0..=c.x + 5.0, from..=to);
+    p.rect_filled(tube(top, bottom), 5.0, FAINT_TRACK);
+    let band = tube(y(t.temp_pref + t.temp_tol), y(t.temp_pref - t.temp_tol));
+    p.rect_filled(band, 4.0, ACCENT.gamma_multiply(0.4));
+    p.hline(c.x - 8.0..=c.x + 8.0, y(t.temp_pref), Stroke::new(1.5, ACCENT));
+    p.circle(Pos2::new(c.x, y(here)), 5.0, color, Stroke::new(1.5, CARD_FILL));
+}
+
+/// What it takes from the water and gives to it, as arrows in and out of the body.
+fn water(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
+    let (t, chem, env) = (&o.traits, &o.chem, &world.env);
+    let dt = o.update_secs(&world.config);
+    let (breath, alarm) = lower::breathing(o);
+    let mut lines = vec![Line(breath, if alarm { DANGER } else { TEXT })];
+    let i = env.oxygen.index_at(o.pos);
+    lines.push(Line(format!("O₂ here {}", pct(env.oxygen.data[i])), MUTED));
+    lines.push(Line(format!("CO₂ here {}", pct(env.co2.data[i])), MUTED));
+    lines.push(Line(format!("nutrients {:.2}", env.nutrients.data[i]), MUTED));
+    let mut about = Vec::new();
+    about.extend(lower::photosynthesis(o));
+    about.push(format!("Takes up nutrients at {} of the most it could.", pct(t.uptake)));
+    about.push(format!("Breathes oxygen for up to {} of its needs, and ferments the rest.", pct(t.aerobic)));
+    let gases = [
+        ("O₂", chem.oxygen, Color32::from_rgb(120, 190, 240)),
+        ("CO₂", chem.co2, Color32::from_rgb(190, 195, 200)),
+        ("Min", chem.minerals, Color32::from_rgb(235, 190, 95)),
+    ];
+    let trades = [gases[0], gases[1], ("Minerals", chem.minerals, MUTED), ("Poison", chem.toxin, MUTED), ("Waste", chem.waste, MUTED)];
+    for (name, amount, _) in trades {
+        if (amount / dt).abs() >= 1e-5 {
+            let verb = if amount > 0.0 { "Gives" } else { "Takes" };
+            about.push(format!("{verb} {name}: {}/s", rate(amount.abs() / dt)));
+        }
+    }
+    about.push(format!(
+        "In the water here: oxygen {}, CO₂ {}, nutrients {:.2}, minerals {:.2}, poison {:.3}.",
+        pct(env.oxygen.data[i]),
+        pct(env.co2.data[i]),
+        env.nutrients.data[i],
+        env.minerals.data[i],
+        env.toxin.data[i]
+    ));
+    if let Some(lost) = lower::poisoning(world, o) {
+        about.push(format!("Poisoned: losing {:.1}% of its health a second.", lost * 100.0));
+    }
+    let c = card(ui, r, "Water", &lines, about);
+    let p = ui.painter();
+    for (k, (name, amount, color)) in gases.into_iter().enumerate() {
+        let y = c.y + (k as f32 - 1.0) * 20.0;
+        let on = (amount / dt).abs() >= 1e-5;
+        let color = if on { color } else { FAINT_TRACK };
+        p.text(
+            Pos2::new(c.x - 26.0, y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(10.5),
+            if on { color } else { MUTED.gamma_multiply(0.6) },
+        );
+        // Out to the right, or in to the left.
+        let (from, to) = (Pos2::new(c.x + 2.0, y), Pos2::new(c.x + 26.0, y));
+        let (tail, tip) = if amount >= 0.0 { (from, to) } else { (to, from) };
+        p.line_segment([tail, tip], Stroke::new(2.0, color));
+        if on {
+            let back = (tail - tip).normalized() * 6.0;
+            for side in [-1.0, 1.0] {
+                p.line_segment([tip, tip + back + vec2(0.0, 4.0 * side)], Stroke::new(2.0, color));
+            }
+        }
+    }
+}
+
+/// How sturdy it is.
+fn health(ui: &mut egui::Ui, r: Rect, o: &Organism) {
+    let [tough, heals, resists] = lower::sturdiness(o);
+    let lines = [Line(tough, TEXT), Line(heals, MUTED), Line(resists, MUTED)];
+    let about = vec![
+        format!("A body its size has {:.2} HP when healthy.", o.max_hp()),
+        "The more HP for its mass, the more bites it takes to kill it.".into(),
+    ];
+    let c = card(ui, r, "Toughness", &lines, about);
+    let p = ui.painter();
+    // A heart, filled as far as it's tough.
+    let share = o.genome.frac(evo_core::genome::gene::TOUGHNESS);
+    let heart = |p: &Painter, color: Color32| {
+        p.circle_filled(c + vec2(-9.0, -6.5), 10.8, color);
+        p.circle_filled(c + vec2(9.0, -6.5), 10.8, color);
+        let point = [(-17.8, -0.2), (0.0, -8.8), (17.8, -0.2), (0.0, 19.5)];
+        let point = point.map(|(x, y)| c + vec2(x, y)).to_vec();
+        p.add(Shape::convex_polygon(point, color, Stroke::NONE));
+    };
+    heart(p, FAINT_TRACK);
+    let (top, bottom) = (c.y - 17.3, c.y + 19.5);
+    let level = bottom - (bottom - top) * share;
+    let filled = Rect::from_x_y_ranges(c.x - 30.0..=c.x + 30.0, level..=bottom + 1.0);
+    heart(&p.with_clip_rect(filled.intersect(p.clip_rect())), Color32::from_rgb(220, 95, 95));
+}
+
+/// What lives inside it, or that it lives inside another.
+fn company(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
+    let t = &o.traits;
+    let host = world.host_of(o.id);
+    let mut lines = vec![Line(lower::company(world, o), TEXT)];
+    let mut about = vec!["What lives inside it, or whom it lives in.".into()];
+    if host.is_some() || !o.inclusions.is_empty() {
+        let (text, color, words) = gains(o, host.is_some());
+        lines.push(Line(text, color));
+        about.push(words);
+    }
+    let c = card(ui, r, "Company", &lines, about);
+    let p = ui.painter();
+    let own = color32(t.color);
+    match host {
+        Some(h) => {
+            p.circle(c, 25.0, color32(h.traits.color).gamma_multiply(0.3), Stroke::new(1.5, color32(h.traits.color)));
+            p.circle_filled(c + vec2(5.0, 5.0), 9.0, own);
+        }
+        None => {
+            p.circle(c, 22.0, own.gamma_multiply(0.3), Stroke::new(1.5, own));
+            let n = o.inclusions.len();
+            for (k, guest) in o.inclusions.iter().enumerate() {
+                let out = if n == 1 { 0.0 } else { 11.0 };
+                p.circle_filled(c + toward(k as f32 / n as f32 * TAU) * out, 6.0, color32(guest.traits.color));
+            }
+        }
+    }
 }
 
 /// A card's frame, title and text (the first line biggest), and its tooltip. Returns where the
@@ -109,16 +571,8 @@ fn pct(x: f32) -> String {
 /// How fast it goes, and a gauge for each direction, as a share of its best.
 fn moves(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     let t = &o.traits;
-    let (swims, walks) = (t.speed_coeff > 0.0, t.crawl_coeff > 0.0);
-    let speed = |coeff: f32| format!("{:.0} u/s", coeff * o.radius.sqrt());
-    let mut lines = vec![Line(
-        match (swims, walks) {
-            (true, _) => speed(t.speed_coeff),
-            (false, true) => format!("Walks {}", speed(t.crawl_coeff)),
-            (false, false) => "Can't move".into(),
-        },
-        TEXT,
-    )];
+    let swims = t.speed_coeff > 0.0;
+    let mut lines = vec![Line(speed(o), TEXT)];
     let mut say = |text: String| lines.push(Line(text, MUTED));
     if t.turn_rate.max(t.walk_turn) > 0.0 {
         say(format!("turns {:.0}°/s", t.turn_rate.max(t.walk_turn).to_degrees()));
@@ -166,9 +620,7 @@ fn moves(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
 /// they are, so that any range fits).
 fn senses(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     let t = &o.traits;
-    let cap = world.config.genes.sense_cap;
-    let range = |radii: f32| (radii * o.radius).min(cap);
-    let (sight, smell) = (range(t.sight_radii), range(t.smell_radii));
+    let (sight, smell) = ranges(world, o);
     let count = |n: u8, one: &str, many: &str| match n {
         0 => format!("no {many}"),
         1 => format!("1 {one}"),
@@ -198,8 +650,7 @@ fn senses(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
 fn defences(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     let t = &o.traits;
     let block = world.config.feeding.armor_protection;
-    let most = |sides: &[f32; 4]| sides.iter().copied().fold(0.0, f32::max);
-    let (shell, spines) = (most(&t.armor_sides) * block, most(&t.spikes_sides));
+    let (shell, spines) = guards(world, o);
     let mut lines = Vec::new();
     if shell > 0.01 {
         lines.push(Line(format!("shell {}", pct(shell)), SHELL));
@@ -244,6 +695,7 @@ fn defences(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
         };
         let arc: Vec<Pos2> = (0..=10).map(|k| at((k as f32 / 10.0 - 0.5) * 1.25, 4.0)).collect();
         let guard = (t.armor_sides[side] * block).min(1.0);
+        p.add(Shape::line(arc.clone(), Stroke::new(1.5, FAINT_TRACK)));
         if guard > 0.02 {
             p.add(Shape::line(arc, Stroke::new(1.5 + 3.0 * guard, SHELL)));
         } else {
@@ -266,7 +718,8 @@ fn breeding(ui: &mut egui::Ui, r: Rect, o: &Organism) {
     let lines = [
         Line(format!("{} young", t.brood), TEXT),
         Line(format!("born {} grown", pct(born)), MUTED),
-        Line(format!("at {} energy", pct(t.repro_threshold)), MUTED),
+        Line(format!("given {} energy", pct(t.newborn_energy)), MUTED),
+        Line(format!("breeds at {}", pct(t.repro_threshold)), MUTED),
     ];
     let about = vec![
         format!(

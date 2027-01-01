@@ -8,7 +8,7 @@ This guide explains the rules: the world, its chemistry, the genome, how bodies 
 
 **About the numbers.** Every number in this guide is a default from `configs/default.toml` or a constant in the simulation code. Most of them are rules that can be changed, for a new world or a running one (see *Changing the rules*).
 
-**Units.** Distances are in world *units*. Times are in simulation seconds; at 1× speed a simulation second is a real second. One *tick* is 1/30 of a second, and the simulation runs 30 ticks per second at 1×.
+**Units.** Distances are in world *units*. Times are in simulation seconds; at 1× speed a simulation second is a real second. One *tick* is 1/20 of a second, and the simulation runs 20 ticks per second at 1×.
 
 ![Organisms near the surface of a world in its fourth game year. Every one of them descends from the single green ancestor.](figures/shot-surface.jpg)
 
@@ -38,7 +38,7 @@ The same map can be used with any world seed. The seed decides everything else: 
 
 | Period | Length at 1× | Effect |
 |---|---|---|
-| Tick | 1/30 s | One step of the simulation |
+| Tick | 1/20 s | One step of the simulation |
 | Day | 10 min (600 s) | Sunlight rises and falls. Night keeps 20% of noon light. A world starts at 07:00. |
 | Season | 1.5 days | Spring, summer, autumn, winter |
 | Year | 6 days (1 hour) | Sunlight varies ±30% and surface temperature ±6 °C over the year |
@@ -52,7 +52,7 @@ Sunlight enters at the surface and is traced straight down each 16-unit column o
 
 Bodies absorb light too. Each body intercepts light in proportion to its width and its *absorptance*: 0.1 for any body, plus 0.8 × its photosynthesis capability (see *Diet*). Light absorbed by photosynthetic pigment becomes energy for that organism. Light absorbed by the rest of the body is lost. What passes through continues down. A dense bloom at the surface therefore shades everything below it, and the shadow is visible in the game.
 
-Lures (a body part) also give off light. To organisms, lure light counts the same as sunlight.
+Lures (a body part) glow, but only to look at: their light feeds nothing and draws nothing.
 
 ## Temperature
 
@@ -81,7 +81,7 @@ The water carries eight substances, each stored on a grid of cells. Organisms se
 
 | Substance | Grid cell | Comes from | Is removed by |
 |---|---|---|---|
-| Light | 16 units | The sun, lures | Water, bodies, rock |
+| Light | 16 units | The sun | Water, bodies, rock |
 | Temperature | 64 units | Surface, depth, vents | — (recomputed every second) |
 | Minerals | 32 units | Vents, rotting detritus, meteor impacts, upwellings | Chemosynthesis, sulfur photosynthesis, slow precipitation |
 | Detritus | 16 units | Corpses, uneaten scraps, fermentation waste, caves | Scavengers, rotting |
@@ -215,11 +215,11 @@ The diet genes are explained in *Feeding*.
 
 | Gene | Drive | Responds to |
 |---|---|---|
-| N0 | Light | Brightness (sunlight and lures) |
+| N0 | Light | Brightness |
 | N1 | Warmth | Temperature |
 | N2 | Minerals | Mineral concentration |
 | N3 | Carrion | Detritus and carcasses |
-| N4 | Smaller | Organisms of other species under 80% of its own radius |
+| N4 | Smaller | Organisms of other species under 80% of its own radius, and lures that look like them |
 | N5 | Larger | Organisms of other species over 125% of its own radius |
 | N6 | Kin | Members of its own species |
 | N7 | Crowding | Bodies packed within 3 body radii, felt by touch |
@@ -236,7 +236,7 @@ Eight slots of four bytes each. See *Body Plans*.
 
 | Gene | Name | Meaning |
 |---|---|---|
-| R0 | Offspring size | Newborn mass = 0.5 × 2^(−(255 − g) ÷ 32) × adult mass. `FF` = 50% (splitting in two), `E0` ≈ 26%, `C0` ≈ 13%, `80` ≈ 3%, `00` ≈ 0.2% |
+| R0 | Offspring size | Newborn mass = 0.5 × 2^(−(255 − g) ÷ 32) × adult mass. `FF` = 50% (splitting in two), `E0` ≈ 26%, `C0` ≈ 13%, `80` ≈ 3%, `00` ≈ 0.2%. Never smaller than radius 0.5, so the smallest organisms have at most two young at a time |
 | R1 | Brood size | 1 + (g ÷ 32, rounded down): 1 to 8 offspring at a time |
 | R2 | Patience | Breeds once reserves are at least (30 + 70 f)% full |
 
@@ -340,10 +340,10 @@ Fifteen kinds of part. *Length* is in body radii, from size `00` to size `FF`. *
 | 6 Tail fluke | Powerful swimming away from where it points. Best on large bodies. | 0.35–1.15 | 0.10 | 0.15 | 0.03 |
 | 7 Leg | Walks on rock and rows through water, both across its axis; grips against currents | 0.5–1.8 | 0.08 | 0.12 | 0.10 |
 | 8 Holdfast | Anchors to rock (16 × the nutrient uptake there) or to a much bigger organism; makes it hard to swallow while attached | 0.3–1.3 | 0.06 | 0.05 | 0.15 |
-| 9 Stalk | Raises what grows on its tip: those parts work 30% better. Almost free. | 0.4–2.0 | 0.01 | 0.002 | 0.005 |
+| 9 Stalk | Raises what grows on its tip: eyes, antennae and fronds there work 30% better. Almost free. | 0.4–2.0 | 0.01 | 0.002 | 0.005 |
 | A Eye | Widens sight all round: light, organisms, carcasses | 0.16–0.6 | 0.02 | 0.08 | 0.01 |
 | B Antenna | Widens smell all round: chemicals, temperature | 0.5–2.7 | 0.02 | 0.08 | 0.03 |
-| C Lure | Glows. Organisms drawn to light swim toward it. | 0.5–2.1 | 0.03 | 0.12 | 0.05 |
+| C Lure | Passes for a small creature the size of its bulb. Organisms drawn to smaller ones swim toward it. | 0.5–2.1 | 0.03 | 0.12 | 0.05 |
 | D Spine | Hurts attackers on the side it faces | 0.2–1.0 | 0.04 | 0.06 | 0.08 |
 | E Jaw | Bite strength. Works best facing forward. | 0.25–0.85 | 0.06 | 0.10 | 0.04 |
 | F Shell plate | Armor on the side it faces; insulation. Heavy. | 0.08–0.33 | 0.12 | 0.12 | 0.10 |
@@ -354,7 +354,7 @@ Part upkeep is multiplied by 1.5 before it is added to U. For example, a pair of
 
 ## What parts add up to
 
-When an organism is born, its parts are laid out on its body and summed into a few numbers. These do not change during its life. Most of them (armor, spikes, jaws, lure brightness, grip and the two sense bonuses) grow with diminishing returns, 1 − e^(−x): the first part helps most.
+When an organism is born, its parts are laid out on its body and summed into a few numbers. These do not change during its life. Most of them (armor, spikes, jaws, grip and the two sense bonuses) grow with diminishing returns, 1 − e^(−x): the first part helps most.
 
 ### Swimming
 
@@ -395,6 +395,8 @@ Only organisms with legs, tentacles or holdfasts check whether they touch rock (
 - **Grip** (legs, tentacles, holdfasts) resists the current and buoyancy while touching rock.
 - **Holdfasts** anchor the organism when it touches rock and isn't swimming off (throttle under 30%). An anchored organism does not move at all. Its offspring settle beside it, which builds reefs and kelp-like forests.
 - **Latching on.** A holdfast also holds on to a much bigger organism: one the holder touches whose radius is at least 6.7 times its own (`latch_max_radius`, 15% of its radius). It sits on the outside of that body, holdfast inward, and is carried wherever it goes. It lets go when it swims off, when it outgrows the limit, or when the bigger organism dies. It draws no extra nutrients there: only rock gives those.
+- **Room to hold on.** Those holding on to the same body can overlap by at most 20% of the smaller one's width (`latch_overlap`). Beyond that, the smaller lets go.
+- **Being pulled off.** A tentacle pulls off what holds on to its own body or to its prey, after about a second of steady pulling (`latch_pull_time`; longer for a weak tentacle, shorter for a weak holdfast). A hunter then eats it. Anything else pushes it away. It can't hold on to a body again for 3 seconds. A hunter without tentacles doesn't go after what holds on to its own body, unless it's in reach of its mouth.
 - **Hard to swallow.** While attached, to rock or to an organism, it is 3 times harder to swallow whole. Bites hurt it as usual.
 
 ### Sensing
@@ -403,7 +405,7 @@ An organism has two senses. Each reaches the same distance in every direction.
 
 | Sense | Detects | Widened by |
 |---|---|---|
-| Sight | Light (including lures), other organisms, carcasses | Eyes |
+| Sight | Light, other organisms (and lures that pass for them), carcasses | Eyes |
 | Smell | Minerals, oxygen, marine snow, temperature | Antennae |
 
 Without any organs, both reach 4 body radii. Each eye adds to sight only, and each antenna to smell only, up to +16 body radii; a pair of full-size ones gives most of it. Parts on a stalk count 30% more. Each radius is capped at 1,200 units.
@@ -529,7 +531,7 @@ A hunter attacks organisms of other species that touch it in front of its **mout
 
 ![The mouth, the body, and a tentacle's grasp.](figures/diagram-reach.svg)
 
-- **Engulfing.** Prey with a radius up to 60% of the hunter's is swallowed whole. The chance per second is 1 × hunting capability, reduced by the prey's armor on the side it is attacked from, and to a third if the prey is holding on with a holdfast. Holding onto rock (`anchor_engulf_resist`) and onto a bigger organism (`latch_engulf_resist`) have a rule each, both 3 by default.
+- **Engulfing.** Prey with a radius up to 60% of the hunter's is swallowed whole. The chance per second is 1 × hunting capability for the largest prey it can swallow, and rises with the square of how much smaller the prey is (4 × at half that radius, 25 × at a fifth), so small prey pours in, up to one each tick. (Rule: `engulf_size_power`; 0 makes every size take as long.) It is reduced by the prey's armor on the side it is attacked from, and to a third if the prey is holding on with a holdfast. Holding onto rock (`anchor_engulf_resist`) and onto a bigger organism (`latch_engulf_resist`) have a rule each, both 3 by default.
 - **Biting.** Larger prey is bitten. The hunter tears off 0.3 × hunting × (0.2 + 1.8 × jaws) × radius² of the prey's mass per second, reduced by the prey's armor on that side. Bitten prey loses mass and HP and has to regrow. A small tear shows where it's bitten, bigger the worse it's hurt, and closes when it's left alone.
 - **Spines.** The prey's spines on the attacked side hurt the hunter in proportion to what it eats.
 - **Digestion.** The hunter gains 80% × (0.4 + 0.6 × hunting) of the prey's energy (1 per unit of mass, plus its reserves) and all of its nutrients. What it can't store becomes detritus and excreted nutrients.
@@ -542,18 +544,18 @@ Shell armor blocks up to 99% of an attack at full strength.
 
 ## Tentacles
 
-Tentacles don't eat. Each tentacle grabs one thing (prey or a carcass) within its own length of its base and drags it toward the mouth at 10 × pull × √radius units per second. If the target is beside or behind the body, it is dragged around to the front, where it can be eaten. If the target is heavier than the hunter, the hunter is pulled to it instead; an anchored hunter never moves. A tentacle keeps hold of its catch while it stays in reach. A hunter with eight tentacles can hold eight things at once.
+Tentacles don't eat. Each tentacle grabs one thing (prey or a carcass) within its own length of its base and drags it toward the mouth at 10 × pull × √radius units per second. If the target is beside or behind the body, it is dragged around to the front, where it can be eaten. If the target is heavier than the hunter, the hunter is pulled to it instead; an anchored hunter never moves. A tentacle keeps hold of its catch while it stays in reach: the catch is carried along as the hunter swims and turns, though strong swimmers can pull free. The hunter doesn't chase small food it already holds, and goes after other food meanwhile. A hunter with eight tentacles can hold eight things at once.
 
 ## Living inside a host
 
 Something swallowed whole can survive inside its hunter and live on in there, helping it, harming it, or anything between. All four symbiosis genes start at `00`, which means none of this happens: it has to evolve.
 
-- **Getting in.** A swallowed prey survives with a chance of 15% × Resist digestion (S0) × (1 − the hunter's Digest gene, S3), but only if its radius is at most 60% of the hunter's (as for being swallowed whole at all) and the hunter has room for it. A host holds at most 4 organisms, weighing at most 35% of its own mass in all, so a single one can be up to 59% of its radius. Anything there's no room for is always digested, and so is anything swallowed by its own species. A hunter gains nothing from prey that survives.
-- **Inside.** It is still an organism of its own species (it counts in the species list and the family tree), drawn faintly inside its host, tinted by the host's colour, as if seen through its body. Around it you can see how it's treating its host right now: one that helps glows warm gold, with specks drifting out of it into the host; one that harms leaves a dark bruise around itself, with crimson threads reaching into the host and specks drawn in. The bigger the effect for the host, the stronger the sign (a sharing alga dims at night, when it makes little). It photosynthesizes by the light where its host is, dimmed by the host's body: a pale host with no pigment of its own lets most of the light through, a green one very little. It takes minerals for chemosynthesis from the water around the host. It can't hunt, scavenge or move. It fixes nitrogen as it would living free (if it has N-fixation), takes whatever nutrients it still lacks from its host's store, and pays its own upkeep, heals, grows and ages as usual. It can't grow past 60% of its host's radius or the room left inside, though: one whose adult size is bigger never grows up inside, so it can't breed there.
+- **Getting in.** A swallowed prey survives with a chance of 15% × Resist digestion (S0) × (1 − the hunter's Digest gene, S3), but only if its body is at most 60% as long as the hunter's is wide (`max_radius`) and the hunter has room for it. Only the bodies count, not their parts. So a long or segmented organism has to be smaller to live inside another, and a thin host can only hold smaller ones. A host holds at most 4 organisms, weighing at most 35% of its own mass in all, so a single one can be up to 59% of its radius, if its shape allows. Anything there's no room for is always digested, and so is anything swallowed by its own species. A hunter gains nothing from prey that survives.
+- **Inside.** It is still an organism of its own species (it counts in the species list and the family tree), drawn faintly inside its host, tinted by the host's colour, as if seen through its body. Around it you can see how it's treating its host right now: one that helps glows warm gold, with specks drifting out of it into the host; one that harms leaves a dark bruise around itself, with crimson threads reaching into the host and specks drawn in. The bigger the effect for the host, the stronger the sign (a sharing alga dims at night, when it makes little). It photosynthesizes by the light where its host is, dimmed by the host's body: a pale host with no pigment of its own lets most of the light through, a green one very little. It takes minerals for chemosynthesis from the water around the host. It can't hunt, scavenge or move. It fixes nitrogen as it would living free (if it has N-fixation), takes whatever nutrients it still lacks from its host's store, and pays its own upkeep, heals, grows and ages as usual. It can't grow longer than 60% of its host's width or past the room left inside, though: one whose adult size is bigger bursts out to grow up (below), so it can't breed there.
 - **Share and take.** It gives its host Share (S1) of everything it makes and of the nitrogen it fixes, and draws up to 2 × Take (S2) × its own basal metabolism per second from its host's reserves. A sharing nitrogen fixer feeds its host nutrients, as cyanobacteria living inside some diatoms do. The inspector shows the energy and nutrients going each way.
 - **Digestion.** A host digests each organism inside it with a chance of 5% × Digest (S3) × (1 − its Resist digestion) per second, and gains its energy and nutrients. One that dies inside of anything else is absorbed the same way.
 - **Handed down.** When a host buds, each organism inside it goes with one of the offspring or stays, at random. It only goes with an offspring big enough to hold it.
-- **Bursting out.** An organism ready to breed inside its host buds there while there's room. When there isn't, its offspring burst out into the water, wounding the host by 0.75 × their mass ÷ the host's mass of its HP. A host can die of it (*disease*). You can see it happen: the newborn pushes the host's wall out from inside until it tears, slips out in a spurt of the host's fluid, and the wall heals behind it.
+- **Bursting out.** An organism ready to breed inside its host buds there while there's room. When there isn't, its offspring burst out into the water, wounding the host by 0.75 × their mass ÷ the host's mass of its HP. One that has had no room to grow for 10 seconds (`burst_delay`) bursts out itself in the same way, and grows on outside. A host can die of it (*disease*). You can see it happen: the newborn pushes the host's wall out from inside until it tears, slips out in a spurt of the host's fluid, and the wall heals behind it.
 - **Escaping.** When its host dies, it gets out into the water and lives free again. If the host was swallowed whole, it gets a chance to survive inside the new hunter instead (unless that is its own species).
 
 ![Pale hosts carrying others inside: one alga helping a little, four algae helping more (gold), a parasite harming its host (dark bruise and crimson threads), and algae with a parasite. A green host's own pigment shades what it carries.](figures/strip-symbiosis.png)
@@ -579,12 +581,13 @@ Anything beyond the store is excreted into the water.
 Organisms that can swim or walk steer by their **drives**, the signed genes N0–N8. Every 2 ticks, each drive turns what the organism senses into a pull toward or away from something. The pulls add up to a heading and a throttle.
 
 - **Fields** (light, warmth, minerals, carrion, oxygen): the organism compares the field across its sight radius (light) or smell radius (the others) and pulls toward the better side, or away from it if the drive is negative.
-- **Organisms** (smaller, larger, kin): smaller organisms of other species pull toward the nearest one; larger organisms of other species and members of its own species pull by how close they are. Organisms and carcasses are noticed within its sight radius. An organism picks out individuals only if they are at least 1/8 of its own size, so a giant ignores single microbes and follows dense food fields instead.
+- **Organisms** (smaller, larger, kin): smaller organisms of other species pull toward the one its mouth can get to soonest; larger organisms of other species and members of its own species pull by how close they are. Organisms and carcasses are noticed within its sight radius. An organism picks out individuals only if they are at least 1/8 of its own size, so a giant ignores single microbes and follows dense food fields instead.
+- **Giving up**: an organism swims on as it turns, so what lies inside its turning circle, or beside a long body, may never reach its mouth. It prefers food it can reach. If it stays right by its target without a bite for about the time it takes to turn right round (3 to 20 seconds), it gives up and swims straight on for 2 to 12 seconds, going only for food that lies ahead. The front of a long hunter is solid to smaller prey of other species: they slide off its sides or stay in front of its mouth. Food that still ends up against its neck would only be carried along, so it veers off to shake it loose. All this applies to carcasses and lures too.
 - **Crowding**: bodies within 3 body radii, felt by touch, pull toward them (clumping) or push away (spacing out).
 - **Hunger**: the food drives (light, minerals, carrion, smaller) are scaled by hunger, from 0.3× when reserves are full to 1.7× when empty.
 - **Restlessness**: when no pull is strong enough, an organism with Restlessness (N9) cruises at up to 60% throttle and turns at random now and then.
 
-Lures count as light, so an organism with a positive light drive swims toward them.
+**Lures** fool others, as an anglerfish's does. To other species, a lure is a creature the size of its bulb, seen where the bulb is. To anything more than 1.25 times as big as the bulb it is something smaller, so those that hunt swim up to it, and to the mouth behind it. Anything over 8 times as big doesn't notice it, so a bigger lure draws bigger prey. To those the bulb dwarfs, it is something larger. The body behind it can still be seen, so prey that flees larger creatures is harder to fool. So is prey that stops at a long lure, out of reach of the mouth. An organism's own species is never fooled.
 
 | Drives | Result |
 |---|---|
@@ -605,7 +608,7 @@ There is no drive to swim up or down. Bodies rise or sink by buoyancy, and the l
 - **Throttle** scales speed: top speed × throttle in the chosen direction.
 - **Small bodies stop instantly**; large ones coast.
 - **Buoyancy** gives a vertical drift of buoyancy × 3 × √radius units per second.
-- **Brownian jitter** shakes only tiny organisms (8 ÷ radius). In a crowd, with more than 6 others right by it, there is none.
+- **Brownian jitter** shakes only tiny organisms (8 ÷ radius, but no stronger below radius 2). In a crowd, with more than 6 others right by it, there is none.
 - **Currents** carry every organism that isn't anchored, reduced by its grip while touching rock.
 - **Collisions**: overlapping organisms push each other apart, the lighter one more, and organisms in a crowd don't press into each other, so it spreads out instead of piling up and drifts with the water like a raft. Rock is solid.
 
@@ -729,16 +732,25 @@ Clicking an organism opens the inspector and follows it. Clicking a carcass show
 
 - **Dials**: energy (a bolt), health (a heart), growth (a sprout: its mass, of its adult mass), age (an hourglass: of its lifespan, in hours, days or years) and nutrients (a molecule). Under each is how much it has, of the most it can have. Hover one for its name and percentage.
 - **How it is faring**: a bar for the energy it gains less what it spends, filling to the right when it is thriving and to the left when it is stressed, and beside it how many offspring it has had. The rate is given in energy per second and as a percentage of a full store per hour of the world's day, which is how far the energy dial will move. Hover the bar for how long its energy will last, or take to fill up.
+- **Diet**: how well it lives off each kind of food, from sunlight to prey. Hover it for any parts that help it feed.
 - **Desires**: a wheel of its nine drives (see *Drives*). A mint bar is something it is drawn to, a coral one something it keeps away from, and the longer the bar, the stronger the drive. Drives under 10% are drawn but not named. One that can't move has no wheel, since its desires do nothing. In the corner is how restless it is.
-- **Diet**: how well it lives off each kind of food, and any parts that help it feed.
-- **Moves, Senses, Defences, Breeds**: four small cards, each a drawing with its numbers. The drawings show the body facing up: how fast it goes each way; how far it sees (blue) and smells (orange, dashed); the shell and spines on each side, and any poison; and its brood, with the young drawn to scale. Hover a card for more.
-- **Tiles**: breathing, company (its host, or what lives inside it), body and genes. Each gives the gist; click it to unfold the detail, and again to fold it. Breathing turns red when it is suffocating.
+- **Modifiers** (if it has any): a card for each, saying what sets it off, what it does then and what it does otherwise, with ON or off at the end (or a percentage while it is coming on; *idle* if it makes no difference to this body). Gold marks whatever they change: a card lights up gold while it is on; on the wheel a gold diamond marks a drive that a modifier changes (filled while it is on), and a gold line across the bar where the drive would be without it; under *Body*, a part that one changes has a gold edge.
+- **Body, Abilities, Surroundings, Relations, Genome**: five rows that each say the gist; click one to unfold it into small cards, and again to fold it. Folded, *Abilities* shows its speed (arrows), how far it sees (an eye) and smells (wafts), how poisonous it is (a drop, dim if it isn't), and any shell (a shield) and spines. *Relations* shows it beside one of its young, to scale, how many it has at a time, and whoever it lives with, with the energy it gains or loses by it. Hover either for the same in words. *Surroundings* turns red (or gets a red dot, unfolded) when the organism is suffocating, being poisoned, or in water too warm or too cold for it.
+- **The small cards** (in those rows): each is a drawing with its numbers. *Abilities* has Moves, Senses, Defences and Toughness; *Surroundings* has Climate and Water; *Relations* has Breeds and Company. The drawings show the body facing up: how fast it goes each way; how far it sees (blue) and smells (orange, dashed); the shell and spines on each side, and any poison; and its brood, with the young drawn to scale. *Chemistry* (under *Surroundings*) has a gauge for each gene of chromosome G, and *Symbiosis* (under *Relations*) for each of chromosome S, even those at nothing. Hover a card or a gauge for more.
+- **Parts** (under *Body*): a tile for each part, with a sketch of it, how many there are (×2), a small body with dots where they grow, and a mint bar for its size. The violet bar is how far it has evolved toward another kind of part, pictured at its end; that picture is faint if it could become that but hasn't begun. Hover for the details in words.
+- **Genome**: folded, it shows how many of its genes mutated (an orange arrow) and, as a violet bar, how far it has drifted from the founder of its species toward being a new one. Young that pass 100% are a new species; a big new kind of part or a change of diet makes one at once, whatever the bar says. Unfolded, it pictures the genome (below), and *Copy* copies it as text.
 
-Under *Company*, a host and its guests are listed with the energy they give or take, and clicking one selects it. Under *Genes* is every gene with its value and meaning. The Parts chromosome opens to one line per part slot, saying what the slot grows ("Pair of fins on segment 2"); open a slot to see its four genes.
+Under *Relations*, a host and its guests are listed with the energy they give or take, and clicking one selects it.
 
-"Record in Field Notebook" sketches the organism under its species in the field notebook (key N).
+*Genome* draws the chromosomes as they look under a microscope: each is a pair of banded rods (two identical copies), marked with its letter, and each band is a gene, in order from the top. Most bands run from violet (low) to yellow (high). The drives on chromosome N are coral for away, mint for toward and grey for neither. An orange arrow marks a gene that mutated. Each part and each modifier has a chromosome of its own, P1 to P8 and M1 to M3, with its genes numbered within it, as P1.0 to P1.3; a part's stands over a picture of what it grows. Empty slots are left out, as their genes do nothing. Point at a band for its gene, value and meaning.
 
-![The inspector: dials for its vitals, the wheel of its desires, its diet, the four small cards, and the tiles, which unfold when clicked.](figures/shot-inspector.png)
+"Record" sketches the organism under its species in the field notebook (key N), up to four to a species.
+
+"Nickname" gives its species a name of your own (a variant's goes to the named species it came from). The nickname then shows wherever the species does, beside its scientific name where there is room. Clear it to go back to the scientific name.
+
+In the notebook, click a species' name to nickname it there. Point at its entry and click *add a note* to write a note under its name, of up to 240 characters; click the note to change it. Enter, Escape or clicking elsewhere finishes. Nicknames and notes are saved with the world. Tearing out an entry loses its note, but the species keeps its nickname.
+
+![The inspector: dials for its vitals, the wheel of its desires, its diet, and the small cards.](figures/shot-inspector.png)
 
 Right-clicking the water opens the water inspector for that spot: light, temperature and the amount of every substance.
 
@@ -782,7 +794,7 @@ Almost every number the world runs on is a *rule*: how much light there is and h
 
 ## The pause menu
 
-Esc pauses the world and opens a menu: save, load another world, start a new one, change the rules, help, volume, the main menu, and quit. Esc again, *Resume*, or a click outside the menu goes back, at the speed the world was running. If the world was already paused, it stays paused.
+Esc pauses the world and opens a menu: save, load another world, start a new one, change the rules, help, volume, UI size, the main menu, and quit. Esc again, *Resume*, or a click outside the menu goes back, at the speed the world was running. If the world was already paused, it stays paused.
 
 *Save* writes the quicksave, as F5 does. *Load*, *New world* and *Main menu* first save the world as the autosave. There is one quicksave and one autosave, each with the copy before it kept, so another world's saves replace them.
 
@@ -799,6 +811,7 @@ Esc pauses the world and opens a menu: save, load another world, start a new one
 | Esc | Pause and open the pause menu, or close it (see above) |
 | 1–7, + and − | Speed, from ½× to 64× |
 | Tab | Hide the interface |
+| Ctrl with + or − | Interface size, from 50% to 200% (Ctrl+0 for 100%). Also a slider, *UI size*, in the settings menu and the pause menu. It stops at the largest size the window has room for |
 | C | Automatic camera (see above) |
 | L | Species list |
 | G | Charts and family tree |

@@ -460,17 +460,19 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
     let traits = evo_core::Traits::decode(&base, &config);
     let y = y_of(first_row + 2);
     for col in 0..COLUMNS {
-        // One bursting open, then the four ways they do, then two partly eaten.
+        // One bursting open, then the four ways they do, then one partly eaten
+        // and one fading away.
         let (secs, kind, left) = match col {
             0..3 => (CORPSE_BURST * [0.0, 0.35, 0.6][col], 0, 1.0),
             3..7 => (5.0, col as u32 - 3, 1.0),
-            _ => (5.0, col as u32 - 6, [0.6, 0.3][col - 7]),
+            _ => (5.0, col as u32 - 6, [0.6, 0.15][col - 7]),
         };
         let pos = glam::Vec2::new(LEFT + col as f32 * SPACING, y);
         let value = traits.full_mass * 2.0;
         world.carcasses.push(evo_core::organism::Carcass {
             part_sizes: None,
             pos,
+            prev_pos: pos,
             vel: glam::Vec2::ZERO,
             energy: value * left,
             radius: traits.full_radius,
@@ -570,6 +572,7 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
             world.carcasses.push(evo_core::organism::Carcass {
                 part_sizes: None,
                 pos,
+                prev_pos: pos,
                 vel: glam::Vec2::ZERO,
                 energy: value * 0.7,
                 radius: traits.full_radius,
@@ -636,6 +639,7 @@ fn animation_rows(world: &mut World, first_row: usize, id: &mut u64) {
                 since: ago(closing * GRASP_TIME),
                 tick: now,
                 organism: Some(*id),
+                spot: None,
             };
             let mut p = Organism::new(
                 *id,

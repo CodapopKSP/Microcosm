@@ -344,9 +344,8 @@ fn diagnostics(world: &World) {
         aerobic += o.chem.aerobic_share;
         shortfall += o.chem.shortfall;
         parts += o.traits.part_count as f32;
-        photo_o2 += o.chem.oxygen.max(0.0);
+        photo_o2 += o.chem.oxygen.max(0.0) / o.update_secs(&world.config);
     }
-    let dt = world.config.time.dt;
     let chemistry = |f: &evo_core::field::Field, rows: std::ops::Range<usize>| {
         let (mut sum, mut n) = (0.0f64, 0u32);
         // (The rows are the chemistry grid's; the detritus grid can be finer.)
@@ -385,7 +384,7 @@ fn diagnostics(world: &World) {
         chemistry(&env.toxin, 0..ny),
         env.atmosphere.oxygen,
         env.atmosphere.co2,
-        photo_o2 / dt,
+        photo_o2,
     );
     println!(
         "          gain {:.4}/s cost {:.4}/s reserves {:.0}% adult {:.0}% depth {:.0} age {:.0}% light {:.4} (sun {:.4}) minerals {:.0} detritus {:.0}",

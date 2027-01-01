@@ -1,17 +1,20 @@
 //! Organism inspector: a card beside the toolbar with the organism's name and actions, and what
-//! it is and does (`inspector/dashboard.rs`): dials, drives, diet, and tiles that unfold.
+//! it is and does (`inspector/dashboard.rs`): dials, drives, diet, and the rest below.
 
+mod anatomy;
 mod cards;
 mod dashboard;
+mod karyotype;
+mod lower;
 
 use dashboard::CORAL;
-pub use dashboard::Topic;
+pub use lower::Lower;
 
 use bevy_egui::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, vec2};
-use evo_core::genome::{CHROMOSOMES, gene_code, gene_info};
-use evo_core::parts::{self, BodyShape};
+use evo_core::genome::gene_info;
 use evo_core::organism::Carcass;
-use evo_core::traits::{describe_gene, describe_slot};
+use evo_core::species::MAX_NICKNAME;
+use evo_core::traits::describe_gene;
 use evo_core::{Organism, World};
 
 use super::hud::{self, ACCENT, CARD_FILL, MUTED, TEXT, round_button};
@@ -22,6 +25,8 @@ use crate::sim::Selection;
 pub const WIDTH: f32 = 380.0;
 
 const MUTATED: Color32 = Color32::from_rgb(255, 170, 60);
+/// Its modifiers, and whatever they change.
+const MODIFIER: Color32 = Color32::from_rgb(250, 222, 120);
 const TRACK: Color32 = Color32::from_rgba_premultiplied(14, 16, 18, 18);
 const DANGER: Color32 = Color32::from_rgb(235, 105, 95);
 
@@ -31,6 +36,8 @@ pub enum Action {
     Record,
     /// It's already in the notebook: open it there.
     OpenNotebook,
+    /// Nickname a species (empty: none).
+    Nickname(u32, String),
 }
 
 // ---- Icons ----
@@ -66,9 +73,20 @@ fn icon_highlight(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     }
 }
 
+/// A name tag on a string: nickname the species.
+fn icon_tag(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let at = |x: f32, y: f32| c + vec2(x, y) * s;
+    p.add(egui::Shape::closed_line(
+        vec![at(-0.9, 0.0), at(-0.4, -0.6), at(0.9, -0.6), at(0.9, 0.6), at(-0.4, 0.6)],
+        stroke,
+    ));
+    p.circle_filled(at(-0.35, 0.0), s * 0.16, color);
+}
+
 // ---- Widgets ----
 
-/// A rounded button with an icon and a label, lit when `on`.
+/// A rounded button with an icon and a label (if it has one), lit when `on`.
 fn pill(
     ui: &mut egui::Ui,
     text: &str,
@@ -81,7 +99,7 @@ fn pill(
         .layout_no_wrap(text.to_string(), font.clone(), TEXT)
         .size()
         .x;
-    let (rect, response) = ui.allocate_exact_size(vec2(width + 38.0, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(if text.is_empty() { 32.0 } else { width + 38.0 }, 28.0), Sense::click());
     crate::ui_sfx::hover_sound(&response);
     let hovered = response.hovered();
     let fill = if on {
@@ -202,23 +220,6 @@ fn meter(ui: &mut egui::Ui, label: &str, fraction: f32, value: &str, color: Colo
     );
 }
 
-/// Pairs of (label, value) in two columns.
-fn stats(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]) {
-    egui::Grid::new(id)
-        .num_columns(4)
-        .spacing([10.0, 3.0])
-        .min_col_width(40.0)
-        .show(ui, |ui| {
-            for pair in rows.chunks(2) {
-                for (label, value) in pair {
-                    ui.label(RichText::new(*label).size(12.5).color(MUTED));
-                    ui.label(RichText::new(value).size(12.5));
-                }
-                ui.end_row();
-            }
-        });
-}
-
 /// A bulleted line.
 fn bullet(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) {
     ui.horizontal_wrapped(|ui| {
@@ -230,14 +231,14 @@ fn bullet(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) {
 
 // ---- The card ----
 
-/// Show the inspector for organism `id` inside `rect`, with the tile `open` unfolded.
+/// Show the inspector for organism `id` inside `rect`, its lower half as `lower` says.
 pub fn show(
     ctx: &egui::Context,
     rect: Rect,
     world: &World,
     id: u64,
     selection: &mut Selection,
-    open: &mut Option<Topic>,
+    lower: &mut Lower,
 ) -> Option<Action> {
     let mut action = None;
     egui::Area::new(egui::Id::new("inspector"))
@@ -264,7 +265,7 @@ pub fn show(
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.set_width(inner_w - 10.0);
-                        dashboard::show(ui, world, o, selection, open);
+                        dashboard::show(ui, world, o, selection, lower);
                         ui.add_space(4.0);
                     });
             });
@@ -288,7 +289,8 @@ pub fn show_carcass(
                 ui.style_mut().visuals.override_text_color = Some(TEXT);
                 ui.set_width(rect.width() - 24.0);
                 let title = species_title(world, c.species);
-                if title_row(ui, c.color, &title, "Carcass") {
+                let who = with_name(world, c.species, "Carcass".into());
+                if title_row(ui, c.color, &title, &who) {
                     selection.carcass = None;
                 }
                 ui.add_space(6.0);
@@ -334,6 +336,7 @@ fn header(
     selection: &mut Selection,
 ) -> Option<Action> {
     let who = format!("#{}  ·  generation {}", o.id, o.generation);
+    let who = with_name(world, o.species, who);
     if title_row(ui, o.traits.color, &species_title(world, o.species), &who) {
         selection.organism = None;
         selection.follow = false;
@@ -415,7 +418,7 @@ fn actions(
         }
         if let Some(s) = species {
             let on = selection.species == Some(s.id);
-            if pill(ui, "Highlight species", on, icon_highlight)
+            if pill(ui, "Species", on, icon_highlight)
                 .on_hover_text("Ring every member of its species on the map")
                 .clicked()
             {
@@ -444,18 +447,83 @@ fn actions(
                 Action::Record
             });
         }
+        let named = world.notebook_species(o.species);
+        let tip = format!("Give {} a nickname", world.species.name(named));
+        let naming = naming_id();
+        let open = ui.data(|d| d.get_temp::<Naming>(naming)).is_some_and(|n| n.species == named);
+        if pill(ui, "", open, icon_tag).on_hover_text(tip).clicked() {
+            ui.data_mut(|d| {
+                if open {
+                    d.remove::<Naming>(naming);
+                } else {
+                    d.insert_temp(naming, Naming { species: named, started: false });
+                }
+            });
+        }
     });
-    action
+    nickname_field(ui, world, o).or(action)
+}
+
+/// The species being nicknamed, and whether its text box has had the cursor yet.
+#[derive(Clone, Copy)]
+struct Naming {
+    species: u32,
+    started: bool,
+}
+
+/// The nickname's text box, and where its `Naming` is kept.
+fn naming_id() -> egui::Id {
+    egui::Id::new("nickname field")
+}
+
+/// A box to type its species' nickname in, if it was asked for. It closes when it's left.
+fn nickname_field(ui: &mut egui::Ui, world: &World, o: &Organism) -> Option<Action> {
+    let (id, species) = (naming_id(), world.notebook_species(o.species));
+    let naming = ui
+        .data(|d| d.get_temp::<Naming>(id))
+        .filter(|n| n.species == species)?;
+    // (The click that asked for it would count as one outside it: it opens once that's over.)
+    if !naming.started && ui.input(|i| i.pointer.any_released()) {
+        return None;
+    }
+    ui.add_space(6.0);
+    let mut text = world.species.nicknames.get(&species).cloned().unwrap_or_default();
+    let r = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .char_limit(MAX_NICKNAME)
+            .hint_text(format!("Nickname for {}", world.species.name(species)))
+            .desired_width(f32::INFINITY),
+    );
+    if !naming.started {
+        r.request_focus();
+        ui.data_mut(|d| d.insert_temp(id, Naming { started: true, ..naming }));
+    } else if !r.has_focus()
+        // (Clicking the button again closes it too.)
+        && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+    {
+        ui.data_mut(|d| d.remove::<Naming>(id));
+    }
+    r.changed().then_some(Action::Nickname(species, text))
+}
+
+/// `who`, after its species' scientific name if the title is a nickname.
+fn with_name(world: &World, species: u32, who: String) -> String {
+    let named = world.notebook_species(species);
+    match world.species.nickname(named) {
+        Some(_) => format!("{}\n{who}", world.species.name(named)),
+        None => who,
+    }
 }
 
 /// A species' name, or what it's a variant of.
 fn species_title(world: &World, species: u32) -> String {
     let named = world.species.get(species).map(|s| s.established).unwrap_or(false);
     if named {
-        world.species.name(species).to_string()
+        world.species.called(species).to_string()
     } else {
         match world.species.established_ancestor(species) {
-            Some(a) => format!("Variant of {}", world.species.name(a)),
+            Some(a) => format!("Variant of {}", world.species.called(a)),
             None => "Unnamed variant".into(),
         }
     }
@@ -613,40 +681,11 @@ pub(crate) fn body(ui: &mut egui::Ui, world: &World, o: &Organism) {
     ui.label(RichText::new(format!("{form} body{segments}, with {count}.")).size(12.5));
 
     section(ui, "Parts");
-    part_list(ui, o);
+    anatomy::tiles(ui, o, &[], 5.0);
 
     section(ui, "Abilities");
     for (_, line) in abilities(world, o) {
         bullet(ui, line, ACCENT.gamma_multiply(0.8));
-    }
-}
-
-/// Each kind of part on its body, in words.
-fn part_list(ui: &mut egui::Ui, o: &Organism) {
-    let shape = BodyShape::from_genome(&o.genome);
-    let list = parts::decode_body_parts(&o.genome, o.part_sizes.as_ref());
-    if list.is_empty() {
-        ui.label(
-            RichText::new("No body parts: it drifts, sensing only what's right around it.")
-                .size(12.5)
-                .color(MUTED),
-        );
-    }
-    for p in &list {
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(26.0, 18.0), Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(r, 5.0, Color32::from_rgba_unmultiplied(150, 240, 210, 28));
-            painter.text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                format!("P{}", p.slot + 1),
-                FontId::monospace(11.0),
-                ACCENT,
-            );
-            ui.add(egui::Label::new(RichText::new(parts::describe(p, &o.genome, &shape)).size(12.5)).wrap())
-                .on_hover_text(p.kind.role());
-        });
     }
 }
 
@@ -772,8 +811,11 @@ fn abilities(world: &World, o: &Organism) -> Vec<(For, String)> {
     if t.jaws > 0.01 {
         out.push((For::Feeding, format!("Bite ×{:.1}", 0.2 + 1.8 * t.jaws)));
     }
-    if t.lure > 0.01 {
-        out.push((For::Feeding, format!("Glowing lure ({:.0}%)", t.lure * 100.0)));
+    if let Some(bulb) = t.decoys.first() {
+        out.push((For::Feeding, format!(
+            "Lure looks like a creature of radius {:.1}",
+            bulb.z * o.radius
+        )));
     }
     let survive = world.config.symbiosis.survival * t.resist_digestion;
     if survive >= 0.01 {
@@ -788,262 +830,6 @@ fn abilities(world: &World, o: &Organism) -> Vec<(For, String)> {
     out
 }
 
-/// Breathing, what it trades with the water, and the water around it.
-fn chemistry(ui: &mut egui::Ui, world: &World, o: &Organism) {
-    let c = &o.chem;
-    let dt = world.config.time.dt;
-    section(ui, "Breathing");
-    let (text, color) = if c.shortfall > 0.01 {
-        (
-            format!(
-                "Suffocating: {:.0}% of its needs unmet (not enough oxygen)",
-                c.shortfall * 100.0
-            ),
-            DANGER,
-        )
-    } else if c.aerobic_share > 0.99 {
-        ("Breathing oxygen".into(), TEXT)
-    } else if c.aerobic_share < 0.01 {
-        ("Fermenting (no oxygen used)".into(), TEXT)
-    } else {
-        (
-            format!(
-                "Breathing {:.0}%, fermenting {:.0}%",
-                c.aerobic_share * 100.0,
-                (1.0 - c.aerobic_share) * 100.0
-            ),
-            TEXT,
-        )
-    };
-    ui.label(RichText::new(text).size(12.5).color(color));
-    meter(
-        ui,
-        "Oxygen",
-        c.aerobic_share,
-        &format!("{:.0}%", c.aerobic_share * 100.0),
-        Color32::from_rgb(120, 190, 240),
-    );
-    let poison_rate = c.poisoned / dt / o.max_hp().max(1e-6);
-    if poison_rate >= 0.0005 {
-        bullet(
-            ui,
-            format!("Poisoned: losing {:.1}% HP/s", poison_rate * 100.0),
-            DANGER,
-        );
-    }
-
-    section(ui, "Exchange with the water");
-    let rate = |amount: f32| amount / dt;
-    let mut rows: Vec<(&str, String)> = Vec::new();
-    let mut add = |label: &'static str, r: f32, out_word: &str, in_word: &str| {
-        if r.abs() >= 1e-5 {
-            rows.push((
-                label,
-                if r > 0.0 {
-                    format!("{out_word} {r:.3}/s")
-                } else {
-                    format!("{in_word} {:.3}/s", -r)
-                },
-            ));
-        }
-    };
-    add("O₂", rate(c.oxygen), "gives", "takes");
-    add("CO₂", rate(c.co2), "gives", "takes");
-    add("Minerals", rate(c.minerals), "gives", "takes");
-    add("Toxin", rate(c.toxin), "leaks", "takes");
-    add("Waste", rate(c.waste), "leaks", "takes");
-    if rows.is_empty() {
-        ui.label(RichText::new("Nothing right now.").size(12.5).color(MUTED));
-    } else {
-        egui::Grid::new("exchange")
-            .num_columns(2)
-            .spacing([14.0, 3.0])
-            .show(ui, |ui| {
-                for (label, value) in rows {
-                    ui.label(RichText::new(label).size(12.5).color(MUTED));
-                    ui.label(RichText::new(value).size(12.5));
-                    ui.end_row();
-                }
-            });
-    }
-
-    section(ui, "The water here");
-    let env = &world.env;
-    let i = env.oxygen.index_at(o.pos);
-    let mut rows = vec![
-        ("Oxygen", format!("{:.0}%", env.oxygen.data[i] * 100.0)),
-        ("CO₂", format!("{:.0}%", env.co2.data[i] * 100.0)),
-        ("Nutrients", format!("{:.2}", env.nutrients.data[i])),
-        ("Minerals", format!("{:.2}", env.minerals.data[i])),
-    ];
-    if env.toxin.data[i] > 0.001 {
-        rows.push(("Toxin", format!("{:.3}", env.toxin.data[i])));
-    }
-    stats(ui, "water_here", &rows);
-}
-
-fn genome(ui: &mut egui::Ui, world: &World, o: &Organism) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let mutated = o.mutations.count_ones();
-        if mutated > 0 {
-            let (r, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 4.0, MUTATED);
-            ui.label(
-                RichText::new(format!(
-                    "{mutated} gene{} mutated from its parent",
-                    if mutated == 1 { "" } else { "s" }
-                ))
-                .size(12.5)
-                .color(MUTATED),
-            );
-        } else {
-            ui.label(
-                RichText::new("Same genes as its parent")
-                    .size(12.5)
-                    .color(MUTED),
-            );
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if pill(ui, "Copy", false, |p, c, s, col| {
-                let r = Rect::from_center_size(c + vec2(1.5, 1.5), vec2(s * 1.3, s * 1.5));
-                p.rect_stroke(r, 2.0, Stroke::new(1.3, col), egui::StrokeKind::Middle);
-                let r2 = r.translate(vec2(-3.0, -3.0));
-                p.rect_filled(r2, 2.0, CARD_FILL);
-                p.rect_stroke(r2, 2.0, Stroke::new(1.3, col), egui::StrokeKind::Middle);
-            })
-            .on_hover_text("Copy the genome as text")
-            .clicked()
-            {
-                ui.ctx().copy_text(o.genome.to_string());
-            }
-        });
-    });
-
-    for c in &CHROMOSOMES {
-        let is_parts = c.letter == 'P';
-        // Part slots are several bytes each: group them, as the genome is written elsewhere.
-        let groups: Vec<String> = c
-            .range()
-            .collect::<Vec<_>>()
-            .chunks(if is_parts { parts::SLOT_BYTES } else { 1 })
-            .map(|k| {
-                k.iter()
-                    .map(|&i| format!("{:02X}", o.genome.0[i]))
-                    .collect::<String>()
-            })
-            .collect();
-        let any_mutated = c.range().any(|i| o.mutations & (1 << i) != 0);
-        let id = ui.make_persistent_id(("chromosome", c.letter));
-        let mut state =
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-        ui.add_space(4.0);
-        let width = ui.available_width();
-        // The bytes go at the end of the name's row when they fit there; otherwise on lines of
-        // their own below it, broken between groups.
-        let row_font = FontId::monospace(11.5);
-        let line_font = FontId::monospace(10.5);
-        let glyph = |font: &FontId| {
-            ui.painter()
-                .layout_no_wrap("0".into(), font.clone(), TEXT)
-                .size()
-                .x
-        };
-        let name_w = ui
-            .painter()
-            .layout_no_wrap(c.name.into(), FontId::proportional(13.0), TEXT)
-            .size()
-            .x;
-        let joined = groups.join(" ");
-        let row_room = width - (30.0 + name_w + 14.0 + 22.0);
-        let lines: Vec<String> = if joined.len() as f32 * glyph(&row_font) <= row_room {
-            Vec::new()
-        } else {
-            // As few lines as fit, with the groups shared evenly between them.
-            let per_line = (((width - 12.0) / glyph(&line_font)) as usize).max(8);
-            let group_len = groups[0].len() + 1;
-            let fit = ((per_line + 1) / group_len).max(1);
-            let rows = groups.len().div_ceil(fit);
-            groups
-                .chunks(groups.len().div_ceil(rows))
-                .map(|g| g.join(" "))
-                .collect()
-        };
-        let header = ui.horizontal(|ui| {
-            let height = 24.0 + 14.0 * lines.len() as f32;
-            let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-            let p = ui.painter();
-            let hovered = resp.hovered();
-            p.rect_filled(
-                r,
-                8.0,
-                Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 16 } else { 8 }),
-            );
-            let badge = Rect::from_min_size(r.min + vec2(4.0, 3.0), vec2(18.0, 18.0));
-            p.rect_filled(
-                badge,
-                5.0,
-                if any_mutated {
-                    MUTATED.gamma_multiply(0.35)
-                } else {
-                    Color32::from_rgba_unmultiplied(150, 240, 210, 35)
-                },
-            );
-            p.text(
-                badge.center(),
-                egui::Align2::CENTER_CENTER,
-                c.letter.to_string(),
-                FontId::monospace(12.0),
-                if any_mutated { MUTATED } else { ACCENT },
-            );
-            let row_y = badge.center().y;
-            p.text(
-                Pos2::new(badge.right() + 8.0, row_y),
-                egui::Align2::LEFT_CENTER,
-                c.name,
-                FontId::proportional(13.0),
-                TEXT,
-            );
-            let byte_color = if any_mutated { MUTATED } else { MUTED };
-            if lines.is_empty() {
-                p.text(
-                    Pos2::new(r.right() - 22.0, row_y),
-                    egui::Align2::RIGHT_CENTER,
-                    &joined,
-                    row_font.clone(),
-                    byte_color,
-                );
-            } else {
-                for (n, line) in lines.iter().enumerate() {
-                    p.text(
-                        Pos2::new(badge.left() + 2.0, row_y + 17.0 + 14.0 * n as f32),
-                        egui::Align2::LEFT_CENTER,
-                        line,
-                        line_font.clone(),
-                        byte_color,
-                    );
-                }
-            }
-            chevron(p, Pos2::new(r.right() - 10.0, row_y), state.is_open());
-            resp
-        });
-        crate::ui_sfx::silent(&header.inner);
-        if header.inner.clicked() {
-            state.toggle(ui);
-        }
-        state.show_body_unindented(ui, |ui| {
-            if is_parts {
-                part_slots(ui, world, o);
-            } else {
-                for i in c.range() {
-                    gene_row(ui, world, o, i, gene_info(i).name);
-                }
-            }
-            ui.add_space(2.0);
-        });
-    }
-}
-
 /// An open/closed chevron.
 fn chevron(p: &egui::Painter, c: Pos2, open: bool) {
     let pts = if open {
@@ -1054,123 +840,62 @@ fn chevron(p: &egui::Painter, c: Pos2, open: bool) {
     p.add(egui::Shape::line(pts, Stroke::new(1.5, MUTED)));
 }
 
-/// The part slots, each folded to a line saying what it grows ("Pair of fins on segment 2");
-/// opened, its genes.
-fn part_slots(ui: &mut egui::Ui, world: &World, o: &Organism) {
-    for slot in 0..parts::SLOTS {
-        let first = parts::slot_offset(slot);
-        let genes = first..first + parts::SLOT_BYTES;
-        let mutated = genes.clone().any(|i| o.mutations & (1 << i) != 0);
-        let summary = describe_slot(&o.genome, slot);
-        let id = ui.make_persistent_id(("part slot", slot));
-        let mut state =
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-        ui.add_space(3.0);
-        let color = if mutated {
-            MUTATED
-        } else if summary.is_some() {
-            TEXT
-        } else {
-            MUTED
-        };
-        let width = ui.available_width();
-        let text_x = 28.0 + ui.spacing().item_spacing.x;
-        let galley = ui.painter().layout(
-            summary.unwrap_or_else(|| "Empty".into()),
-            FontId::proportional(12.5),
-            color,
-            width - text_x - 22.0,
-        );
-        let height = galley.size().y.max(16.0) + 6.0;
-        let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-        let p = ui.painter();
-        if resp.hovered() {
-            p.rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(255, 255, 255, 10));
-        }
-        let first_line = r.top() + 3.0 + galley.rows.first().map_or(8.0, |row| row.height() * 0.5);
-        p.text(
-            Pos2::new(r.left(), first_line),
-            egui::Align2::LEFT_CENTER,
-            (slot + 1).to_string(),
-            FontId::monospace(11.0),
-            MUTED,
-        );
-        p.galley(Pos2::new(r.left() + text_x, r.top() + 3.0), galley, color);
-        chevron(p, Pos2::new(r.right() - 10.0, first_line), state.is_open());
-        crate::ui_sfx::silent(&resp);
-        if resp.clicked() {
-            state.toggle(ui);
-        }
-        state.show_body_unindented(ui, |ui| {
-            for i in genes {
-                // "Part 3 size" reads as just "Size" under its slot's line.
-                let name = gene_info(i).name;
-                let name = name.splitn(3, ' ').nth(2).unwrap_or(name);
-                let mut c = name.chars();
-                let name: String =
-                    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-                ui.indent(("part slot genes", slot), |ui| gene_row(ui, world, o, i, &name));
-            }
-            ui.add_space(2.0);
-        });
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// A gene on two lines: its code, name, a bar and its value; then what it means underneath
-/// (descriptions can be long, so they get the card's whole width).
-fn gene_row(ui: &mut egui::Ui, world: &World, o: &Organism, i: usize, name: &str) {
-    let info = gene_info(i);
-    let value = o.genome.0[i];
-    let mutated = o.mutations & (1 << i) != 0;
-    let color = if mutated { MUTATED } else { TEXT };
-    ui.add_space(3.0);
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [28.0, 16.0],
-            egui::Label::new(
-                RichText::new(gene_code(i))
-                    .monospace()
-                    .size(11.0)
-                    .color(MUTED),
-            ),
-        );
-        ui.label(RichText::new(name).size(12.5).color(color));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(format!("{value:02X}"))
-                    .monospace()
-                    .size(12.0)
-                    .color(color),
-            );
-            let (rect, _) = ui.allocate_exact_size(vec2(56.0, 6.0), Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(rect, 3.0, TRACK);
-            if info.signed() {
-                let mid = rect.center().x;
-                let v = o.genome.signed(i);
-                let x = mid + v * rect.width() * 0.5;
-                let r = Rect::from_min_max(
-                    egui::pos2(mid.min(x), rect.top()),
-                    egui::pos2(mid.max(x), rect.bottom()),
-                );
-                let c = if v >= 0.0 {
-                    Color32::from_rgb(110, 200, 130)
-                } else {
-                    DANGER
-                };
-                painter.rect_filled(r, 3.0, c);
-            } else {
-                let mut r = rect;
-                r.set_width(rect.width() * value as f32 / 255.0);
-                painter.rect_filled(r, 3.0, ACCENT.gamma_multiply(0.75));
+    #[test]
+    fn a_species_can_be_nicknamed() {
+        let mut config = evo_core::Config::default();
+        config.population.initial = 1;
+        let mut world = World::new(config);
+        let id = world.organisms[0].id;
+        let (ctx, mut selection) = (egui::Context::default(), Selection::default());
+        let mut frame = |world: &mut World, events: Vec<egui::Event>| {
+            let card = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, 700.0));
+            let input = egui::RawInput {
+                screen_rect: Some(card),
+                events,
+                ..Default::default()
+            };
+            let mut action = None;
+            let out = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                action = show(&ctx, card, world, id, &mut selection, &mut Lower::default()).or(action.take());
+            });
+            if let Some(Action::Nickname(species, name)) = action {
+                world.species.set_nickname(species, &name);
             }
-        });
-    });
-    let desc = describe_gene(i, &o.genome, &o.traits, &world.config);
-    ui.horizontal(|ui| {
-        // Lined up under the gene's name (after its code and the gap).
-        ui.add_space(28.0 + ui.spacing().item_spacing.x);
-        ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(MUTED)).wrap());
-    });
+            let mut at = None;
+            for s in out.shapes {
+                if let egui::Shape::Text(t) = s.shape
+                    && ["Record", "In notebook"].contains(&t.galley.text())
+                {
+                    // (The nickname's has no words: it's the next one along.)
+                    at = Some(t.visual_bounding_rect().right_center() + vec2(32.0, 0.0));
+                }
+            }
+            at
+        };
+        frame(&mut world, vec![]);
+        // (The card's first frame only measures it.)
+        let pos = frame(&mut world, vec![]).expect("the button");
+        let mut click = |world: &mut World, pos| {
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let modifiers = Default::default();
+                let press = egui::Event::PointerButton { pos, button, pressed, modifiers };
+                frame(world, vec![egui::Event::PointerMoved(pos), press]);
+            }
+            frame(world, vec![]);
+            for c in "Bob".chars() {
+                frame(world, vec![egui::Event::Text(c.to_string())]);
+            }
+        };
+        click(&mut world, pos);
+        assert_eq!(world.species.called(0), "Bob");
+        // Again closes the box: nothing more is typed.
+        click(&mut world, pos);
+        assert_eq!(world.species.called(0), "Bob");
+    }
 }

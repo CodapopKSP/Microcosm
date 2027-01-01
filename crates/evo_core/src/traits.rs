@@ -3,7 +3,7 @@
 //! Body parts (P chromosome) are laid out once here and summed into plain numbers
 //! (thrust, grip, sense radius, …), so the per-tick simulation never looks at parts.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -15,6 +15,9 @@ use crate::parts::{self, BodyShape, Instance, PartKind, PartSizes};
 pub const MOUTH_WIDTH: f32 = 0.85;
 /// Most tentacle grasps the simulation tracks (the widest ones win).
 pub const MAX_GRASPS: usize = 8;
+
+/// Most lures of one body that others notice (the biggest ones win).
+pub const MAX_LURES: usize = 6;
 
 /// A body-local circle where a part works: a tentacle's grasp around its base. In body radii
 /// (0,0 = body center, +x = forward).
@@ -67,6 +70,10 @@ pub struct TraitDetails {
     /// What each tentacle can grasp: a circle around its base. Each holds one thing at a time
     /// and pulls it toward the mouth with its own strength.
     pub grasps: [Zone; MAX_GRASPS],
+    /// The bulb of each lure, as (x, y, radius) in body radii: others take it for a creature of
+    /// that size. (Worked out again on loading.)
+    #[serde(skip)]
+    pub decoys: Vec<Vec3>,
     /// Symbiosis, 0..1 each: surviving being swallowed whole; living inside a host, the share
     /// of what it makes that it gives the host, and how hard it draws on the host's stores;
     /// as a host, how fast it digests what lives inside it.
@@ -183,7 +190,7 @@ pub struct Traits {
     pub light_span: f32,
     /// Surface that takes up nutrients, as a multiple of the body's (fronds).
     pub uptake_area: f32,
-    /// Glow of lures, 0..1.
+    /// How brightly its lures glow, 0..1 (only for show: what others go by is `decoys`).
     pub lure: f32,
     /// Cost of building body mass relative to a body without parts (parts weigh something).
     pub build_factor: f32,
@@ -369,6 +376,7 @@ struct PartSums {
     eye_count: u8,
     antenna_count: u8,
     lure: f32,
+    decoys: Vec<Vec3>,
     grasps: Vec<Zone>,
     filter: f32,
     fronds: f32,
@@ -462,7 +470,14 @@ fn sum_parts(instances: &[Instance], radius: f32, config: &Config) -> PartSums {
                 // Each widens its own sense all round.
                 PartKind::Eye => p.sight += s * raised,
                 PartKind::Antenna => p.smell += s * raised,
-                PartKind::Lure => p.lure += s * raised,
+                PartKind::Lure => {
+                    p.lure += s;
+                    // The bulb as it's drawn (`organism.wgsl`), growing in as an eye turns into
+                    // one. A small one fools less: nothing over 8 times its size notices it.
+                    let at = inst.base + Vec2::from_angle(inst.dir) * 0.8 * inst.length;
+                    let bulb = 0.5 * inst.width * (0.55 + 0.45 * size);
+                    p.decoys.push(at.extend(bulb * share * knack));
+                }
                 PartKind::Spine => {
                     for (k, v) in p.spines.iter_mut().enumerate() {
                         *v += side_weight(inst.dir, k) * s;
@@ -513,6 +528,8 @@ impl Traits {
                 .partial_cmp(&a.radius)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        p.decoys.sort_by(|a, b| b.z.total_cmp(&a.z));
+        p.decoys.truncate(MAX_LURES);
         let mut grasps = [Zone::default(); MAX_GRASPS];
         let grasp_count = p.grasps.len().min(MAX_GRASPS);
         grasps[..grasp_count].copy_from_slice(&p.grasps[..grasp_count]);
@@ -677,6 +694,7 @@ impl Traits {
                 eye_count: p.eye_count,
                 antenna_count: p.antenna_count,
                 grasps,
+                decoys: p.decoys,
                 resist_digestion: f(gene::RESIST_DIGESTION),
                 share: f(gene::SHARE),
                 take: f(gene::TAKE),

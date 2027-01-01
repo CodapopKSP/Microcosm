@@ -190,13 +190,24 @@ fn row(
         Pos2::new(r.left() + 38.0, r.top()),
         Pos2::new(r.right() - pop_w - 16.0, r.bottom()),
     );
-    p.with_clip_rect(name_rect).text(
+    let p = p.with_clip_rect(name_rect);
+    let written = p.text(
         Pos2::new(name_rect.left(), r.center().y - 1.0),
         egui::Align2::LEFT_CENTER,
-        &s.name,
+        world.species.called(s.id),
         FontId::proportional(13.0),
         if selected { ACCENT } else { TEXT },
     );
+    // After a nickname, its scientific name, as far as it fits.
+    if world.species.nickname(s.id).is_some() {
+        p.text(
+            Pos2::new(written.right() + 6.0, r.center().y - 0.5),
+            egui::Align2::LEFT_CENTER,
+            &s.name,
+            FontId::proportional(11.5),
+            MUTED,
+        );
+    }
 
     if response.clicked() {
         selection.species = if selected { None } else { Some(s.id) };
@@ -213,7 +224,7 @@ fn row(
         }
     }
     response.on_hover_ui(|ui| {
-        ui.label(RichText::new(&s.name).strong());
+        ui.label(RichText::new(world.species.full_name(s.id)).strong());
         ui.label(format!("{} · {}", DIET_NAMES[diet], s.population));
         let age = (world.tick - s.founded) as f32 * world.config.time.dt;
         ui.label(format!(
@@ -221,7 +232,7 @@ fn row(
             format_game_duration(age, &world.config.time)
         ));
         if let Some(parent) = s.parent {
-            ui.label(format!("Descended from {}", world.species.name(parent)));
+            ui.label(format!("Descended from {}", world.species.full_name(parent)));
         }
         ui.label(format!("Peak population {}", s.peak));
         ui.label(RichText::new(s.founder.to_string()).monospace().small());

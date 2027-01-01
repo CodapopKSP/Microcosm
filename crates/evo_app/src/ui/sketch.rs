@@ -31,6 +31,8 @@ pub struct Pencil<'a> {
     pub weight: f32,
     /// The colour the part being drawn is washed in (`limb` and `fill` use it).
     tint: Option<Color32>,
+    /// The body its parts are on, if any (shell plates bend to it).
+    on: Option<BodyShape>,
 }
 
 impl<'a> Pencil<'a> {
@@ -42,7 +44,19 @@ impl<'a> Pencil<'a> {
             scale: 1.0,
             weight: 1.0,
             tint: None,
+            on: None,
         }
+    }
+
+    /// How far back a shell plate's edges curve from its middle, in part lengths (as
+    /// `push_parts` in render/mod.rs works it out).
+    fn sag(&self, inst: &Instance) -> f32 {
+        let across = 0.5 * inst.width;
+        let back = match &self.on {
+            Some(body) if inst.attached_to.is_none() => body.sag(inst.base, inst.dir, across),
+            _ => 0.15 * across,
+        };
+        (back / inst.length.max(1e-6)).min(4.0)
     }
 
     fn to_screen(&self, p: Vec2) -> Pos2 {
@@ -150,6 +164,21 @@ impl<'a> Pencil<'a> {
             super::notebook::PAPER,
             Stroke::NONE,
         ));
+    }
+
+    /// Paper-coloured fill between two edges with as many points each, facing each other: for
+    /// shapes that aren't convex.
+    fn blank_between(&self, a: &[Vec2], b: &[Vec2]) {
+        let mut mesh = egui::Mesh::default();
+        for (&p, &q) in a.iter().zip(b) {
+            mesh.colored_vertex(self.to_screen(p), super::notebook::PAPER);
+            mesh.colored_vertex(self.to_screen(q), super::notebook::PAPER);
+        }
+        for i in 1..a.len().min(b.len()) as u32 {
+            mesh.add_triangle(2 * i - 2, 2 * i - 1, 2 * i);
+            mesh.add_triangle(2 * i - 1, 2 * i, 2 * i + 1);
+        }
+        self.painter.add(Shape::mesh(mesh));
     }
 
     /// Paper fill, then a wash in the part's colour, over a body-local polygon.
@@ -499,69 +528,122 @@ impl Body {
         vec2(x, q.y * self.shape.width_at(x))
     }
 
-    fn edge(&self, p: Vec2) -> f32 {
-        let q = self.norm(p);
-        1.0 + WOBBLE * (q.y.atan2(q.x) * 5.0 + self.phase).sin()
+    /// Distance to the smooth outline (1 = on it), and how wide the wobble is there against the
+    /// flanks' (as `body_outline` in the shader): beads run together in a soft waist.
+    fn field(&self, p: Vec2) -> (f32, f32) {
+        let b = &self.shape;
+        let ellipse = |p: Vec2, a: f32, w: f32| {
+            let d = vec2(p.x / a, p.y / w).length();
+            let slope = vec2(p.x / (a * a), p.y / (w * w)).length() / d.max(1e-3);
+            (d, (slope * a.min(w)).min(1.0))
+        };
+        if b.segments <= 1 {
+            return ellipse(p, b.half_length, b.width_at(p.x).max(1e-4));
+        }
+        let (mut near, mut second) = ((f32::MAX, 1.0), f32::MAX);
+        for k in 0..b.segments {
+            let (cx, half) = b.segment(k);
+            let a = half * parts::SEGMENT_OVERLAP;
+            let bead = ellipse(p - vec2(cx, 0.0), a, b.segment_width(k));
+            if bead.0 < near.0 {
+                second = near.0;
+                near = bead;
+            } else {
+                second = second.min(bead.0);
+            }
+        }
+        let blend = parts::WAIST_BLEND;
+        let h = (blend - (second - near.0)).max(0.0) / blend;
+        (near.0 - h * h * blend * 0.25, near.1)
     }
 
-    /// Distance to the outline (1 = on it), bead by bead for segmented bodies.
+    /// Distance to the outline (1 = on it), with its wobble.
     fn distance(&self, p: Vec2) -> f32 {
-        let b = &self.shape;
-        let d = if b.segments <= 1 {
-            self.norm(p).length()
-        } else {
-            (0..b.segments)
-                .map(|k| {
-                    let (cx, half) = b.segment(k);
-                    let a = half * parts::SEGMENT_OVERLAP;
-                    let w = b.segment_width(k);
-                    vec2((p.x - cx) / a, p.y / w).length()
-                })
-                .fold(f32::MAX, f32::min)
-        };
-        d / self.edge(p)
+        let (d, even) = self.field(p);
+        let q = self.norm(p);
+        d / (1.0 + WOBBLE * even * (q.y.atan2(q.x) * 5.0 + self.phase).sin())
     }
 
     fn inside(&self, p: Vec2) -> bool {
         self.distance(p) <= 1.0
     }
 
-    /// Outline(s): one for a single-segment body, one bead per segment otherwise.
-    fn outlines(&self) -> Vec<Vec<Vec2>> {
-        let b = &self.shape;
-        let n = 60;
-        if b.segments <= 1 {
-            let pts = (0..n)
-                .map(|i| {
-                    let th = i as f32 / n as f32 * TAU;
-                    let e = 1.0 + WOBBLE * (th * 5.0 + self.phase).sin();
-                    self.denorm(polar(th) * e)
-                })
-                .collect();
-            return vec![pts];
+    /// How far the body reaches above (`side` 1) or below (−1) its midline at `x`.
+    fn flank(&self, x: f32, side: f32) -> f32 {
+        let (mut lo, mut hi) = (0.0, self.shape.half_width * 1.4);
+        for _ in 0..18 {
+            let mid = 0.5 * (lo + hi);
+            if self.inside(vec2(x, mid * side)) { lo = mid } else { hi = mid }
         }
-        (0..b.segments)
+        lo
+    }
+
+    /// Its outline.
+    fn outline(&self) -> Vec<Vec2> {
+        // Where it ends, front and back.
+        let end = |side: f32| {
+            let (mut lo, mut hi) = (0.0, self.shape.nose().max(self.shape.half_length) * 1.2);
+            for _ in 0..18 {
+                let mid = 0.5 * (lo + hi);
+                if self.inside(vec2(mid * side, 0.0)) { lo = mid } else { hi = mid }
+            }
+            lo * side
+        };
+        let (front, back) = (end(1.0), end(-1.0));
+        // (Closer together at the ends, where it curves most.)
+        let n = 24 + 14 * self.shape.segments as usize;
+        let x = |i: usize| {
+            let u = 0.5 - 0.5 * (i as f32 / n as f32 * std::f32::consts::PI).cos();
+            front + (back - front) * u
+        };
+        let upper = (0..n).map(|i| vec2(x(i), if i == 0 { 0.0 } else { self.flank(x(i), 1.0) }));
+        let lower = (1..=n)
+            .rev()
+            .map(|i| vec2(x(i), if i == n { 0.0 } else { -self.flank(x(i), -1.0) }));
+        upper.chain(lower).collect()
+    }
+
+    /// The creases where its segments meet: each a short line across it.
+    fn creases(&self) -> Vec<Vec<Vec2>> {
+        let b = &self.shape;
+        (1..b.segments)
             .map(|k| {
                 let (cx, half) = b.segment(k);
-                let a = half * parts::SEGMENT_OVERLAP;
-                let w = b.segment_width(k);
-                (0..n)
-                    .map(|i| {
-                        let th = i as f32 / n as f32 * TAU;
-                        let p = vec2(cx + a * th.cos(), w * th.sin());
-                        let c = vec2(cx, 0.0);
-                        c + (p - c) * self.edge(p)
-                    })
+                let x = cx + half;
+                let (up, down) = (self.flank(x, 1.0), self.flank(x, -1.0));
+                samples(8)
+                    .map(|u| vec2(x + 0.05 * half * (u * TAU * 0.5).sin(), lerp(-down, up, u) * 0.96))
                     .collect()
             })
             .collect()
     }
 }
 
+/// Points at the edges of a part as drawn (body-local).
+fn reach(i: &Instance) -> [Vec2; 6] {
+    let (d, n) = (polar(i.dir), polar(i.dir).rot90());
+    let base = vec2(i.base.x, i.base.y);
+    // How far each kind reaches sideways (in part lengths) as drawn.
+    let w = i.width / i.length.max(1e-4) * 0.5;
+    let lat = match i.main_kind() {
+        PartKind::Tentacle => 0.4,
+        PartKind::Flagellum => 0.12,
+        PartKind::Fin => (w * 1.6).atan().sin() * 0.9 + 0.25,
+        PartKind::Fluke => w + 0.25,
+        PartKind::Antenna | PartKind::Lure => 0.3 + w,
+        PartKind::Leg => 0.45,
+        PartKind::Eye => 0.5,
+        PartKind::Jaw => 0.15 + w,
+        _ => w,
+    };
+    [(0.0, 0.0), (1.0, 0.0), (0.7, lat), (0.7, -lat), (1.0, lat * 0.6), (1.0, -lat * 0.6)]
+        .map(|(a, c)| base + d * i.length * a + n * i.length * c)
+}
+
 /// Body-local bounding box of the organism (body, mouth and parts).
 fn extent(body: &BodyShape, instances: &[Instance], t: &Traits) -> Rect {
     let snout = if t.scavenge > 0.35 && t.hunt < 0.3 {
-        body.half_length * (0.9 + 0.6 * smoothstep(0.35, 1.0, t.scavenge) + 0.3)
+        body.nose() + body.head_width() * (0.6 * smoothstep(0.35, 1.0, t.scavenge) + 0.3)
     } else {
         0.0
     };
@@ -572,33 +654,8 @@ fn extent(body: &BodyShape, instances: &[Instance], t: &Traits) -> Rect {
             body.half_width * 1.15,
         ),
     );
-    for i in instances {
-        let (d, n) = (polar(i.dir), polar(i.dir).rot90());
-        let base = vec2(i.base.x, i.base.y);
-        // How far each kind reaches sideways (in part lengths) as drawn.
-        let w = i.width / i.length.max(1e-4) * 0.5;
-        let lat = match i.main_kind() {
-            PartKind::Tentacle => 0.4,
-            PartKind::Flagellum => 0.12,
-            PartKind::Fin => (w * 1.6).atan().sin() * 0.9 + 0.25,
-            PartKind::Fluke => w + 0.25,
-            PartKind::Antenna | PartKind::Lure => 0.3 + w,
-            PartKind::Leg => 0.45,
-            PartKind::Eye => 0.5,
-            PartKind::Jaw => 0.15 + w,
-            _ => w,
-        };
-        for (a, c) in [
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (0.7, lat),
-            (0.7, -lat),
-            (1.0, lat * 0.6),
-            (1.0, -lat * 0.6),
-        ] {
-            let p = base + d * i.length * a + n * i.length * c;
-            r.extend_with(pos2(p.x, p.y));
-        }
+    for p in instances.iter().flat_map(reach) {
+        r.extend_with(pos2(p.x, p.y));
     }
     if t.toxin > 0.05 {
         r = r.union(Rect::from_center_size(
@@ -635,6 +692,7 @@ pub fn draw_specimen(
     let mut pen = Pencil::new(painter, seed);
     pen.weight = weight;
     pen.scale = scale;
+    pen.on = Some(shape);
     let mid = bounds.center();
     pen.origin = rect.center() - vec2(mid.x, -mid.y) * scale;
     let line_w = (scale * 0.03).clamp(1.0, 1.8);
@@ -648,10 +706,9 @@ pub fn draw_specimen(
     pen.tint = None;
 
     // The body: paper fill (hides part roots), a wash, organelles, shading, outline.
-    let outlines = body.outlines();
-    for o in &outlines {
-        pen.blank(o);
-    }
+    let outline = body.outline();
+    let (upper, lower) = outline.split_at(outline.len() / 2);
+    pen.blank_between(upper, &lower.iter().rev().copied().collect::<Vec<_>>());
     let hl = shape.half_length;
     let hw = shape.half_width;
     let screen_bounds = Rect::from_two_pos(
@@ -687,12 +744,14 @@ pub fn draw_specimen(
     // Membrane: the outline.
     // A broad painted border under the pencil line.
     let border = deeper(tint, 0.55);
-    for o in &outlines {
-        let mut around = o.clone();
-        around.push(o[0]);
-        pen.path_colored(&around, line_w * 2.8, 0.85, border);
-        pen.closed(o, line_w * 1.2, 0.95);
+    for c in body.creases() {
+        pen.path_colored(&c, line_w * 2.0, 0.5, border);
+        pen.path(&c, line_w * 0.7, 0.5);
     }
+    let mut around = outline.clone();
+    around.push(outline[0]);
+    pen.path_colored(&around, line_w * 2.8, 0.85, border);
+    pen.closed(&outline, line_w * 1.2, 0.95);
     // The mouth opens through the membrane.
     mouth(&mut pen, &body, t, line_w);
 
@@ -728,6 +787,33 @@ pub fn draw_specimen(
         ));
     }
     labels
+}
+
+/// Sketch one part by itself, growing upward, fitted inside `rect`; a small one is drawn smaller.
+pub fn draw_single_part(painter: &egui::Painter, rect: Rect, part: &parts::Part, t: &Traits) {
+    let shape = BodyShape::new(0.0, 1);
+    let lone = parts::Part {
+        count: 1,
+        presence: 1.0,
+        anchor: parts::Anchor::Segment(0),
+        angle: TAU / 4.0,
+        ..*part
+    };
+    let mut instances = Vec::new();
+    parts::layout(&[lone], &shape, &mut instances);
+    let Some(inst) = instances.first_mut() else { return };
+    inst.base = glam::Vec2::ZERO;
+    let mut bounds = Rect::NOTHING;
+    for p in reach(inst) {
+        bounds.extend_with(pos2(p.x, p.y));
+    }
+    let fit = (rect.width() / bounds.width()).min(rect.height() / bounds.height());
+    let mut pen = Pencil::new(painter, 7);
+    pen.scale = fit * (0.6 + 0.4 * part.size);
+    let mid = bounds.center();
+    pen.origin = rect.center() - vec2(mid.x, -mid.y) * pen.scale;
+    let line_w = (rect.width() * 0.028).clamp(0.6, 1.5);
+    draw_part(&mut pen, inst, line_w, 0.37, t);
 }
 
 /// The jittered-grid dot pattern the shader uses for organelles: one dot per cell.
@@ -826,11 +912,7 @@ fn inclusion(
         let d = (p - center) / size;
         vec2(d.x * turn.x + d.y * turn.y, -d.x * turn.y + d.y * turn.x)
     };
-    let outlines: Vec<Vec<Vec2>> = body
-        .outlines()
-        .iter()
-        .map(|o| o.iter().map(|&p| place(p)).collect())
-        .collect();
+    let outline: Vec<Vec2> = body.outline().into_iter().map(place).collect();
     let reach = size * shape.half_length.max(shape.half_width) * 1.3;
     let bounds = Rect::from_two_pos(
         pen.to_screen(center - Vec2::splat(reach)),
@@ -839,9 +921,7 @@ fn inclusion(
     let traits = Traits::decode(&c.genome, &evo_core::Config::default());
     let tint = super::color32(traits.color);
     pen.wash(bounds, tint, 0.6, &|p| if body.inside(local(p)) { 1.0 } else { 0.0 });
-    for o in &outlines {
-        pen.closed(o, line_w * 0.8, 0.55);
-    }
+    pen.closed(&outline, line_w * 0.8, 0.55);
     // Its nucleus, a small dark dot.
     let n: Vec<Vec2> = (0..10)
         .map(|i| place(Vec2::angled(i as f32 / 10.0 * TAU) * 0.22 + vec2(-0.15, 0.0)))
@@ -880,19 +960,16 @@ fn inclusion(
 fn nucleus(pen: &mut Pencil, body: &Body, tint: Color32, seed: f32, line_w: f32) {
     let b = &body.shape;
     let c = vec2(-0.15, 0.1 * (seed * 20.0).sin());
-    let (center, rx, ry) = if b.segments > 1 {
+    let (cx, a, w) = if b.segments > 1 {
         // In the head segment.
         let (cx, half) = b.segment(0);
-        let a = half * parts::SEGMENT_OVERLAP;
-        let w = b.segment_width(0);
-        (vec2(cx + c.x * a, c.y * w), 0.27 * a, 0.27 * w)
+        (cx, half * parts::SEGMENT_OVERLAP, b.segment_width(0))
     } else {
-        (
-            body.denorm(c),
-            0.27 * b.half_length,
-            0.27 * b.width_at(c.x * b.half_length),
-        )
+        (0.0, b.half_length, b.width_at(c.x * b.half_length))
     };
+    // Roundish, however long the body.
+    let center = vec2(cx + c.x * a, c.y * w);
+    let (rx, ry) = (0.27 * a.min(1.5 * w), 0.27 * w.min(1.5 * a));
     let ring: Vec<Vec2> = (0..18)
         .map(|i| {
             let a = i as f32 / 18.0 * TAU;
@@ -911,6 +988,14 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
     let skin = super::color32(t.color);
     let gullet = deeper(skin, 0.16).lerp_to_gamma(Color32::from_rgb(48, 14, 24), 0.6);
     let lip = deeper(skin, 0.5);
+    // In the head's own units, as in the shader: its half-width, with the nose at x = 1.
+    let (nose, hw) = (body.shape.nose(), body.shape.head_width());
+    let long = if body.shape.segments > 1 {
+        body.shape.segment(0).1 * parts::SEGMENT_OVERLAP / hw
+    } else {
+        nose / hw
+    };
+    let on_head = |q: Vec2| vec2(nose + (q.x - 1.0) * hw, q.y * hw);
     if hunt > 0.04 {
         if hunt < 0.35 {
             // Cytostome: a small dark oval near the front edge.
@@ -919,7 +1004,7 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
             let ring: Vec<Vec2> = (0..12)
                 .map(|i| {
                     let a = i as f32 / 12.0 * TAU;
-                    body.denorm(c + vec2(a.cos() * rx, a.sin() * ry))
+                    on_head(c + vec2(a.cos() * rx, a.sin() * ry))
                 })
                 .collect();
             pen.fill_dark(&ring, gullet);
@@ -929,18 +1014,23 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
             // Oral groove: a funnel from the front edge into the cell.
             let half = 0.08 + 0.26 * hunt;
             let depth = 0.3 + 0.3 * hunt;
+            // It opens where the snout is as wide as it is.
+            let snout = |y: f32| 1.0 - long * (1.0 - (1.0 - y * y).max(0.0).sqrt());
+            let corner = snout(half);
             let wall = |sign: f32| -> Vec<Vec2> {
                 (0..=14)
                     .map(|i| {
                         // (Closer together at the tip, where it curves most.)
                         let u = depth * (1.0 - (1.0 - i as f32 / 14.0).powi(2));
                         let w = half * (1.0 - u / depth).max(0.0).sqrt();
-                        body.denorm(vec2(1.03 - u, w * sign))
+                        on_head(vec2(corner - u, w * sign))
                     })
                     .collect()
             };
             let (upper, lower) = (wall(1.0), wall(-1.0));
-            let opening: Vec<Vec2> = upper.iter().chain(lower.iter().rev()).copied().collect();
+            let front = samples(10).map(|u| lerp(-half, half, u)).map(|y| on_head(vec2(snout(y) + 0.02, y)));
+            let opening: Vec<Vec2> =
+                upper.iter().chain(lower.iter().rev()).copied().chain(front).collect();
             pen.fill_dark(&opening, gullet);
             for edge in [&upper, &lower] {
                 pen.path_colored(edge, line_w * 2.0, 0.8, lip);
@@ -952,9 +1042,9 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
         let len = 0.6 * smoothstep(0.35, 1.0, scav);
         let r = 0.06 + 0.07 * scav;
         if len > 0.02 {
-            let x0 = body.shape.half_length * 0.75;
-            let x1 = body.shape.half_length * (0.9 + len);
-            let rr = r * body.shape.half_width;
+            let x0 = on_head(vec2(0.75, 0.0)).x;
+            let x1 = on_head(vec2(0.9 + len, 0.0)).x;
+            let rr = r * hw;
             let tube = [vec2(x0, rr), vec2(x1, rr), vec2(x1, -rr), vec2(x0, -rr)];
             pen.blank(&tube);
             pen.wash_polygon(&tube, srgb(base_linear(t) * 1.35 + Vec3::splat(0.08)), 0.7);
@@ -982,7 +1072,7 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
                     pen.path(
                         &[
                             tip + d * rr,
-                            tip + d * (rr + (0.15 + 0.15 * scav) * body.shape.half_width),
+                            tip + d * (rr + (0.15 + 0.15 * scav) * hw),
                         ],
                         line_w * 0.5,
                         0.6,
@@ -991,8 +1081,8 @@ fn mouth(pen: &mut Pencil, body: &Body, t: &Traits, line_w: f32) {
             }
         } else {
             pen.dot(
-                body.denorm(vec2(0.9, 0.0)),
-                0.08 * body.shape.half_width,
+                on_head(vec2(0.9, 0.0)),
+                0.08 * hw,
                 gullet.gamma_multiply(pen.weight),
             );
         }
@@ -1332,6 +1422,9 @@ fn draw_roots(
     }
     if s < 0.5 {
         let size = reach.min(spread);
+        // What holds the disc, until there are roots instead.
+        let hold = w * 0.28 * thick * f.len;
+        pen.limb(&[(at(end), hold), (at(vec2(0.85 - 0.13 * size, 0.0)), hold)], w_line, 0.85);
         let disc: Vec<Vec2> = samples(20)
             .map(|u| u * TAU)
             .map(|th| at(vec2(0.85 + 0.15 * size * th.cos(), w * 0.7 * size * th.sin())))
@@ -1903,8 +1996,8 @@ fn draw_link(
         (Spine, Shell) => {
             // The thorn flattens out sideways and curves into a plate, its bands spreading into
             // growth lines.
-            let rb = 1.0 / (0.08 + 0.25 * s);
-            let bend = |c: f32| c * c / (2.0 * rb) * t;
+            let sag = pen.sag(inst);
+            let bend = |c: f32| sag * (c / w).powi(2) * t;
             let y = |u: f32| sw(Spine, u) * (1.0 - t);
             let half = |u: f32| w * lerp(1.0 - u, 1.0, t);
             let side = |u: f32, sign: f32| {
@@ -1925,7 +2018,10 @@ fn draw_link(
                 .chain(samples(20).map(|u| side(1.0 - u, -1.0)))
                 .chain(across(0.0, 10))
                 .collect();
-            pen.fill(&plate);
+            pen.blank_between(&across(1.0, 20), &across(0.0, 20));
+            if let Some(color) = pen.tint {
+                pen.wash_polygon(&plate, color, 0.8);
+            }
             pen.closed(&plate, w_line, 0.9);
             if s > lerp(0.4, 0.35, t) {
                 let lines = lerp(6.0, 2.0 + 4.0 * s, t).round().max(2.0) as usize;
@@ -2190,10 +2286,11 @@ fn draw_kind(pen: &mut Pencil, inst: &Instance, kind: PartKind, w_line: f32, see
         }
         PartKind::Holdfast => {
             // A sucker disc on a stem, growing into a branching root system.
+            let stem_end = lerp(0.72, 0.5, smoothstep(0.3, 0.5, s));
             pen.limb(
                 &[
                     (at(0.0, 0.0), w * 0.28 * len),
-                    (at(0.5, 0.0), w * 0.28 * len),
+                    (at(stem_end, 0.0), w * 0.28 * len),
                 ],
                 w_line,
                 0.85,
@@ -2355,18 +2452,20 @@ fn draw_kind(pen: &mut Pencil, inst: &Instance, kind: PartKind, w_line: f32, see
         }
         PartKind::Shell => {
             // A curved plate (thin scale, then growth lines, then a ridged plate).
-            let rb = 1.0 / (0.08 + 0.25 * s);
-            let bend = |c: f32| c * c / (2.0 * rb);
-            let plate: Vec<Vec2> = samples(16)
-                .map(|u| -w + 2.0 * w * u)
-                .map(|c| at(1.0 - bend(c), c))
-                .chain(
-                    samples(16)
-                        .map(|u| w - 2.0 * w * u)
-                        .map(|c| at(-bend(c), c)),
-                )
-                .collect();
-            pen.fill(&plate);
+            let sag = pen.sag(inst);
+            let bend = |c: f32| sag * (c / w).powi(2);
+            // (Thinner toward its edges.)
+            let thick = |c: f32| (1.0 - (c / w).powi(4)).max(0.0).sqrt();
+            let edge = |top: bool| -> Vec<Vec2> {
+                samples(24)
+                    .map(|u| -w + 2.0 * w * u)
+                    .map(|c| at(if top { thick(c) } else { 0.0 } - bend(c), c))
+                    .collect()
+            };
+            let (top, under) = (edge(true), edge(false));
+            let plate: Vec<Vec2> = top.iter().chain(under.iter().rev()).copied().collect();
+            pen.blank_between(&top, &under);
+            pen.wash_polygon(&plate, part_color(PartKind::Shell, t), 0.8);
             pen.closed(&plate, w_line, 0.9);
             if s > 0.35 {
                 let lines = (2.0 + 4.0 * s) as usize;
@@ -2374,6 +2473,7 @@ fn draw_kind(pen: &mut Pencil, inst: &Instance, kind: PartKind, w_line: f32, see
                     let ac = k as f32 / lines as f32;
                     let arc: Vec<Vec2> = samples(10)
                         .map(|u| -w + 2.0 * w * u)
+                        .filter(|&c| thick(c) > ac)
                         .map(|c| at(ac - bend(c), c))
                         .collect();
                     pen.path(&arc, w_line * 0.45, 0.45);

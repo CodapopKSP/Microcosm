@@ -22,8 +22,8 @@ pub struct Entry {
     pub absorptance: f32,
     /// Half-width that catches light (body plus fronds).
     pub light_radius: f32,
-    /// Lure glow (0 = none).
-    pub lure: f32,
+    /// Has lures (organisms only).
+    pub lures: bool,
 }
 
 #[derive(Clone, Debug)]

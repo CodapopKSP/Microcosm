@@ -136,7 +136,7 @@ pub struct Chem {
     pub aerobic_share: f32,
     /// Share of the energy needs that couldn't be met at all (suffocating).
     pub shortfall: f32,
-    /// HP lost to toxins this tick.
+    /// HP lost to toxins.
     pub poisoned: f32,
 }
 
@@ -150,11 +150,14 @@ pub struct Grasp {
     /// The organism held, by id; `None` for a carcass (found again by where it was).
     #[serde(default)]
     pub organism: Option<u64>,
+    /// Where that is on its holder, which takes it along: from its center, turned with it.
+    #[serde(default)]
+    pub spot: Option<Vec2>,
 }
 
 impl Grasp {
     /// Note that a body is held this tick.
-    pub fn hold(&mut self, pos: Vec2, radius: f32, tick: u64, organism: Option<u64>) {
+    pub fn hold(&mut self, pos: Vec2, radius: f32, tick: u64, organism: Option<u64>, spot: Vec2) {
         if self.tick + 1 < tick || self.organism != organism {
             self.since = tick;
         }
@@ -162,6 +165,7 @@ impl Grasp {
         self.radius = radius;
         self.tick = tick;
         self.organism = organism;
+        self.spot = Some(spot);
     }
 
     /// Whether it held something last tick (and so keeps hold of it if it can).
@@ -212,6 +216,16 @@ pub struct Details {
     /// or lives free).
     #[serde(default)]
     pub inside_since: u64,
+    /// Living inside a host: how long lack of room has kept it from growing, × the time it puts
+    /// up with that (`symbiosis.burst_delay`). At 1 it bursts out.
+    #[serde(default)]
+    pub cramped: f32,
+    /// How its chase after something close by is going.
+    #[serde(default)]
+    pub chase: Chase,
+    /// Tick a tentacle last had hold of it, loose: its holdfast can't grip for a while after.
+    #[serde(default)]
+    pub plucked_tick: u64,
     /// Living inside a host: the energy it gives the host per second (less what it takes).
     #[serde(default)]
     pub host_flow: f32,
@@ -219,6 +233,17 @@ pub struct Details {
     /// (less what it draws from the host's store).
     #[serde(default)]
     pub host_nutrient_flow: f32,
+}
+
+/// A creature after food it can't get to its mouth (it's inside the circle it turns in, or beside
+/// its long body) gives up after a while, and leaves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chase {
+    /// Seconds it has been right by what it's after without getting a bite.
+    pub spent: f32,
+    /// It's leaving until this tick: it swims straight on, after only what's ahead of it.
+    pub leave_until: u64,
 }
 
 impl std::ops::Deref for Organism {
@@ -318,7 +343,7 @@ pub struct Organism {
     pub gain_rate: f32,
     pub cost_rate: f32,
     pub temperature: f32,
-    /// This tick's exchange with the water.
+    /// Its latest exchange with the water, over `update_secs`.
     #[serde(skip)]
     pub chem: Chem,
     /// The water current where it is, refreshed every few ticks (it changes slowly).
@@ -378,6 +403,9 @@ impl Organism {
                 offspring: 0,
                 kills: 0,
                 inside_since: 0,
+                cramped: 0.0,
+                chase: Chase::default(),
+                plucked_tick: 0,
                 host_flow: 0.0,
                 host_nutrient_flow: 0.0,
             }),
@@ -540,6 +568,9 @@ pub struct Latch {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Carcass {
     pub pos: Vec2,
+    /// Where it was a tick ago, for drawing it gliding between ticks (set again on loading).
+    #[serde(skip)]
+    pub prev_pos: Vec2,
     pub vel: Vec2,
     /// Remaining energy.
     pub energy: f32,
@@ -572,6 +603,9 @@ pub struct Carcass {
 }
 
 impl Carcass {
+    /// Once this fraction has been eaten or has decayed, what's left becomes marine snow.
+    pub const GONE: f32 = 0.92;
+
     /// Fraction already eaten or decayed (0 = fresh).
     pub fn consumed(&self) -> f32 {
         if self.initial_energy <= 0.0 {

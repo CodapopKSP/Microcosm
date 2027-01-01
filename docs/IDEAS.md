@@ -20,9 +20,9 @@ Problems found and not yet fixed. Remove an entry when it's fixed.
   `crates/evo_app/src/ui/acts.rs`) and never reads the rule. Its description in
   `configs/default.toml` says "not used" until this is fixed. Fix: start the panel's drop from
   `config.events.sea_level_drop`, or remove the rule.
-- **A loaded world isn't exactly the one that was saved.** Light is worked out every other tick
+- **A loaded world isn't exactly the one that was saved.** Light is worked out every four ticks
   (`LIGHT_INTERVAL` in `crates/evo_core/src/world.rs`), but always afresh on the first tick after
-  loading, so energies come out a few millionths off and the two slowly go their own ways. Nothing
+  loading, so energies come out up to about a thousandth off and the two slowly go their own ways. Nothing
   a viewer would see; it only matters when comparing runs. Possible fix: wait for the next light
   tick after loading, as the saved light is still there.
 - **In dense crowds, hunters can miss the nearest prey** (found after v0.7.3). An organism stops
@@ -287,7 +287,7 @@ to many tiny buds, but tiny offspring never appear. In two saved worlds (16,000 
 organisms, up to about 190 generations from the ancestor), 99.5–99.8% of newborns were 30–50%
 of their parent's mass.
 
-**Done since:** the floor on newborn size is now radius 0.25 instead of 1
+**Done since:** the floor on newborn size is now radius 0.5 instead of 1
 (`reproduction.min_newborn_radius`), which also lets the smallest adults breed (they were
 sterile), and how much energy newborns start with is a gene (R3), down to none.
 
@@ -436,37 +436,24 @@ only if the maps need to get much finer.
 **Already done** (about 1.4× faster overall): organisms re-sorted into spatial order every 100
 ticks; the grid clears only occupied rows and the smallest bodies get their own fine level;
 `best_move` uses precomputed direction tables; currents refreshed every 4 ticks per organism;
-steering every 2 ticks; light every other tick, built alongside the grids; feeding's water
+steering every 2 ticks; light every four ticks, built alongside the grids; feeding's water
 trade, field updates and bites in parallel; reproduction and death candidates found in parallel.
+Drifters get their full update every other tick (2–7% faster: what's left is spread thin over every
+pass through the organisms, so moving them early to skip the later passes gained nothing more).
+The water's grids skip what's inside rock and update five times a second (their cost more than halved).
 The profiling tools are `examples/bench.rs` (ms per phase plus a state fingerprint) and
 `examples/profile.rs`.
 
 ### Longer ticks (`dt`)
 
-`dt` is the length of one tick in sim-seconds (`[time] dt`, now 1/30). Nearly everything is
-already scaled by `dt`, and the cost of a tick barely depends on its length. So a longer tick is
-the biggest speed lever left: 1/20 is about 1.5× faster per sim-second, and 1/15 about 2×.
+`dt` is the length of one tick in sim-seconds (`[time] dt`). It went from 1/30 to 1/20 after
+v0.7.4, for new worlds (older ones keep theirs): the cost of a tick barely depends on its length,
+so that's about 1.5× less work per sim-second. 1/15 would be about 2× less than 1/30.
 
-A few things are applied per tick rather than per second. They'd need rescaling so behaviour per
-second stays the same:
-
-- **Collision push** (`physics.push_stiffness`): overlapping bodies separate by a fixed
-  fraction each tick.
-- **Brownian jitter** (`physics.brownian`): its random walk would add up to more drift per
-  second. It should scale with √dt.
-- **Tick-counted intervals** in `world.rs`: `STEER_INTERVAL` (reaction time), `CURRENT_INTERVAL`,
-  `LIGHT_INTERVAL`, `FIELD_INTERVAL`, `FX_THROTTLE`. Either express them in seconds or accept
-  slightly slower reactions.
-- **Per-tick damage terms:** `starvation_damage` is applied to the energy deficit each tick, so
-  check it still scales.
-- **Precision:** a fast microbe moves about 1.5 units per tick at 1/20 instead of 1 at 1/30.
-  Most bodies are 3–4 units across, so collisions and chases get slightly coarser but should
-  hold.
-
-The viewer would step 20 (or 15) times per second at 1×. Drawing already interpolates between
-ticks. Verify the way the CPU work was verified: 6-year runs on several seeds, comparing species
-over time, diet mix, hunters, depth spread and body parts. Do it after the current tuning
-settles, so a change in behaviour isn't mistaken for a tuning result.
+What happens a bit each tick is scaled by `Pace` in `world.rs`. Still counted in ticks, so
+slightly slower with longer ones: `STEER_INTERVAL` (reaction time), `LIGHT_INTERVAL` and
+`DRIFTER_INTERVAL`. And a fast microbe moves about 1.5 units per tick instead of 1, so
+collisions and chases are slightly coarser: check both before going further.
 
 ## Cross-cutting notes
 

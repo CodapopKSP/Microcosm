@@ -127,6 +127,12 @@ impl LightField {
                 let shaded = roofed.get(x).copied().unwrap_or(false);
                 let mut light = if shaded { 0.0 } else { surface };
                 for y in (0..ny).rev() {
+                    if light == 0.0 {
+                        // Under rock (or at night) it's dark all the way down.
+                        level[..=y].fill(0.0);
+                        share[..=y].fill(0.0);
+                        break;
+                    }
                     level[y] = light;
                     if opaque[y] {
                         share[y] = 0.0;
@@ -299,11 +305,6 @@ pub struct Environment {
     pub toxin_hue_x: Field,
     pub toxin_hue_y: Field,
     pub atmosphere: Atmosphere,
-    /// Light from lures, rebuilt every tick (minerals grid).
-    #[serde(skip)]
-    pub glow: Field,
-    #[serde(skip)]
-    pub any_glow: bool,
     /// Set when toxin is released; cleared once it has all broken down (skips the work).
     #[serde(default)]
     pub toxin_present: bool,
@@ -323,6 +324,12 @@ pub struct Environment {
     /// first use).
     #[serde(skip)]
     rots_into: Option<Vec<u32>>,
+    /// Workspace for rotting: per detritus cell, what rotted with oxygen and without, and the
+    /// nutrients it released.
+    #[serde(skip)]
+    rotted: Vec<[f32; 2]>,
+    #[serde(skip)]
+    released: Vec<f32>,
     /// How much heat waves and cold snaps warm (or cool) the surface now (°C). Refreshed from
     /// the world's events every tick.
     #[serde(skip)]
@@ -345,6 +352,7 @@ fn mask_from_terrain(field: &mut Field, terrain: &Terrain) {
             field.solid[i] = terrain.distance(p) < 0.0;
         }
     }
+    field.rock_changed();
 }
 
 /// The detritus cells that are (partly) cave, and how much of each: sampled at 4×4 points.
@@ -377,15 +385,26 @@ fn cave_cells(field: &Field, terrain: &Terrain) -> Vec<(u32, f32)> {
     out
 }
 
-/// The cell of `chem` that each cell of `detritus` rots into: the one it's in, or water next to
-/// it where that one is rock (so nothing's lost along the seafloor).
+/// The cell of `chem` that each cell of `detritus` rots into: the one it's in, or the nearest water
+/// where that one is rock (so nothing's lost along the seafloor, or left inside the rock).
 fn rots_into(detritus: &Field, chem: &Field) -> Vec<u32> {
     let cell = detritus.cell;
     (0..detritus.data.len())
         .into_par_iter()
         .map(|i| {
             let (x, y) = (i % detritus.nx, i / detritus.nx);
-            chem.water_index_at(Vec2::new((x as f32 + 0.5) * cell, (y as f32 + 0.5) * cell)) as u32
+            let i = chem.water_index_at(Vec2::new((x as f32 + 0.5) * cell, (y as f32 + 0.5) * cell));
+            if !chem.solid[i] || detritus.solid[y * detritus.nx + x] {
+                return i as u32;
+            }
+            // A pocket of water in the rock, too small to show on the chemistry's grid.
+            let (cx, cy) = (i % chem.nx, i / chem.nx);
+            let far = 8;
+            (cy.saturating_sub(far)..(cy + far + 1).min(chem.ny))
+                .flat_map(|y| (cx.saturating_sub(far)..(cx + far + 1).min(chem.nx)).map(move |x| (x, y)))
+                .filter(|&(x, y)| !chem.solid[chem.index(x, y)])
+                .min_by_key(|&(x, y)| x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2))
+                .map_or(i, |(x, y)| chem.index(x, y)) as u32
         })
         .collect()
 }
@@ -420,8 +439,6 @@ impl Environment {
         let nutrients = chem(Chemical::Nutrients);
         let mut toxin = minerals.clone();
         toxin.data.fill(0.0);
-        let mut glow = toxin.clone();
-        glow.solid.fill(false);
         let mut env = Self {
             clock: Clock::default(),
             light: LightField::new(config, terrain),
@@ -433,8 +450,6 @@ impl Environment {
             toxin_hue_y: toxin.clone(),
             toxin,
             atmosphere,
-            glow,
-            any_glow: false,
             toxin_present: false,
             chem_clock: 0.0,
             water_cells: 0,
@@ -451,6 +466,8 @@ impl Environment {
             since_temperature_update: f32::INFINITY,
             cave_cells: None,
             rots_into: None,
+            rotted: Vec::new(),
+            released: Vec::new(),
             temperature_shift: 0.0,
             storm: 0.0,
             sea_level: config.world.height,
@@ -592,6 +609,10 @@ impl Environment {
         terrain: &Terrain,
         events: &mut Vec<EnvEvent>,
     ) {
+        for field in [&mut self.detritus, &mut self.oxygen] {
+            field.find_water();
+        }
+
         // Climate: Ornstein–Uhlenbeck random walk.
         let tc = &config.temperature;
         let tau = (tc.climate_timescale * config.time.day_length).max(1.0);
@@ -698,14 +719,16 @@ impl Environment {
         if (self.detritus.cell - self.minerals.cell).abs() < 1e-3 {
             let oxygen_use = cc.oxygen_per_energy * cc.decomposition_oxygen;
             let nx = self.detritus.nx;
+            let water = &self.oxygen.water;
             self.detritus
                 .data
                 .par_chunks_mut(nx)
                 .zip(self.oxygen.data.par_chunks_mut(nx))
                 .zip(self.co2.data.par_chunks_mut(nx))
                 .zip(self.minerals.data.par_chunks_mut(nx))
-                .for_each(|(((detritus, oxygen), co2), minerals)| {
-                    for i in 0..detritus.len() {
+                .enumerate()
+                .for_each(|(y, (((detritus, oxygen), co2), minerals))| {
+                    for i in water.row(y).iter().flat_map(|&(a, b)| a..b) {
                         let d = detritus[i];
                         if d <= 0.0 {
                             continue;
@@ -730,13 +753,11 @@ impl Environment {
                 .rots_into
                 .get_or_insert_with(|| rots_into(&self.detritus, &self.minerals));
             let oxygen = &self.oxygen.data;
-            // Per detritus cell: rotted with oxygen, and without.
-            let rotted: Vec<[f32; 2]> = self
-                .detritus
-                .data
-                .par_iter_mut()
-                .zip(into.par_iter())
-                .map(|(d, &i)| {
+            // Per detritus cell: rotted with oxygen, and without. (Rock cells are never looked at.)
+            let (nx, water) = (self.detritus.nx, &self.detritus.water);
+            let rotted = &mut self.rotted;
+            rotted.resize(into.len(), [0.0; 2]);
+            let rot = |d: &mut f32, i: u32| {
                     if *d <= 0.0 {
                         return [0.0; 2];
                     }
@@ -748,15 +769,29 @@ impl Environment {
                     let breathed = (lost * aerobic).min(enough);
                     *d -= lost;
                     [breathed, lost - breathed]
-                })
-                .collect();
+            };
+            self.detritus
+                .data
+                .par_chunks_mut(nx)
+                .zip(rotted.par_chunks_mut(nx))
+                .zip(into.par_chunks(nx))
+                .enumerate()
+                .for_each(|(y, ((detritus, rotted), into))| {
+                    for &(a, b) in water.row(y) {
+                        for x in a..b {
+                            rotted[x] = rot(&mut detritus[x], into[x]);
+                        }
+                    }
+                });
+            let rotted = &*rotted;
             let give = |field: &mut Field, per: &(dyn Fn(&[f32; 2]) -> f32 + Sync)| {
-                for (r, &i) in rotted.iter().zip(into.iter()) {
+                water.each(nx, |k| {
+                    let r = &rotted[k];
                     if r[0] + r[1] > 0.0 {
-                        let v = &mut field.data[i as usize];
+                        let v = &mut field.data[into[k] as usize];
                         *v = (*v + per(r) * ratio).max(0.0);
                     }
-                }
+                });
             };
             let (oxygen, co2, minerals) = (&mut self.oxygen, &mut self.co2, &mut self.minerals);
             rayon::scope(|sc| {
@@ -774,6 +809,7 @@ impl Environment {
             self.snow_nutrients = self.detritus.clone();
             self.snow_nutrients.data.fill(0.0);
         }
+        self.snow_nutrients.find_water();
 
         // Caves keep shedding detritus (and its nutrients) into their water.
         if self.cave_cells.is_none() {
@@ -800,13 +836,15 @@ impl Environment {
         };
         if (cell - self.nutrients.cell).abs() < 1e-3 {
             let nx = self.nutrients.nx;
+            let water = &self.oxygen.water;
             self.snow_nutrients
                 .data
                 .par_chunks_mut(nx)
                 .zip(self.nutrients.data.par_chunks_mut(nx))
                 .zip(self.oxygen.data.par_chunks(nx))
-                .for_each(|((snow, nutrients), oxygen)| {
-                    for i in 0..snow.len() {
+                .enumerate()
+                .for_each(|(y, ((snow, nutrients), oxygen))| {
+                    for i in water.row(y).iter().flat_map(|&(a, b)| a..b) {
                         if snow[i] > 0.0 {
                             let released = release(snow[i], oxygen[i]);
                             snow[i] -= released;
@@ -821,30 +859,39 @@ impl Environment {
                 .rots_into
                 .get_or_insert_with(|| rots_into(&self.detritus, &self.minerals));
             let oxygen = &self.oxygen.data;
-            let released: Vec<f32> = self
-                .snow_nutrients
+            let (nx, water) = (self.snow_nutrients.nx, &self.snow_nutrients.water);
+            let released = &mut self.released;
+            released.resize(into.len(), 0.0);
+            self.snow_nutrients
                 .data
-                .par_iter_mut()
-                .zip(into.par_iter())
-                .map(|(snow, &i)| {
-                    if *snow <= 0.0 {
-                        return 0.0;
+                .par_chunks_mut(nx)
+                .zip(released.par_chunks_mut(nx))
+                .zip(into.par_chunks(nx))
+                .enumerate()
+                .for_each(|(y, ((snow, released), into))| {
+                    for &(a, b) in water.row(y) {
+                        for x in a..b {
+                            released[x] = if snow[x] > 0.0 {
+                                release(snow[x], oxygen[into[x] as usize])
+                            } else {
+                                0.0
+                            };
+                            snow[x] -= released[x];
+                        }
                     }
-                    let released = release(*snow, oxygen[i as usize]);
-                    *snow -= released;
-                    released
-                })
-                .collect();
-            for (&r, &i) in released.iter().zip(into.iter()) {
-                if r > 0.0 {
-                    self.nutrients.data[i as usize] += r * ratio;
+                });
+            let nutrients = &mut self.nutrients.data;
+            water.each(nx, |k| {
+                if released[k] > 0.0 {
+                    nutrients[into[k] as usize] += released[k] * ratio;
                 }
-            }
+            });
         }
 
         // Dissolved gases change slowly; update them a few times a second.
         self.chem_clock += dt;
-        if self.chem_clock >= 0.2 {
+        // (Give or take rounding.)
+        if self.chem_clock >= 0.199 {
             let elapsed = std::mem::take(&mut self.chem_clock);
             self.update_chemistry(elapsed, config);
         }
@@ -937,20 +984,11 @@ impl Environment {
             (&mut self.nutrients, Chemical::Nutrients),
         ] {
             let refs = reference_profile(kind, field, config, atmosphere, sea_level);
-            let nx = field.nx;
-            let solid = &field.solid;
-            field
-                .data
-                .par_chunks_mut(nx)
-                .zip(solid.par_chunks(nx))
-                .zip(refs.par_iter())
-                .for_each(|((row, solid), &target)| {
-                    for (v, &s) in row.iter_mut().zip(solid) {
-                        if !s {
-                            *v = (*v + (target - *v) * vent).max(0.0);
-                        }
-                    }
-                });
+            field.each_water_row(|y, cells| {
+                for v in cells {
+                    *v = (*v + (refs[y] - *v) * vent).max(0.0);
+                }
+            });
         }
 
         // The surface trades gases with the air; the air changes by what it gains or loses.
@@ -985,58 +1023,6 @@ impl Environment {
             (self.atmosphere.oxygen as f64 - flux[0] / capacity).max(0.0) as f32;
         self.atmosphere.co2 = (self.atmosphere.co2 as f64 - flux[1] / capacity).max(0.0) as f32;
         self.clock.greenhouse = ac.greenhouse * self.atmosphere.co2.max(0.05).log2();
-    }
-
-    /// Rebuild the lure glow field from `(position, lure strength)` pairs.
-    pub fn rebuild_glow(&mut self, lures: impl Iterator<Item = (Vec2, f32)>, config: &Config) {
-        if self.glow.data.len() != self.minerals.data.len() {
-            self.glow = self.minerals.clone();
-            self.glow.solid.fill(false);
-        }
-        if self.any_glow {
-            self.glow.data.fill(0.0);
-        }
-        self.any_glow = false;
-        let pc = &config.parts;
-        let brightness = pc.lure_brightness * config.light.surface_intensity;
-        let lures: Vec<(Vec2, f32)> = lures.collect();
-        if lures.is_empty() {
-            return;
-        }
-        self.any_glow = true;
-        // In parallel by rows, each adding the lures that reach it in the same order.
-        let (nx, cell) = (self.glow.nx, self.glow.cell);
-        let mut data = std::mem::take(&mut self.glow.data);
-        let glow = &self.glow;
-        let mut by_row: Vec<Vec<u32>> = vec![Vec::new(); glow.ny];
-        for (k, &(pos, lure)) in lures.iter().enumerate() {
-            let radius = Vec2::splat((pc.lure_radius * lure).max(cell));
-            let (_, y0) = glow.coords(pos - radius);
-            let (_, y1) = glow.coords(pos + radius);
-            for row in &mut by_row[y0..=y1] {
-                row.push(k as u32);
-            }
-        }
-        data.par_chunks_mut(nx)
-            .zip(by_row.par_iter())
-            .enumerate()
-            .with_max_len(1)
-            .for_each(|(y, (row, reaching))| {
-                let cy = (y as f32 + 0.5) * cell;
-                for &k in reaching {
-                    let (pos, lure) = lures[k as usize];
-                    let radius = (pc.lure_radius * lure).max(cell);
-                    let (x0, _) = glow.coords(pos - Vec2::splat(radius));
-                    let (x1, _) = glow.coords(pos + Vec2::splat(radius));
-                    let inv = 1.0 / radius;
-                    for (x, v) in (x0..).zip(&mut row[x0..=x1]) {
-                        let c = Vec2::new((x as f32 + 0.5) * cell, cy);
-                        let t = (1.0 - c.distance(pos) * inv).max(0.0);
-                        *v += brightness * lure * t * t;
-                    }
-                }
-            });
-        self.glow.data = data;
     }
 
     fn update_temperature(&mut self, config: &Config) {
@@ -1160,6 +1146,7 @@ impl Environment {
                     field.solid[i] = solid;
                 }
             }
+            field.rock_changed();
         }
         self.water_cells = 0;
         self.cave_cells = None;
@@ -1199,6 +1186,7 @@ impl Environment {
             let refs = kind.map(|k| reference_profile(k, field, config, air, level));
             let y0 = ((lo / cell) - 1.0).floor().max(0.0) as usize;
             let y1 = ((hi / cell) + 1.0).ceil().min(field.ny as f32) as usize;
+            let mut changed = false;
             for y in y0..y1 {
                 let cy = (y as f32 + 0.5) * cell;
                 for x in 0..field.nx {
@@ -1210,8 +1198,12 @@ impl Environment {
                     } else if !solid && field.solid[i] {
                         field.data[i] = refs.as_ref().map_or(0.0, |r| r[y]);
                     }
+                    changed |= field.solid[i] != solid;
                     field.solid[i] = solid;
                 }
+            }
+            if changed {
+                field.rock_changed();
             }
         }
         self.water_cells = 0;
@@ -1372,6 +1364,9 @@ fn emit_disc(field: &mut Field, pos: Vec2, radius: f32, amount: f32) -> usize {
     }
     if cells.is_empty() {
         let i = field.index_at(pos);
+        if field.solid[i] {
+            return 0;
+        }
         cells.push(i);
     }
     let per = amount / cells.len() as f32 / field.cell_area();

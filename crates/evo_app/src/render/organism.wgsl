@@ -549,8 +549,11 @@ fn part_look(in: VertexOutput, kind: u32) -> vec4<f32> {
         col = chitin * mix(1.1, 0.7, clamp(-dist / max(w, 1e-3), 0.0, 1.0));
         col = mix(col, chitin * 0.5, (1.0 - smoothstep(-aa, aa * 2.0, joints)) * knob * 0.6);
     } else if kind == 8u {
-        // Holdfast: a sucker disc that grows into a branching root system.
-        let stem = fill(abs(c), w * 0.28, aa) * step(0.0, a) * step(a, 0.5);
+        // Holdfast: a sucker disc that grows into a branching root system. The stem reaches into
+        // the disc, and draws back to where the roots part as they take its place. Its foot is
+        // under the body, so that no gap opens where the rippling wall dips.
+        let stem_end = mix(0.8, 0.5, smoothstep(0.3, 0.5, s));
+        let stem = fill(abs(c), w * 0.28 + aa * 0.3, aa) * step(-0.3, a) * step(a, stem_end);
         let n = 2 + i32(floor(s * 5.0));
         var roots = 0.0;
         for (var k = 0; k < 7; k++) {
@@ -596,8 +599,7 @@ fn part_look(in: VertexOutput, kind: u32) -> vec4<f32> {
         col *= 1.0 - 0.3 * joint * smoothstep(0.35, 0.5, s) * detail;
         let plume = smoothstep(0.65, 0.8, s) * detail;
         if plume > 0.0 {
-            let f = fract(a * 16.0 - dist / 0.12);
-            let hair = step(f, 0.15) * step(dist, 0.12) * step(0.15, a) * inside;
+            let hair = plume_hairs(a, dist, 0.12, aa) * inside;
             col = mix(col, vec3<f32>(0.9, 0.85, 0.7), hair * (1.0 - alpha));
             alpha = max(alpha, hair * plume * 0.7);
         }
@@ -650,9 +652,10 @@ fn part_look(in: VertexOutput, kind: u32) -> vec4<f32> {
         }
     } else if kind == 15u {
         // Shell plate: a thin scale, then a plate with growth lines, then a thick ridged plate.
-        let rb = 1.0 / (0.08 + 0.25 * s);
-        let ac = a + c * c / (2.0 * rb);
-        alpha = fill(abs(ac - 0.5), 0.5, aa) * fill(abs(c), w, aa);
+        // Bent to the body under it, and thinner toward its edges.
+        let across = min(abs(c) / max(w, 1e-3), 1.0);
+        let ac = a + plate_sag(in) * across * across;
+        alpha = plate(ac, c, w, aa * plate_slope(in, across, w));
         col = mix(base * 0.45, vec3<f32>(0.55, 0.5, 0.4), 0.45);
         let lines = 1.0 - smoothstep(0.0, 0.15, abs(fract(ac * (2.0 + 4.0 * s)) - 0.5));
         col *= 1.0 - 0.25 * lines * smoothstep(0.35, 0.5, s) * detail;
@@ -671,6 +674,26 @@ fn part_look(in: VertexOutput, kind: u32) -> vec4<f32> {
 // that pair of kinds, drawn continuously in how far along it is (t: 0 = the lower-numbered
 // kind, 1 = the other): features grow, shrink, split, fuse and bend into the other kind's,
 // rather than one kind fading into the other.
+
+// How far back the edges of a shell plate curve from its middle, to follow the body under it (in
+// part lengths; `push_parts` in render/mod.rs works it out).
+fn plate_sag(in: VertexOutput) -> f32 {
+    return in.wound.y * 4.0;
+}
+
+// How much faster the depth through a plate changes where it slants (to keep its edge as sharp).
+fn plate_slope(in: VertexOutput, across: f32, w: f32) -> f32 {
+    return length(vec2<f32>(1.0, 2.0 * plate_sag(in) * across / max(w, 1e-3)));
+}
+
+// A shell plate's coverage: `ac` through it (0 the underside, 1 the top), `c` across it.
+fn plate(ac: f32, c: f32, w: f32, aa: f32) -> f32 {
+    let x = min(abs(c) / max(w, 1e-3), 1.0);
+    let thick = sqrt(max(1.0 - x * x * x * x, 0.0));
+    // (No softer than half its thickness, so a thin one doesn't fade away.)
+    let soft = min(aa, 0.5);
+    return min(fill(ac, thick, soft), 1.0 - fill(ac, 0.0, soft)) * fill(abs(c), w, aa);
+}
 
 // What a part's look is drawn from.
 struct PartIn {
@@ -691,6 +714,7 @@ struct PartIn {
     photo: f32,
     dead: bool,
     uv: vec2<f32>,
+    sag: f32,      // how far a shell plate's edges curve back (see `plate_sag`)
     sway: Sway,
 };
 
@@ -723,6 +747,7 @@ fn part_in(in: VertexOutput) -> PartIn {
     p.photo = in.diet.x;
     p.dead = dead;
     p.uv = in.uv;
+    p.sag = plate_sag(in);
     p.sway = Sway(in.body.y, time, phase, activity, in.chem.z, (in.chem.w * 2.0 - 1.0) * 0.75, gape);
     return p;
 }
@@ -1006,7 +1031,11 @@ fn holdfast_end(p: PartIn, q: vec2<f32>, p0: vec2<f32>, reach: f32, spread: f32,
     roots *= smoothstep(0.2, 0.35, p.s) * step(0.001, size);
     let disc = fill(length(vec2<f32>((p.a - 0.85) / 0.15, q.y / max(w * 0.7 * size, 1e-3))), 1.0, aa * 6.0)
         * (1.0 - smoothstep(0.3, 0.5, p.s)) * step(0.001, size);
-    return max(roots, disc);
+    // What holds the disc: a stem from `p0`, until there are roots instead.
+    let hold = seg(q, p0, vec2<f32>(0.85, 0.0)).x;
+    let stem = fill(hold, w * 0.28 * thick + aa * 0.3, aa)
+        * (1.0 - smoothstep(0.3, 0.5, p.s)) * step(0.001, size);
+    return max(roots, max(disc, stem));
 }
 
 fn root_color(p: PartIn, q: vec2<f32>) -> vec3<f32> {
@@ -1068,10 +1097,18 @@ fn leg_to_holdfast(p: PartIn, t: f32) -> vec4<f32> {
     return vec4<f32>(col, max(limb, roots));
 }
 
+// The hairs of a feathery antenna, `reach` long and slanting toward its tip, shorter near both
+// ends of it.
+fn plume_hairs(a: f32, dist: f32, reach: f32, aa: f32) -> f32 {
+    let along = a - dist * 0.55;
+    let off = abs(fract(along * 15.0) - 0.5) / 15.0;
+    let most = reach * smoothstep(0.1, 0.3, along) * (1.0 - 0.6 * smoothstep(0.6, 1.0, along));
+    return fill(off, 0.007, aa * 0.7) * (1.0 - smoothstep(most - aa, most + aa, dist)) * step(0.12, along);
+}
+
 // The feathery plume of a large antenna, its hairs `reach` long.
 fn plume(p: PartIn, dist: f32, reach: f32) -> f32 {
-    let f = fract(p.a * 16.0 - dist / 0.12);
-    return step(f, 0.15) * step(dist, reach) * step(0.15, p.a) * step(p.a, 1.0)
+    return plume_hairs(p.a, dist, reach, p.aa) * step(p.a, 1.0)
         * smoothstep(0.65, 0.8, p.s) * p.detail;
 }
 
@@ -1229,10 +1266,10 @@ fn spine_to_shell(p: PartIn, t: f32) -> vec4<f32> {
     let s = p.s;
     let aa = p.aa;
     let c = p.c - kind_sway(13u, p.a, p.sway) * (1.0 - t);
-    let rb = 1.0 / (0.08 + 0.25 * s);
-    let ac = p.a + c * c / (2.0 * rb) * t;
+    let ac = p.a + p.sag * min(c * c / max(w * w, 1e-6), 1.0) * t;
     let hw = w * mix(1.0 - clamp(ac, 0.0, 1.0), 1.0, t);
-    var alpha = fill(abs(ac - 0.5), 0.5, aa) * fill(abs(c), hw + aa * 0.3, aa);
+    let flat = fill(abs(ac - 0.5), 0.5, aa) * fill(abs(c), hw + aa * 0.3, aa);
+    var alpha = mix(flat, min(flat, plate(ac, c, w, aa)), t);
     let freq = mix(6.0, 2.0 + 4.0 * s, t);
     let line = 1.0 - smoothstep(mix(0.15, 0.0, t), mix(0.25, 0.15, t), abs(fract(ac * freq) - 0.5));
     let marks = mix(0.3 * smoothstep(0.4, 0.55, s), 0.25 * smoothstep(0.35, 0.5, s), t) * p.detail;
@@ -1434,7 +1471,9 @@ struct Mouth {
 // cilia beating inward, that widens and ripples while swallowing; jaws at the mouth add hooked
 // grasping spines at its corners. (Mandibles are body parts, drawn separately.)
 // scavengers: siphon pore -> proboscis ringed with beating cilia.
-fn mouth(q: vec2<f32>, dq: f32, angle: f32, hunt: f32, jaws: f32, scav: f32, eating: f32, base: vec3<f32>, seed: f32, time: f32, aa: f32) -> Mouth {
+// `q` is in half-widths of the head, with the nose at x = 1; `long` is how long the head is in
+// them (1 = round): on a pointed one, the groove opens where the snout is as wide as it is.
+fn mouth(q: vec2<f32>, long: f32, hunt: f32, jaws: f32, scav: f32, eating: f32, base: vec3<f32>, seed: f32, time: f32, aa: f32) -> Mouth {
     var m: Mouth;
     m.dark = 0.0;
     m.cut = 0.0;
@@ -1451,26 +1490,31 @@ fn mouth(q: vec2<f32>, dq: f32, angle: f32, hunt: f32, jaws: f32, scav: f32, eat
         let open_w = smoothstep(0.25, 0.4, hunt);
         let half = (0.08 + 0.26 * hunt) * (1.0 + 0.45 * gulp) * open_w;
         let depth = 0.3 + 0.3 * hunt;
-        let u = 1.0 - q.x;                            // depth from the front
+        let wide = 0.08 + 0.26 * hunt;
+        let blunt = 1.0 - sqrt(1.0 - wide * wide);    // how far back a round head is that wide
+        let back = blunt * (long - 1.0);
+        let u = 1.0 - back - q.x;                     // depth from the front
+        let ahead = step(-max(back, 0.0) - 0.1, u);   // (the snout ahead of it gapes too)
         let taper = clamp(1.0 - u / depth, 0.0, 1.0);
         let w = half * sqrt(taper);
         let e = w - abs(q.y);                         // > 0 inside the funnel
-        let inside = smoothstep(-aa, aa, e) * step(0.0, u) * step(u, depth) * open_w;
+        let inside = smoothstep(-aa, aa, e) * ahead * step(u, depth) * open_w;
         // The gullet darkens inward and ripples while swallowing.
         let ripple = eating * 0.35 * (0.5 + 0.5 * sin(u / depth * 14.0 + time * 12.0));
         m.dark = max(m.dark, inside * (0.85 + 0.15 * (1.0 - taper) - ripple));
         // A pale fold of membrane along the rim.
-        m.lip = open_w * (1.0 - smoothstep(0.0, 0.035 + aa, abs(e + 0.03))) * step(0.0, u) * step(u, depth * 0.9);
+        m.lip = open_w * (1.0 - smoothstep(0.0, 0.035 + aa, abs(e + 0.03))) * ahead * step(u, depth * 0.9);
 
         // Cilia: rooted along both walls of the groove and reaching into it, slanted back down
         // the throat and beating in waves, sweeping food in.
-        let cilia_w = open_w * smoothstep(0.3, 0.5, hunt);
+        // (Too fine to tell apart, they're left out.)
+        let cilia_w = open_w * smoothstep(0.3, 0.5, hunt) * (1.0 - smoothstep(0.018, 0.03, aa));
         if cilia_w > 0.0 {
             let inward = e;                            // distance in from the wall
             let reach = min(0.06 + 0.05 * hunt, w * 0.85);
             let beat = 0.5 + 0.35 * sin(time * (10.0 + 10.0 * eating) - u * 30.0 + seed * 9.0);
-            let lean = fract((u - inward * beat) * 18.0);
-            let hair = step(0.004, inward) * step(inward, reach) * step(lean, 0.2)
+            let lean = abs(fract((u - inward * beat) * 14.0) - 0.5) / 14.0;
+            let hair = step(0.004, inward) * step(inward, reach) * fill(lean, 0.008, aa * 0.7)
                 * step(0.01, u) * step(u, depth * 0.85) * cilia_w;
             if hair > m.top.a {
                 m.top = vec4<f32>(base * 0.6 + vec3<f32>(0.35, 0.33, 0.3), hair * 0.6);
@@ -1485,7 +1529,7 @@ fn mouth(q: vec2<f32>, dq: f32, angle: f32, hunt: f32, jaws: f32, scav: f32, eat
             for (var k = 0; k < pairs; k++) {
                 let back_k = f32(k) * 0.1;
                 for (var side = -1.0; side <= 1.0; side += 2.0) {
-                    let corner = vec2<f32>(1.0 - back_k - 0.02, side * (half * sqrt(max(1.0 - back_k / depth, 0.0)) + 0.02));
+                    let corner = vec2<f32>(0.96 - back - back_k, side * (half * sqrt(max(1.0 - back_k / depth, 0.0)) + 0.02));
                     let reach = 0.1 + 0.14 * jaws;
                     let mid = corner + vec2<f32>(reach * 0.55, -side * reach * 0.35 * close);
                     let tip = corner + vec2<f32>(reach * 0.6, -side * reach * (1.0 - 0.1 * close)) * vec2<f32>(close, 1.0);
@@ -1527,9 +1571,9 @@ fn mouth(q: vec2<f32>, dq: f32, angle: f32, hunt: f32, jaws: f32, scav: f32, eat
             let ang = (f32(k) - 2.0) * 0.45 + 0.15 * sin(time * 12.0 + f32(k) * 1.3 + seed * 5.0);
             let dir = vec2<f32>(cos(ang), sin(ang));
             let h = seg(q, tip + dir * r, tip + dir * (r + 0.15 + 0.15 * scav));
-            let a = (1.0 - smoothstep(0.015 + aa * 0.5, 0.025 + aa, h.x)) * cilia_w;
+            let a = fill(h.x, 0.02 * (1.0 - 0.6 * h.y) + aa * 0.3, aa * 0.8) * cilia_w * 0.9;
             if a > m.top.a {
-                m.top = vec4<f32>(vec3<f32>(0.9, 0.8, 0.65), a * 0.9);
+                m.top = vec4<f32>(vec3<f32>(0.9, 0.8, 0.65), a);
             }
         }
     }
@@ -1565,11 +1609,31 @@ fn body_width(b: Body, x: f32) -> f32 {
     return b.hw * (1.0 - b.taper * (b.hl - xc) / (2.0 * b.hl));
 }
 
-// Normalized distance to the outline (x; < 1 inside) at q0 (radius units), and how close q0
-// is to a crease between two segments (y, 0..1).
-fn segment_distance(b: Body, q0: vec2<f32>) -> vec2<f32> {
+// How far apart (in normalized distance) two beads start to run together at the waist between
+// them (as `parts::WAIST_BLEND`).
+const WAIST_BLEND: f32 = 0.4;
+
+struct Outline {
+    d: f32,       // normalized distance to the outline (< 1 inside)
+    crease: f32,  // how close to a crease between two segments (0..1)
+    per: f32,     // how much `d` changes per radius unit here
+    even: f32,    // `per` against the flanks': scales a width in `d` so it's as wide all round
+};
+
+// How fast the normalized distance `d` of an ellipse with these half axes changes at `p`.
+fn ellipse_slope(p: vec2<f32>, axes: vec2<f32>, d: f32) -> f32 {
+    return max(length(p / (axes * axes)) / max(d, 1e-3), 1e-3);
+}
+
+fn body_outline(b: Body, q0: vec2<f32>) -> Outline {
+    var o: Outline;
+    o.crease = 0.0;
     if b.segments <= 1u {
-        return vec2<f32>(length(q0 / vec2<f32>(b.hl, body_width(b, q0.x))), 0.0);
+        let axes = vec2<f32>(b.hl, body_width(b, q0.x));
+        o.d = length(q0 / axes);
+        o.per = ellipse_slope(q0, axes, o.d);
+        o.even = min(o.per * min(axes.x, axes.y), 1.0);
+        return o;
     }
     let n = f32(b.segments);
     let half = b.hl / n;
@@ -1581,16 +1645,45 @@ fn segment_distance(b: Body, q0: vec2<f32>) -> vec2<f32> {
         }
         let c = b.hl - (2.0 * f32(k) + 1.0) * half;
         let w = body_width(b, c) * select(1.0, HEAD_WIDTH, k == 0u);
-        let dk = length((q0 - vec2<f32>(c, 0.0)) / vec2<f32>(half * SEGMENT_OVERLAP, w));
+        let axes = vec2<f32>(half * SEGMENT_OVERLAP, w);
+        let pk = q0 - vec2<f32>(c, 0.0);
+        let dk = length(pk / axes);
         if dk < d1 {
             d2 = d1;
             d1 = dk;
+            o.per = ellipse_slope(pk, axes, dk);
+            o.even = min(o.per * min(axes.x, axes.y), 1.0);
         } else if dk < d2 {
             d2 = dk;
         }
     }
-    let crease = (1.0 - smoothstep(0.0, 0.2, d2 - d1)) * step(d1, 1.0);
-    return vec2<f32>(d1, crease);
+    // Neighbours run together in a soft waist.
+    let h = max(WAIST_BLEND - (d2 - d1), 0.0) / WAIST_BLEND;
+    o.d = d1 - h * h * WAIST_BLEND * 0.25;
+    o.crease = (1.0 - smoothstep(0.0, 0.2, d2 - d1)) * step(o.d, 1.0);
+    return o;
+}
+
+// The head, for what's drawn on it (the mouth) to keep its shape on a body of any length.
+struct Head {
+    nose: f32,    // how far forward it reaches (radius units)
+    hw: f32,      // its half-width (radius units; `BodyShape::head_width`)
+    long: f32,    // its length from its widest point to the nose, in half-widths
+};
+
+fn head_shape(b: Body) -> Head {
+    var h: Head;
+    if b.segments <= 1u {
+        h.nose = b.hl;
+        h.hw = body_width(b, b.hl * 0.5);
+        h.long = b.hl / h.hw;
+        return h;
+    }
+    let half = b.hl / f32(b.segments);
+    h.nose = b.hl - half + half * SEGMENT_OVERLAP;
+    h.hw = body_width(b, b.hl - half) * HEAD_WIDTH;
+    h.long = half * SEGMENT_OVERLAP / h.hw;
+    return h;
 }
 
 /// Its pattern gene's markings at a point: how strongly it's marked there (0..1), and a faint
@@ -1766,19 +1859,22 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Distance to the outline (1 = edge), bead by bead for segmented bodies, and a crease
     // where neighboring segments meet.
     let back = vec2<f32>(q.x * bs.hl, q.y * body_width(bs, q.x * bs.hl));
-    let beads = segment_distance(bs, back);
-    let db = beads.x;
-    let crease = beads.y;
+    let line = body_outline(bs, back);
+    let db = line.d;
+    let crease = line.crease;
+    // One pixel, and a width that's 1 on the flanks, in `db`: even all round a long body.
+    let px_d = 1.2 / max(radius_px, 0.3) * line.per;
+    let even = line.even;
 
     // Membrane undulation (still for the dead).
     let wobble_amp = select(0.035, 0.05, dead);
     let wobble_t = select(time * 1.3, 0.0, dead);
-    var edge = 1.0 + wobble_amp * sin(angle * 5.0 + wobble_t + seed * 30.0);
+    var edge = 1.0 + wobble_amp * even * sin(angle * 5.0 + wobble_t + seed * 30.0);
     if dead {
         // Gone slack: the outline sags in here and there.
-        edge -= 0.09 * in.wound.w * smoothstep(0.0, 1.0, sin(angle * 2.0 + seed * 23.0));
+        edge -= 0.09 * even * in.wound.w * smoothstep(0.0, 1.0, sin(angle * 2.0 + seed * 23.0));
     }
-    // Emaciated: having lost much of its weight, it's sunken in between a few ribs of membrane
+    // Emaciated: having lost much of its weight, it's slightly sunken in between a few ribs of membrane
     // that still hold its size, and slack folds run in from the hollows.
     let gaunt = select(1.0 - smoothstep(0.4, 0.9, in.state.w), 0.0, dead);
     var fold = 0.0;
@@ -1787,7 +1883,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let sag = 0.5 + 0.3 * sin(angle * 3.0 + seed * 29.0) + 0.2 * sin(ribs);
         // (Less at the two ends, which would turn to spikes on a long body.)
         let flank = mix(1.0, smoothstep(0.0, 0.6, abs(sin(angle))), smoothstep(1.2, 2.0, bs.hl / body_width(bs, 0.0)));
-        edge -= gaunt * (0.04 + 0.28 * sag * flank);
+        edge -= gaunt * even * (0.015 + 0.09 * sag * flank);
         let crinkle = sin(ribs + dq * 5.0 * sin(seed * 9.0 + angle));
         fold = gaunt * smoothstep(0.75, 1.0, crinkle) * smoothstep(0.35, 0.7, dq);
     }
@@ -1819,7 +1915,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         tear_cut *= tear.x;
         tear_raw = max(tear_raw, tear.y);
     }
-    var alpha = (1.0 - smoothstep(edge - aa, edge + aa, db)) * tear_cut;
+    var alpha = (1.0 - smoothstep(edge - px_d, edge + px_d, db)) * tear_cut;
 
     // Interior shading: lit center, darker rim (per segment).
     var col = base * mix(1.25, 0.75, smoothstep(0.0, 1.0, db));
@@ -1841,24 +1937,28 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let hunt = in.diet.w;
         // Chloroplasts: green when they release oxygen, purple when they use minerals instead.
         if photo > 0.05 {
-            let chloro = dots(q0 * 5.0 + vec2<f32>(seed * 10.0), 0.28, seed * 7.0) * step(dq, 0.85);
+            let chloro = dots(q0 * 5.0 + vec2<f32>(seed * 10.0), 0.28, seed * 7.0) * step(db, 0.85);
             let pigment = mix(vec3<f32>(0.4, 0.06, 0.36), vec3<f32>(0.08, 0.45, 0.06), in.chem.x);
             col = mix(col, pigment, chloro * photo * 0.7);
         }
         // Nitrogen fixers: a few large pale cells.
         if in.chem.z > 0.05 {
-            let cyst = dots(q0 * 2.2 + vec2<f32>(seed * 3.0), 0.35, seed * 11.0) * step(dq, 0.8);
+            let cyst = dots(q0 * 2.2 + vec2<f32>(seed * 3.0), 0.35, seed * 11.0) * step(db, 0.8);
             col = mix(col, vec3<f32>(0.85, 0.85, 0.6), cyst * in.chem.z * 0.8);
         }
         if scav > 0.05 {
-            let granule = dots(q0 * 7.0 - vec2<f32>(seed * 5.0), 0.2, seed * 3.0) * step(dq, 0.9);
+            let granule = dots(q0 * 7.0 - vec2<f32>(seed * 5.0), 0.2, seed * 3.0) * step(db, 0.9);
             col = mix(col, vec3<f32>(0.25, 0.13, 0.04), granule * scav * 0.75);
         }
         // Chemotrophs glow from within (blooms).
         col += vec3<f32>(0.15, 0.9, 1.1) * chemo * 1.6 * exp(-dq * dq * 5.0);
 
         // Mouth (see `mouth`): darkened interior, carved opening, lips.
-        let mo = mouth(q, dq, angle, hunt, jaws, scav, eating, base, seed, time, aa);
+        // In the head's own units: its half-width, with the nose at x = 1.
+        let head = head_shape(bs);
+        let mq = vec2<f32>((q0.x - head.nose) / head.hw + 1.0, q0.y / head.hw);
+        let maa = 1.2 / max(radius_px * head.hw, 0.3);
+        let mo = mouth(mq, head.long, hunt, jaws, scav, eating, base, seed, time, maa);
         col = mix(col, base * 0.06 + vec3<f32>(0.03, 0.01, 0.03), mo.dark);
         col = mix(col, base * 1.35 + vec3<f32>(0.08), mo.lip * 0.7);
         alpha *= 1.0 - mo.cut;
@@ -1870,9 +1970,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let health = in.state.y;
         col *= 0.55 + 0.45 * smoothstep(0.0, 0.35, energy);
         col = mix(col, col * vec3<f32>(1.3, 0.5, 0.5), (1.0 - health) * 0.6);
-        // The emaciated are drained of colour, and wrinkled.
+        // The emaciated are a little faded, and wrinkled.
         let grey = dot(col, vec3<f32>(0.3, 0.55, 0.15));
-        col = mix(col, vec3<f32>(grey * 1.05, grey, grey * 0.85) * 0.85, gaunt * 0.6);
+        col = mix(col, vec3<f32>(grey * 1.05, grey, grey * 0.85) * 0.85, gaunt * 0.3);
         col *= 1.0 - 0.45 * fold;
 
         // Plague: sickly yellow-green blotches that pulse.
@@ -1884,18 +1984,21 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Nucleus (in the head segment of segmented bodies).
-    var nq = q;
+    // It stays roundish, however long the body.
+    var cell = vec2<f32>(bs.hl, body_width(bs, -0.15 * bs.hl));
+    var cell_x = 0.0;
     if bs.segments > 1u {
         let half = bs.hl / f32(bs.segments);
-        let head_w = body_width(bs, bs.hl - half) * HEAD_WIDTH;
-        nq = (back - vec2<f32>(bs.hl - half, 0.0)) / vec2<f32>(half * SEGMENT_OVERLAP, head_w);
+        cell = vec2<f32>(half * SEGMENT_OVERLAP, body_width(bs, bs.hl - half) * HEAD_WIDTH);
+        cell_x = bs.hl - half;
     }
-    let nucleus_c = vec2<f32>(-0.15, 0.1 * sin(seed * 20.0));
-    let nucleus = 1.0 - smoothstep(0.24, 0.3, length(nq - nucleus_c));
+    let nucleus_c = vec2<f32>(cell_x - 0.15 * cell.x, 0.1 * sin(seed * 20.0) * cell.y);
+    let nucleus_r = min(cell, 1.5 * cell.yx);
+    let nucleus = 1.0 - smoothstep(0.24, 0.3, length((back - nucleus_c) / nucleus_r));
     col = mix(col, col * 0.45 + vec3<f32>(0.03, 0.02, 0.05), nucleus * 0.8 * (1.0 - burst.hollow));
 
     // Membrane rim light.
-    col += base * 0.5 * smoothstep(edge - 0.18, edge - 0.02, db) * (1.0 - mouth_dark);
+    col += base * 0.5 * smoothstep(edge - 0.18 * even, edge - 0.02 * even, db) * (1.0 - mouth_dark);
 
     col = mix(col, vec3<f32>(0.6, 0.12, 0.1) + base * 0.25, tear_raw * 0.75);
 

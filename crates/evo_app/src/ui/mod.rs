@@ -73,8 +73,8 @@ pub struct UiState {
     pub ticker_expanded: bool,
     pub show_notebook: bool,
     notebook: notebook::NotebookState,
-    /// The inspector's unfolded tile (kept from one organism to the next).
-    inspector_tile: Option<inspector::Topic>,
+    /// The inspector's lower half (kept from one organism to the next).
+    inspector_lower: inspector::Lower,
     /// A short message in the corner (e.g. "recorded in the notebook") and when it appeared.
     pub toast: Option<(String, std::time::Instant)>,
     history_filter: [bool; 4],
@@ -82,7 +82,7 @@ pub struct UiState {
     pub map_mode: MapMode,
     /// The map button's list of overlays is open.
     map_menu: bool,
-    /// Settings (main menu, help, volume) are open.
+    /// Settings (main menu, help, rules, volume, UI size) are open.
     game_menu: bool,
     charts: charts::ChartState,
     fps: f64,
@@ -111,7 +111,7 @@ impl Default for UiState {
             ticker_expanded: false,
             show_notebook: false,
             notebook: Default::default(),
-            inspector_tile: None,
+            inspector_lower: Default::default(),
             toast: None,
             history_filter: [true; 4],
             show_senses: true,
@@ -404,7 +404,7 @@ fn draw_ui(
             &sim.world,
             id,
             &mut selection,
-            &mut ui_state.inspector_tile,
+            &mut ui_state.inspector_lower,
         ) {
             Some(inspector::Action::Record) => record = Some(id),
             Some(inspector::Action::OpenNotebook) => {
@@ -412,6 +412,9 @@ fn draw_ui(
                     ui_state.notebook.show_entry(i);
                 }
                 ui_state.show_notebook = true;
+            }
+            Some(inspector::Action::Nickname(species, name)) => {
+                sim.world.species.set_nickname(species, &name);
             }
             None => {}
         }
@@ -459,7 +462,8 @@ fn draw_ui(
         let result = sim.world.record_specimen(id);
         let notebook = &sim.world.notebook;
         if let Some(i) = sim.world.notebook_entry(id) {
-            let name = &notebook.entries[i].name;
+            let entry = &notebook.entries[i];
+            let name = sim.world.species.nickname(entry.species).unwrap_or(&entry.name);
             let msg = match result {
                 Recorded::NewEntry => Some(format!("New notebook entry: {name} (N to open)")),
                 Recorded::Specimen => Some(format!("Another {name} sketched in the notebook")),
@@ -475,10 +479,15 @@ fn draw_ui(
 
     if ui_state.show_notebook && ui_state.fonts_ready {
         let mut open = true;
-        if let Some(notebook::Action::TearOut(species)) =
-            notebook::draw(ctx, &sim.world, &mut ui_state.notebook, &mut open)
-        {
-            sim.world.notebook.remove(species);
+        match notebook::draw(ctx, &sim.world, &mut ui_state.notebook, &mut open) {
+            Some(notebook::Action::TearOut(species)) => sim.world.notebook.remove(species),
+            Some(notebook::Action::Nickname(species, name)) => {
+                sim.world.species.set_nickname(species, &name)
+            }
+            Some(notebook::Action::Note(species, note)) => {
+                sim.world.notebook.set_note(species, &note)
+            }
+            None => {}
         }
         ui_state.show_notebook = open;
     }
@@ -491,7 +500,12 @@ fn draw_ui(
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
-            .show(ctx, help);
+            .show(ctx, |ui| {
+                // (It scrolls if it's taller than the view.)
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() - 60.0)
+                    .show(ui, help)
+            });
         ui_state.show_help = open;
     }
     Ok(())
@@ -920,6 +934,7 @@ fn help(ui: &mut egui::Ui) {
         help_section(ui, "Panels", HELP_PANELS);
         help_row(ui, &[K("Tab")], "Hide all the UI");
         help_row(ui, &[K("F11")], "Fullscreen");
+        help_row(ui, &[K("Ctrl"), K("+"), Or, K("-")], "UI size (Ctrl 0: normal)");
         help_row(ui, &[K("L")], "Species list");
         help_row(ui, &[K("G")], "Charts and family tree");
         help_row(ui, &[K("E")], "History (expand the events)");

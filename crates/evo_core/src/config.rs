@@ -360,7 +360,7 @@ pub struct TimeConfig {
 impl Default for TimeConfig {
     fn default() -> Self {
         Self {
-            dt: 1.0 / 30.0,
+            dt: 1.0 / 20.0,
             day_length: 600.0,
             year_length: 6.0,
         }
@@ -650,12 +650,8 @@ pub struct PartsConfig {
     pub frond_span: f32,
     /// Extra nutrient-uptake surface per unit of frond length.
     pub frond_uptake: f32,
-    /// Parts on the tip of a stalk work this much better (raised eyes, fronds, lures).
+    /// Parts on the tip of a stalk work this much better (raised eyes, antennae and fronds).
     pub stalk_bonus: f32,
-    /// Light of a full-strength lure, as a fraction of surface noon light.
-    pub lure_brightness: f32,
-    /// Radius of a full-strength lure's glow.
-    pub lure_radius: f32,
     /// Distance from rock (beyond the body) that still counts as touching it.
     pub contact_margin: f32,
     /// Every organism sees (light, bodies, carcasses) and smells (minerals, oxygen, detritus,
@@ -680,6 +676,11 @@ pub struct PartsConfig {
     pub legacy_eye_dark: Option<f32>,
     #[serde(skip_serializing, rename = "eye_light")]
     pub legacy_eye_light: Option<f32>,
+    /// No longer used (lures are taken for creatures, and light nothing); still read likewise.
+    #[serde(skip_serializing, rename = "lure_brightness")]
+    pub legacy_lure_brightness: Option<f32>,
+    #[serde(skip_serializing, rename = "lure_radius")]
+    pub legacy_lure_radius: Option<f32>,
 }
 
 impl Default for PartsConfig {
@@ -693,8 +694,6 @@ impl Default for PartsConfig {
             frond_span: 0.45,
             frond_uptake: 0.3,
             stalk_bonus: 1.3,
-            lure_brightness: 0.3,
-            lure_radius: 160.0,
             contact_margin: 2.0,
             base_sense: 4.0,
             shell_insulation: 1.0,
@@ -705,6 +704,8 @@ impl Default for PartsConfig {
             legacy_antenna_range: None,
             legacy_eye_dark: None,
             legacy_eye_light: None,
+            legacy_lure_brightness: None,
+            legacy_lure_radius: None,
         }
     }
 }
@@ -976,8 +977,13 @@ pub struct FeedingConfig {
     pub assimilation: f32,
     /// Prey radius ≤ this × hunter radius can be engulfed whole.
     pub engulf_ratio: f32,
-    /// Engulf success chance per second of contact at full hunting capability.
+    /// Engulf success chance per second of contact at full hunting capability, for the largest
+    /// prey it can engulf (see `engulf_size_power`).
     pub engulf_rate: f32,
+    /// Smaller prey goes down faster: `engulf_rate` × (largest it can engulf ÷ prey radius) to
+    /// this power. At 2 a hunter swallows about as much mass per second whatever the size; at 0
+    /// one tiny prey takes as long as one large one.
+    pub engulf_size_power: f32,
     /// Prey held onto rock by a holdfast is this many times less likely to be engulfed.
     pub anchor_engulf_resist: f32,
     /// The same for prey held onto a bigger organism by its holdfast.
@@ -994,6 +1000,9 @@ pub struct FeedingConfig {
     /// Speed at which full-strength tentacles drag what they hold toward the mouth
     /// (× √hunter radius), shared between the two bodies by mass.
     pub tentacle_pull: f32,
+    /// Seconds a full-strength tentacle takes to pull a full-strength holdfast off the body it's
+    /// latched onto (longer for a weaker tentacle, shorter for a weaker holdfast).
+    pub latch_pull_time: f32,
     /// Bite: mass removed per second per hunter radius² at full capability and jaws.
     pub bite_rate: f32,
     /// Damage reduction at full armor.
@@ -1016,6 +1025,7 @@ impl Default for FeedingConfig {
             assimilation: 0.8,
             engulf_ratio: 0.6,
             engulf_rate: 1.0,
+            engulf_size_power: 2.0,
             anchor_engulf_resist: 3.0,
             latch_engulf_resist: 3.0,
             kin_hunger: 0.6,
@@ -1023,6 +1033,7 @@ impl Default for FeedingConfig {
             body_contact: 0.0,
             mouth_arc: 90.0,
             tentacle_pull: 10.0,
+            latch_pull_time: 1.0,
             bite_rate: 0.3,
             armor_protection: 0.99,
             spike_damage: 0.9,
@@ -1038,13 +1049,17 @@ impl Default for FeedingConfig {
 pub struct SymbiosisConfig {
     /// Most organisms one host can carry.
     pub max_inclusions: usize,
-    /// An inclusion's radius may be at most this × its host's: to survive a swallowing (see
+    /// An inclusion's length may be at most this × its host's width (bodies only, without parts;
+    /// for round ones that's their radii): to survive a swallowing (see
     /// also `feeding.engulf_ratio`, what can be swallowed at all), to be handed down to a
     /// host's offspring, and to grow inside.
     pub max_radius: f32,
     /// The largest that can latch onto a bigger organism's outside with a holdfast: its radius
     /// may be at most this × the bigger one's.
     pub latch_max_radius: f32,
+    /// Those latched onto the same body may overlap by at most this × the smaller one's
+    /// diameter: the smaller lets go. To latch on, one needs a place with half that at most.
+    pub latch_overlap: f32,
     /// What it carries may weigh at most this × the host's mass in all.
     pub room: f32,
     /// Chance of surviving being swallowed at full resistance, by a host that doesn't digest.
@@ -1057,6 +1072,8 @@ pub struct SymbiosisConfig {
     pub nutrient_rate: f32,
     /// Bursting out: the host loses this × (mass that bursts out ÷ its own mass) of its HP.
     pub burst_damage: f32,
+    /// An inclusion with no room left to grow bursts out after this many seconds.
+    pub burst_delay: f32,
 }
 
 impl Default for SymbiosisConfig {
@@ -1065,12 +1082,14 @@ impl Default for SymbiosisConfig {
             max_inclusions: 4,
             max_radius: 0.6,
             latch_max_radius: 0.15,
+            latch_overlap: 0.2,
             room: 0.35,
             survival: 0.15,
             take_rate: 2.0,
             digest_rate: 0.05,
             nutrient_rate: 0.02,
             burst_damage: 0.75,
+            burst_delay: 10.0,
         }
     }
 }
@@ -1080,8 +1099,10 @@ impl Default for SymbiosisConfig {
 pub struct PhysicsConfig {
     /// Vertical drift at full buoyancy (× √radius), units/s.
     pub buoyancy_speed: f32,
-    /// Brownian jitter speed at radius 1 (falls off as 1/radius).
+    /// Brownian jitter speed at radius 1 (falls off as 1/radius, from `brownian_min_radius` up).
     pub brownian: f32,
+    /// Anything smaller than this jitters as if it were this size.
+    pub brownian_min_radius: f32,
     /// An organism with more others than this right by it is in a crowd, and doesn't jitter.
     pub brownian_neighbours: u32,
     /// No longer used (from unreleased versions); still read from their saves.
@@ -1091,7 +1112,7 @@ pub struct PhysicsConfig {
     pub legacy_kin_spacing: Option<f32>,
     /// How quickly velocity follows thrust (/s, divided by √radius).
     pub response: f32,
-    /// Fraction of overlap resolved per tick when bodies push apart.
+    /// Fraction of overlap resolved every 1/30 s when bodies push apart.
     pub push_stiffness: f32,
     /// How firmly crowded bodies keep from being pressed into each other (0 = not at all).
     pub crowd_blocking: f32,
@@ -1114,6 +1135,7 @@ impl Default for PhysicsConfig {
         Self {
             buoyancy_speed: 3.0,
             brownian: 8.0,
+            brownian_min_radius: 2.0,
             brownian_neighbours: 6,
             legacy_brownian_space: None,
             legacy_kin_spacing: None,
@@ -1176,7 +1198,7 @@ pub struct ReproductionConfig {
 impl Default for ReproductionConfig {
     fn default() -> Self {
         Self {
-            min_newborn_radius: 0.25,
+            min_newborn_radius: 0.5,
             legacy_newborn_reserves: None,
             cooldown: 2.0,
         }

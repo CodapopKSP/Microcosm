@@ -10,6 +10,9 @@ use crate::parts::{self, PartKind};
 use crate::rng::{Rng, mix64};
 use crate::traits::{self, Traits};
 
+/// Most characters in a nickname.
+pub const MAX_NICKNAME: usize = 30;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Species {
     pub id: u32,
@@ -53,6 +56,8 @@ pub enum SpeciesEvent {
 pub struct SpeciesRegistry {
     pub species: BTreeMap<u32, Species>,
     pub genera: BTreeMap<u32, Genus>,
+    /// What the viewer calls a species, as they typed it (read it with `nickname`).
+    pub nicknames: BTreeMap<u32, String>,
     next_species: u32,
     next_genus: u32,
     #[serde(skip)]
@@ -926,6 +931,14 @@ impl SpeciesRegistry {
         self.insert_species(genome, genus, Some(parent_species), tick, config)
     }
 
+    /// How far `genome` has drifted from the founder of `species`, as a share of the distance
+    /// that makes a new one (1 = its young would be a new species).
+    pub fn drift(&self, species: u32, genome: &Genome, config: &Config) -> Option<f32> {
+        let sc = &config.species;
+        let s = self.species.get(&species)?;
+        Some(genome.distance(&s.founder, sc) / sc.threshold.max(1e-6))
+    }
+
     /// Whether `genome` is a different kind of organism from `founder` however close their
     /// genes: it clearly eats a different way, or has grown a big enough kind of part the
     /// founder didn't have.
@@ -979,6 +992,34 @@ impl SpeciesRegistry {
             .unwrap_or("?")
     }
 
+    /// The viewer's nickname for a species, if it has one.
+    pub fn nickname(&self, id: u32) -> Option<&str> {
+        self.nicknames.get(&id).map(|s| s.trim()).filter(|s| !s.is_empty())
+    }
+
+    /// Nickname a species (an empty name takes it away). It changes nothing in the simulation.
+    pub fn set_nickname(&mut self, id: u32, nickname: &str) {
+        if nickname.trim().is_empty() {
+            self.nicknames.remove(&id);
+        } else {
+            let text = nickname.chars().filter(|c| !c.is_control()).take(MAX_NICKNAME).collect();
+            self.nicknames.insert(id, text);
+        }
+    }
+
+    /// What to call a species where there's little room: its nickname, or else its name.
+    pub fn called(&self, id: u32) -> &str {
+        self.nickname(id).unwrap_or_else(|| self.name(id))
+    }
+
+    /// "Nickname (Scientific name)", or just its name.
+    pub fn full_name(&self, id: u32) -> String {
+        match self.nickname(id) {
+            Some(n) => format!("{n} ({})", self.name(id)),
+            None => self.name(id).to_string(),
+        }
+    }
+
     /// Established species currently alive.
     pub fn living(&self) -> impl Iterator<Item = &Species> {
         self.species
@@ -1008,6 +1049,24 @@ mod tests {
         let g = Genome::parse(&config.population.ancestor).unwrap();
         let reg = SpeciesRegistry::new(&g, &config);
         (config, g, reg)
+    }
+
+    #[test]
+    fn drift_reaches_one_where_species_split() {
+        let (config, founder, mut reg) = setup();
+        let id = *reg.species.keys().next().unwrap();
+        assert_eq!(reg.drift(id, &founder, &config), Some(0.0));
+        // Genes drift one by one until it splits off.
+        let mut g = founder;
+        let mut before = 0.0;
+        for i in crate::genome::gene::DRIVES..crate::genome::gene::DRIVES + 9 {
+            g.0[i] = 0xFF;
+            let drift = reg.drift(id, &g, &config).unwrap();
+            assert!(drift > before);
+            before = drift;
+            assert_eq!(reg.classify(id, &g, 0, &config) != id, drift > 1.0);
+        }
+        assert!(before > 1.0);
     }
 
     #[test]

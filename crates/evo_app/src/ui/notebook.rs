@@ -9,8 +9,9 @@ use bevy_egui::egui::{
     pos2, vec2,
 };
 use evo_core::genome::drive;
-use evo_core::notebook::{Entry, MAX_SPECIMENS};
+use evo_core::notebook::{Entry, MAX_NOTE, MAX_SPECIMENS};
 use evo_core::rng::Rng;
+use evo_core::species::MAX_NICKNAME;
 use evo_core::traits::{format_game_date, format_game_duration};
 use evo_core::{Traits, World};
 
@@ -81,12 +82,27 @@ pub struct NotebookState {
     pub spread: usize,
     /// An entry to open to, once the pages are laid out.
     goto: Option<usize>,
+    /// What's being written, and in which species' entry.
+    writing: Option<(u32, Writing)>,
+    /// It was only just clicked: put the cursor in it.
+    start: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writing {
+    Nickname,
+    Note,
 }
 
 impl NotebookState {
     /// Open to the spread holding entry `index`.
     pub fn show_entry(&mut self, index: usize) {
         self.goto = Some(index);
+    }
+
+    fn write(&mut self, species: u32, what: Writing) {
+        self.writing = Some((species, what));
+        self.start = true;
     }
 }
 
@@ -151,6 +167,10 @@ fn text_width(painter: &egui::Painter, text: &str, font: FontId) -> f32 {
 pub enum Action {
     /// Tear out a species' entry.
     TearOut(u32),
+    /// Nickname a species (empty: none).
+    Nickname(u32, String),
+    /// Write this note in a species' entry.
+    Note(u32, String),
 }
 
 /// Draw the notebook window. `open` is cleared when it's closed.
@@ -234,7 +254,7 @@ pub fn draw(
                                 0.5,
                             );
                         }
-                        if let Some(a) = entry_page(ui, &painter, r, world, entry, first + k) {
+                        if let Some(a) = entry_page(ui, &painter, r, world, entry, first + k, state) {
                             action = Some(a);
                         }
                     }
@@ -451,7 +471,19 @@ fn contents_list(
     for i in contents_rows(page, entries.len(), r.height()) {
         let e = &entries[i];
         let page = page_of(i, contents) + 1;
-        let name = format!("{}.  {}", i + 1, e.name);
+        let known = world.species.nickname(e.species);
+        let name = match known {
+            Some(n) => {
+                // (Just the nickname if both don't fit on the line.)
+                let both = format!("{}.  {n} ({})", i + 1, e.name);
+                if text_width(painter, &both, hand(17.0)) < r.width() - 60.0 {
+                    both
+                } else {
+                    format!("{}.  {n}", i + 1)
+                }
+            }
+            None => format!("{}.  {}", i + 1, e.name),
+        };
         let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), LINE - 2.0));
         let resp = ui.interact(row, ui.id().with(("contents", i)), Sense::click());
         crate::ui_sfx::silent(&resp);
@@ -481,6 +513,77 @@ fn contents_list(
     }
 }
 
+/// Most height a note takes: longer ones are written smaller.
+const NOTE_HEIGHT: f32 = 62.0;
+
+/// The handwriting that fits `text` in `width` by `NOTE_HEIGHT`, and its height then.
+fn note_font(painter: &egui::Painter, text: &str, width: f32) -> (FontId, f32) {
+    let mut size = 15.0;
+    loop {
+        let font = hand(size);
+        let h = painter
+            .layout(text.to_string(), font.clone(), GRAPHITE, width)
+            .size()
+            .y;
+        if h <= NOTE_HEIGHT || size <= 8.0 {
+            return (font, h);
+        }
+        size -= 0.5;
+    }
+}
+
+/// A line of the page being written on. Returns the new text when it changed.
+fn write_in(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    state: &mut NotebookState,
+    id: egui::Id,
+    text: &str,
+    font: FontId,
+    what: Writing,
+) -> Option<String> {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    // Pencil on paper, rather than the dark interface's colours.
+    let visuals = ui.visuals_mut();
+    visuals.override_text_color = None;
+    visuals.text_cursor.stroke = Stroke::new(1.5, GRAPHITE);
+    visuals.selection.bg_fill = Color32::from_rgb(214, 196, 150);
+    ui.painter().rect_filled(
+        rect.expand2(vec2(4.0, 1.0)),
+        3.0,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+    );
+    let mut text = text.to_string();
+    let faint = GRAPHITE.gamma_multiply(0.45);
+    let edit = match what {
+        Writing::Nickname => egui::TextEdit::singleline(&mut text)
+            .char_limit(MAX_NICKNAME)
+            .hint_text(egui::RichText::new("nickname").color(faint)),
+        // (Enter finishes it, below.)
+        Writing::Note => egui::TextEdit::multiline(&mut text)
+            .char_limit(MAX_NOTE)
+            .desired_rows(1)
+            .return_key(None)
+            .hint_text(egui::RichText::new("write a note").color(faint)),
+    };
+    let r = ui.add(
+        edit.id(id)
+            .font(font)
+            .text_color(GRAPHITE)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width(rect.width()),
+    );
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if std::mem::take(&mut state.start) {
+        r.request_focus();
+    } else if !r.has_focus() || enter {
+        r.surrender_focus();
+        state.writing = None;
+    }
+    r.changed().then_some(text)
+}
+
 /// Half a page: one species' entry.
 fn entry_page(
     ui: &mut egui::Ui,
@@ -489,6 +592,7 @@ fn entry_page(
     world: &World,
     entry: &Entry,
     index: usize,
+    state: &mut NotebookState,
 ) -> Option<Action> {
     let mut action = None;
     let latest = entry.specimens.last()?;
@@ -508,21 +612,56 @@ fn entry_page(
     let sw = status
         .as_ref()
         .map_or(0.0, |(text, _)| text_width(painter, text, hand(13.5)));
-    let name = format!("{}.  {}", index + 1, entry.name);
+    let species = entry.species;
+    let writing = state.writing.filter(|w| w.0 == species).map(|w| w.1);
+    let nickname = world.species.nickname(species);
+    let number = format!("{}.  ", index + 1);
+    let name = format!("{number}{}", nickname.unwrap_or(&entry.name));
+    // (After a nickname comes the scientific name, smaller.)
+    let scientific = nickname.map(|_| format!("  {}", entry.name));
     // One line, clear of the notes on the right: a long name is written smaller.
     let room = r.width() - ww.max(sw) - 14.0;
-    let full = text_width(painter, &name, hand_bold(23.0));
+    let full = text_width(painter, &name, hand_bold(23.0))
+        + scientific
+            .as_ref()
+            .map_or(0.0, |s| text_width(painter, s, hand(16.0)));
     let size = (23.0 * room / full.max(1.0)).clamp(12.0, 23.0);
     let name_font = hand_bold(size);
-    let nw = text_width(painter, &name, name_font.clone());
-    write(
-        painter,
-        r.min + vec2(0.0, (23.0 - size) * 0.8),
-        &name,
-        name_font,
-        GRAPHITE,
-        f32::INFINITY,
-    );
+    let mut nw = text_width(painter, &name, name_font.clone());
+    let at = r.min + vec2(0.0, (23.0 - size) * 0.8);
+    if writing == Some(Writing::Nickname) {
+        let font = hand_bold(20.0);
+        let from = text_width(painter, &number, font.clone());
+        write(painter, r.min, &number, font.clone(), GRAPHITE, f32::INFINITY);
+        let rect = Rect::from_min_size(r.min + vec2(from, 0.0), vec2(room - from, 30.0));
+        let text = world.species.nicknames.get(&species).map_or("", |s| s.as_str());
+        let id = ui.id().with(("nickname", species));
+        if let Some(new) = write_in(ui, rect, state, id, text, font, Writing::Nickname) {
+            action = Some(Action::Nickname(species, new));
+        }
+        nw = room;
+    } else {
+        let after = scientific.map(|s| {
+            let font = hand(16.0 * size / 23.0);
+            (text_width(painter, &s, font.clone()), s, font)
+        });
+        let whole = nw + after.as_ref().map_or(0.0, |a| a.0);
+        let resp = ui.interact(
+            Rect::from_min_size(r.min, vec2(whole, 32.0)),
+            ui.id().with(("name", species)),
+            Sense::click(),
+        );
+        let color = if resp.hovered() { RED_PENCIL } else { GRAPHITE };
+        write(painter, at, &name, name_font, color, f32::INFINITY);
+        if let Some((_, text, font)) = after {
+            let at = at + vec2(nw, 5.5 * size / 23.0);
+            write(painter, at, &text, font, color.gamma_multiply(0.8), f32::INFINITY);
+        }
+        nw = whole;
+        if resp.on_hover_text("Give it a nickname").clicked() {
+            state.write(species, Writing::Nickname);
+        }
+    }
     pen.line(&[r.min + vec2(0.0, 33.0), r.min + vec2(nw, 32.0)], 1.2, 0.7);
     write(
         painter,
@@ -543,35 +682,77 @@ fn entry_page(
         );
     }
 
-    // Tear out (on hover).
+    // The viewer's note, under the name. Without one it takes no room.
+    let note_rect = |h: f32| Rect::from_min_size(r.min + vec2(0.0, 41.0), vec2(r.width(), h));
+    let mut note_h = 0.0;
+    if writing == Some(Writing::Note) {
+        let (font, h) = note_font(painter, &entry.note, r.width());
+        note_h = h.max(20.0) + 6.0;
+        let id = ui.id().with(("note text", species));
+        let rect = note_rect(note_h);
+        if let Some(new) = write_in(ui, rect, state, id, &entry.note, font, Writing::Note) {
+            action = Some(Action::Note(species, new));
+        }
+    } else if !entry.note.trim().is_empty() {
+        let (font, h) = note_font(painter, &entry.note, r.width());
+        note_h = h + 6.0;
+        let rect = note_rect(note_h);
+        let resp = ui.interact(rect, ui.id().with(("note", species)), Sense::click());
+        let color = if resp.hovered() { RED_PENCIL } else { GRAPHITE };
+        write(painter, rect.min, &entry.note, font, color, r.width());
+        if resp.on_hover_text("Change the note").clicked() {
+            state.write(species, Writing::Note);
+        }
+    }
+
+    // What can be done with the entry (on hover).
     if ui.rect_contains_pointer(r) {
-        let tear = Rect::from_min_size(r.right_top() + vec2(-60.0, 40.0), vec2(60.0, 18.0));
-        let resp = ui.interact(tear, ui.id().with(("tear", entry.species)), Sense::click());
-        let color = if resp.hovered() {
-            RED_PENCIL
-        } else {
-            GRAPHITE.gamma_multiply(0.5)
-        };
-        painter.text(
-            tear.right_center(),
-            egui::Align2::RIGHT_CENTER,
-            "tear out",
-            hand(13.0),
-            color,
-        );
-        if resp
-            .on_hover_text("Remove this entry from the notebook")
-            .clicked()
-        {
-            action = Some(Action::TearOut(entry.species));
+        let has_note = !entry.note.trim().is_empty();
+        let links = [
+            ("tear out", "Remove this entry from the notebook"),
+            ("nickname", "Give it a nickname"),
+            (
+                if has_note { "edit note" } else { "add a note" },
+                "Write a note under its name",
+            ),
+        ];
+        for (k, (text, tip)) in links.into_iter().enumerate() {
+            let link = Rect::from_min_size(
+                r.right_top() + vec2(-66.0, 40.0 + note_h + 18.0 * k as f32),
+                vec2(66.0, 18.0),
+            );
+            let resp = ui.interact(link, ui.id().with(("link", k, species)), Sense::click());
+            let color = if resp.hovered() {
+                RED_PENCIL
+            } else {
+                GRAPHITE.gamma_multiply(0.5)
+            };
+            painter.text(
+                link.right_center(),
+                egui::Align2::RIGHT_CENTER,
+                text,
+                hand(13.0),
+                color,
+            );
+            if resp.on_hover_text(tip).clicked() {
+                match k {
+                    0 => action = Some(Action::TearOut(species)),
+                    1 => state.write(species, Writing::Nickname),
+                    _ => state.write(species, Writing::Note),
+                }
+            }
         }
     }
 
     // The sketches: oldest on the left; each new one pushes the others over and shrinks them.
     // (Notebooks saved before entries were capped can hold more: show the latest.)
     let band = Rect::from_min_max(
-        pos2(r.left(), r.top() + 40.0),
-        pos2(r.right(), r.top() + 40.0 + (r.height() * 0.4).max(80.0)),
+        pos2(r.left(), r.top() + 40.0 + note_h),
+        // (The sketches and the notes below them each give up half the room for a note.)
+        pos2(
+            r.right(),
+            r.top() + 40.0 + note_h * 0.5 + (r.height() * 0.4).max(80.0),
+        ),
     );
     let skip = entry.specimens.len().saturating_sub(MAX_SPECIMENS);
     let specimens = &entry.specimens[skip..];
@@ -633,7 +814,10 @@ fn entry_page(
         GRAPHITE.gamma_multiply(0.8),
         r.width() - 52.0,
     );
+    // (Where the page is too short for it and a line of notes, it's left out.)
     let genome_h = genome.size().y + 6.0;
+    let genome_fits = r.bottom() - genome_h - band.bottom() >= 20.0;
+    let genome_h = if genome_fits { genome_h } else { 0.0 };
 
     // Notes (left) and measurements (right).
     let top = band.bottom() + 6.0;
@@ -691,6 +875,9 @@ fn entry_page(
         );
     }
 
+    if !genome_fits {
+        return action;
+    }
     // The genome, copied out in small handwriting.
     let gy = r.bottom() - genome_h + 2.0;
     write(
@@ -852,4 +1039,150 @@ fn observations(
     add(t.elongation - 0.4, "long, worm-like body".into());
     notes.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
     notes.into_iter().map(|(_, s)| s).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A notebook on screen, driven by clicks and keys.
+    struct Desk {
+        ctx: egui::Context,
+        world: World,
+        state: NotebookState,
+    }
+
+    impl Desk {
+        fn new() -> Desk {
+            let mut config = evo_core::Config::default();
+            config.population.initial = 2;
+            config.events.enabled = false;
+            let mut world = World::new(config);
+            world.record_specimen(world.organisms[0].id);
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            let mut state = NotebookState::default();
+            state.show_entry(0);
+            let mut desk = Desk { ctx, world, state };
+            // (The window's place and the font settle over the first frames.)
+            for _ in 0..3 {
+                desk.frame(vec![]);
+            }
+            desk
+        }
+
+        /// One frame, doing what it asks as the app does. Returns where each text was drawn.
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let (world, state) = (&self.world, &mut self.state);
+            let mut action = None;
+            let out = self.ctx.clone().run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                // (Its first frame may not have the handwriting yet.)
+                if ctx.cumulative_pass_nr() > 0 {
+                    action = draw(&ctx, world, state, &mut true).or(action.take());
+                }
+            });
+            match action {
+                Some(Action::Nickname(s, n)) => self.world.species.set_nickname(s, &n),
+                Some(Action::Note(s, n)) => self.world.notebook.set_note(s, &n),
+                Some(Action::TearOut(s)) => self.world.notebook.remove(s),
+                None => {}
+            }
+            let mut texts = Vec::new();
+            for s in out.shapes {
+                if let egui::Shape::Text(t) = s.shape {
+                    texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                }
+            }
+            texts
+        }
+
+        fn click(&mut self, text: &str) {
+            // Over the entry first, so that its links show.
+            let name = self.world.species.called(0).to_string();
+            let over = self.find(&name).center();
+            self.frame(vec![egui::Event::PointerMoved(over)]);
+            let at = self.find(text).center();
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+            self.frame(vec![]);
+        }
+
+        fn find(&mut self, text: &str) -> Rect {
+            let texts = self.frame(vec![]);
+            // (The last: the contents, on the page before, name it too.)
+            texts
+                .iter()
+                .rfind(|(t, _)| t.contains(text))
+                .unwrap_or_else(|| panic!("no {text:?} in {texts:?}"))
+                .1
+        }
+
+        fn type_in(&mut self, text: &str) {
+            // A letter at a time, as it comes from a keyboard.
+            for c in text.chars() {
+                self.frame(vec![egui::Event::Text(c.to_string())]);
+            }
+        }
+
+        fn press(&mut self, key: egui::Key) {
+            self.frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }]);
+            self.frame(vec![]);
+        }
+    }
+
+    #[test]
+    fn a_nickname_and_a_note_can_be_written_in_an_entry() {
+        let mut desk = Desk::new();
+        let name = desk.world.species.name(0).to_string();
+        desk.click(&name);
+        desk.type_in("Green Bob");
+        assert!(desk.ctx.egui_wants_keyboard_input());
+        desk.press(egui::Key::Enter);
+        assert!(desk.state.writing.is_none() && !desk.ctx.egui_wants_keyboard_input());
+        assert_eq!(desk.world.species.full_name(0), format!("Green Bob ({name})"));
+        desk.find("Green Bob");
+        desk.find(&name);
+
+        desk.click("add a note");
+        desk.type_in("Always near the top.");
+        desk.press(egui::Key::Escape);
+        assert!(desk.state.writing.is_none());
+        assert_eq!(desk.world.notebook.entries[0].note, "Always near the top.");
+        // It's under the name and above the sketch's caption; clicking it goes on writing.
+        let note = desk.find("Always near");
+        assert!(note.top() > desk.find("Green Bob").center().y);
+        assert!(note.bottom() < desk.find("gen. ").top());
+        desk.click("Always near");
+        desk.press(egui::Key::End);
+        desk.type_in(" Shy.");
+        assert_eq!(desk.world.notebook.entries[0].note, "Always near the top. Shy.");
+    }
+
+    #[test]
+    fn the_longest_note_fits() {
+        let mut desk = Desk::new();
+        desk.world.notebook.set_note(0, &"wandering ".repeat(40));
+        let note = desk.find("wandering");
+        assert!(note.height() <= NOTE_HEIGHT + 1.0, "{note:?}");
+        assert!(note.bottom() < desk.find("gen. ").top());
+    }
 }

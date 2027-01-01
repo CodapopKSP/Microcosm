@@ -160,6 +160,8 @@ pub(super) fn draw(
             ui.separator();
             ui.add_space(4.0);
             hud::volume(ui, &mut settings);
+            ui.add_space(2.0);
+            hud::ui_scale(ui, &mut settings);
             ui.label(egui::RichText::new("Esc to resume").size(12.0).color(MUTED));
         });
     // Clicking outside it closes it.

@@ -7,7 +7,7 @@ use evo_core::World;
 
 use super::{MapMode, UiState};
 use crate::camera::CameraState;
-use crate::settings::Settings;
+use crate::settings::{MIN_SCALE, SCALE_STEP, Settings, largest_scale};
 use crate::sim::{SPEEDS, Selection, SimState};
 
 pub(super) const TEXT: Color32 = Color32::from_rgb(222, 238, 236);
@@ -626,7 +626,7 @@ fn now_card(
         for (index, e) in world.happenings.active.iter().enumerate() {
             let (text, color, target) = match e {
                 WorldEvent::Plague { species, .. } => (
-                    format!("Plague: {}", world.species.name(*species)),
+                    format!("Plague: {}", world.species.called(*species)),
                     Color32::from_rgb(255, 120, 60),
                     world
                         .organisms
@@ -1043,7 +1043,8 @@ fn toolbar(
     }
 }
 
-/// The menu: back to the main menu, help, and the master volume (kept between sessions).
+/// The menu: back to the main menu, help, the rules, and the master volume and UI size (kept
+/// between sessions).
 fn game_menu(ui: &mut egui::Ui, ui_state: &mut UiState, settings: &mut ResMut<Settings>) {
     card().show(ui, |ui| {
         ui.set_width(220.0);
@@ -1074,6 +1075,8 @@ fn game_menu(ui: &mut egui::Ui, ui_state: &mut UiState, settings: &mut ResMut<Se
         }
         ui.add_space(10.0);
         volume(ui, settings);
+        ui.add_space(6.0);
+        ui_scale(ui, settings);
     });
 }
 
@@ -1103,25 +1106,13 @@ pub(super) fn volume(ui: &mut egui::Ui, settings: &mut ResMut<Settings>) {
             });
         });
         let mut percent = settings.volume * 100.0;
-        ui.spacing_mut().slider_width = w;
-        // In the game's colours: a dark rail filled teal up to the handle.
-        let v = &mut ui.style_mut().visuals;
         // (Greyed while muted.)
         let fill = if settings.muted {
             MUTED.gamma_multiply(0.45)
         } else {
             ACCENT
         };
-        v.selection.bg_fill = fill.gamma_multiply(0.75);
-        v.widgets.inactive.bg_fill = Color32::from_rgb(30, 44, 48);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, fill);
-        v.widgets.hovered.bg_fill = ACCENT;
-        v.widgets.active.bg_fill = ACCENT;
-        let slider = ui.add(
-            egui::Slider::new(&mut percent, 0.0..=100.0)
-                .show_value(false)
-                .trailing_fill(true),
-        );
+        let slider = menu_slider(ui, w, &mut percent, 0.0..=100.0, 0.0, fill);
         if slider.changed() {
             settings.volume = (percent / 100.0).clamp(0.0, 1.0);
             // Turning it up (or down) means wanting to hear it.
@@ -1132,6 +1123,85 @@ pub(super) fn volume(ui: &mut egui::Ui, settings: &mut ResMut<Settings>) {
             settings.save();
         }
     });
+}
+
+/// How big the UI is (kept between sessions).
+pub(super) fn ui_scale(ui: &mut egui::Ui, settings: &mut ResMut<Settings>) {
+    if let Some(scale) = scale_slider(ui, settings.ui_scale) {
+        settings.ui_scale = scale;
+        settings.save();
+    }
+}
+
+/// A slider for the UI's size, now `scale`. Returns the new size once it's let go of: resizing
+/// on the way would move the slider out from under the pointer.
+fn scale_slider(ui: &mut egui::Ui, scale: f32) -> Option<f32> {
+    ui.scope(|ui| {
+        let w = ui.available_width();
+        let id = egui::Id::new("ui scale being dragged");
+        let ctx = ui.ctx();
+        let window = ctx.content_rect().size() * ctx.zoom_factor();
+        let most = largest_scale(bevy::prelude::Vec2::new(window.x, window.y));
+        let dragged = ui.data(|d| d.get_temp::<f32>(id));
+        let mut percent = dragged.unwrap_or(scale.min(most) * 100.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(24.0, 22.0), egui::Sense::hover());
+            icon_size(ui.painter(), rect.center(), 8.0, MUTED);
+            ui.label(egui::RichText::new("UI size").size(14.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = format!("{percent:.0}%");
+                ui.label(egui::RichText::new(text).size(13.0).color(MUTED));
+            });
+        });
+        let range = MIN_SCALE * 100.0..=most * 100.0;
+        let slider = menu_slider(ui, w, &mut percent, range, SCALE_STEP as f64 * 100.0, ACCENT);
+        let done = slider.drag_stopped() || (slider.changed() && !slider.dragged());
+        if done {
+            ui.data_mut(|d| d.remove::<f32>(id));
+        } else if slider.dragged() {
+            ui.data_mut(|d| d.insert_temp(id, percent));
+        }
+        slider.on_hover_text("Ctrl with + or − changes it too, and Ctrl+0 puts it back to 100%");
+        done.then(|| (percent / 100.0).clamp(MIN_SCALE, most))
+    })
+    .inner
+}
+
+/// A slider in the game's colours: a dark rail, filled up to the handle. `step` 0 = smooth.
+fn menu_slider(
+    ui: &mut egui::Ui,
+    width: f32,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f64,
+    fill: Color32,
+) -> egui::Response {
+    ui.spacing_mut().slider_width = width;
+    let v = &mut ui.style_mut().visuals;
+    v.selection.bg_fill = fill.gamma_multiply(0.75);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(30, 44, 48);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, fill);
+    v.widgets.hovered.bg_fill = ACCENT;
+    v.widgets.active.bg_fill = ACCENT;
+    ui.add(
+        egui::Slider::new(value, range)
+            .step_by(step)
+            .show_value(false)
+            .trailing_fill(true),
+    )
+}
+
+/// A small and a large letter A.
+fn icon_size(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
+    for (x, size) in [(-0.6, 1.3), (0.5, 2.1)] {
+        p.text(
+            c + vec2(x * s, s),
+            egui::Align2::CENTER_BOTTOM,
+            "A",
+            egui::FontId::proportional(size * s),
+            color,
+        );
+    }
 }
 
 /// One of the menu's choices: an icon and a name on a dark rounded tile that lights up under the
@@ -1258,5 +1328,43 @@ mod tests {
         let long = size_with("100% · 100%");
         assert!(long.x > short.x, "wider: {short} to {long}");
         assert_eq!(long.y, short.y, "still on one line");
+    }
+
+    #[test]
+    fn the_ui_size_changes_when_its_slider_is_let_go_of() {
+        let ctx = egui::Context::default();
+        let mut scale = 1.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            let mut set = None;
+            let _ = ctx.run_ui(input, |ui| {
+                ui.set_width(200.0);
+                set = scale_slider(ui, scale).or(set);
+            });
+            scale = set.unwrap_or(scale);
+            set
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![]);
+        // (The slider is under its label, over the whole width.)
+        let (from, to) = (Pos2::new(100.0, 38.0), Pos2::new(400.0, 38.0));
+        frame(vec![egui::Event::PointerMoved(from)]);
+        assert_eq!(frame(vec![press(from, true)]), None);
+        assert_eq!(frame(vec![egui::Event::PointerMoved(to)]), None, "not on the way");
+        assert_eq!(frame(vec![]), None);
+        // As far as it goes: the most a window this size has room for.
+        let most = largest_scale(bevy::prelude::Vec2::new(1600.0, 900.0));
+        let set = frame(vec![press(to, false)]).expect("let go of");
+        assert!((set - most).abs() < 1e-3, "{set}");
+        assert_eq!(frame(vec![]), None);
     }
 }

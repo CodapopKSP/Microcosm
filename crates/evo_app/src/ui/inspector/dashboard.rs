@@ -1,10 +1,11 @@
 //! The organism card's contents under its name: the vitals as dials, whether it's thriving, a
 //! wheel of its desires (its drives), its diet, four small cards for its body's workings
-//! (`cards.rs`), and tiles for the longer things, saying the gist and unfolding for the detail.
+//! (`cards.rs`), and the rest in the lower half (`lower.rs`).
 
 use bevy_egui::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, vec2};
-use evo_core::genome::{CHROMOSOMES, gene_info};
+use evo_core::modifiers::{self, Modifier};
 use evo_core::organism::Stage;
+use evo_core::parts;
 use evo_core::traits::format_game_duration;
 use evo_core::{Organism, World};
 
@@ -15,8 +16,6 @@ use crate::render::{SHRINK_TIME, smooth};
 const MIN_DRIVE: f32 = 0.02;
 /// Those weaker than this hardly show in what it does: drawn, but not named.
 const FAINT: f32 = 0.1;
-/// Said in place of the drives of one that can't act on them.
-const STUCK: &str = "It can't move by itself, so its desires do nothing.";
 /// Something bad for it, or that it keeps away from: a coral that sits well with the accent.
 pub(super) const CORAL: Color32 = Color32::from_rgb(238, 140, 122);
 const ENERGY: Color32 = Color32::from_rgb(225, 190, 80);
@@ -29,81 +28,16 @@ const AGE: Color32 = Color32::from_rgb(150, 150, 195);
 
 /// The drives, in the genome's order, and what each means.
 const DRIVES: [(&str, &str); 9] = [
-    ("Light", "Brighter water, and glowing lures. Stronger when it's hungry."),
+    ("Light", "Brighter water. Stronger when it's hungry."),
     ("Warmth", "Warmer water."),
     ("Minerals", "Water richer in minerals. Stronger when it's hungry."),
     ("Carrion", "Carcasses and marine snow. Stronger when it's hungry."),
-    ("Smaller", "Others less than 0.8× its size. Stronger when it's hungry."),
+    ("Smaller", "Others less than 0.8× its size, or lures that look like them. Stronger when it's hungry."),
     ("Larger", "Others more than 1.25× its size."),
     ("Kin", "Those it takes for its own kind."),
     ("Crowds", "Bodies packed right around it, felt by touch."),
     ("Oxygen", "Water richer in oxygen."),
 ];
-
-/// The things about an organism that take some reading, a tile for each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Topic {
-    Breathes,
-    Company,
-    Body,
-    Genes,
-}
-
-/// The answer to one topic: the gist, and a line of small print.
-struct Fact {
-    topic: Topic,
-    title: &'static str,
-    gist: String,
-    note: String,
-    /// Something's wrong right now.
-    alarm: bool,
-}
-
-fn facts(world: &World, o: &Organism) -> Vec<Fact> {
-    let t = &o.traits;
-    let pct = |x: f32| format!("{:.0}%", x * 100.0);
-    let fact = |topic, title, gist: String, note: String| Fact { topic, title, gist, note, alarm: false };
-    let mut out = Vec::new();
-
-    let c = &o.chem;
-    let (gist, alarm) = if c.shortfall > 0.01 {
-        (format!("Suffocating ({} short)", pct(c.shortfall)), true)
-    } else if t.aerobic > 0.85 {
-        ("Oxygen".into(), false)
-    } else if t.aerobic < 0.15 {
-        ("Ferments".into(), false)
-    } else {
-        ("Oxygen or ferments".into(), false)
-    };
-    let mut note = vec![match t.aerobic {
-        a if a > 0.85 => "needs it to live".to_string(),
-        a if a < 0.15 => "oxygen is poison".to_string(),
-        a => format!("{} on oxygen", pct(a)),
-    }];
-    if t.fixation >= 0.02 {
-        note.push("fixes nitrogen".into());
-    }
-    out.push(Fact { alarm, ..fact(Topic::Breathes, "Breathes", gist, note.join(" · ")) });
-
-    let survives = world.config.symbiosis.survival * t.resist_digestion;
-    let gist = if let Some(host) = world.host_of(o.id) {
-        format!("Lives in {}", species_title(world, host.species))
-    } else if o.inclusions.is_empty() {
-        "Lives alone".into()
-    } else {
-        format!("{} living inside it", o.inclusions.len())
-    };
-    let mut note = vec![if survives >= 0.01 {
-        format!("survives {} of swallowings", pct(survives))
-    } else {
-        "digested if swallowed".into()
-    }];
-    if t.digest >= 0.02 {
-        note.push("digests guests".into());
-    }
-    out.push(fact(Topic::Company, "Company", gist, note.join(" · ")));
-    out
-}
 
 /// One of the vitals: how much it has of the most it can have, and more about it in words.
 struct Vital {
@@ -138,7 +72,7 @@ fn vitals(world: &World, o: &Organism) -> [Vital; 5] {
             most: o.max_energy(),
             mark: None,
             unit: "",
-            about: "What it lives on, and breeds with.".into(),
+            about: format!("What it lives on, and breeds with. It can store {:.1}× its body mass.", t.reserve_factor),
             color: ENERGY,
             icon: icon_bolt,
         },
@@ -167,14 +101,14 @@ fn vitals(world: &World, o: &Organism) -> [Vital; 5] {
                 ),
                 Stage::Juvenile => format!(
                     "Growing up: it's an adult at {:.1} (the mark), and gives birth at {:.1}. Radius \
-                     {:.1}; {:.1} as an adult.",
-                    t.adult_mass, t.full_mass, o.radius, t.adult_radius
+                     {:.1}; {:.1} as an adult, and {:.1} when about to give birth.",
+                    t.adult_mass, t.full_mass, o.radius, t.adult_radius, t.full_radius
                 ),
                 _ => format!(
                     "Its young are {:.0}% grown (pink). What it grows beyond its adult mass ({:.1}, the \
                      mark) becomes its young; it gives birth at {:.1}, once it has the energy. \
-                     Radius {:.1}; {:.1} as an adult.",
-                    o.gestation() * 100.0, t.adult_mass, t.full_mass, o.radius, t.adult_radius
+                     Radius {:.1}; {:.1} as an adult, and {:.1} when about to give birth.",
+                    o.gestation() * 100.0, t.adult_mass, t.full_mass, o.radius, t.adult_radius, t.full_radius
                 ),
             },
             color: if stage == Stage::Reproductive { YOUNG } else { GROWTH },
@@ -222,7 +156,7 @@ pub(super) fn compact(x: f32) -> String {
 
 /// Lays out bits of text (each with its size and colour) in a line, smaller if it would be wider
 /// than `width`.
-fn fitted(ui: &egui::Ui, bits: &[(String, f32, Color32)], width: f32) -> std::sync::Arc<egui::Galley> {
+pub(super) fn fitted(ui: &egui::Ui, bits: &[(String, f32, Color32)], width: f32) -> std::sync::Arc<egui::Galley> {
     let lay = |scale: f32| {
         let mut job = egui::text::LayoutJob::default();
         for (text, size, color) in bits {
@@ -291,28 +225,6 @@ fn icon_molecule(p: &egui::Painter, c: Pos2, color: Color32) {
     for (x, y, r) in atoms {
         p.line_segment([c + vec2(0.0, 0.5), c + vec2(x, y)], Stroke::new(1.6, color));
         p.circle_filled(c + vec2(x, y), r, color);
-    }
-}
-
-fn small(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(MUTED)).wrap());
-}
-
-/// The abilities that are for `what`, a line each.
-fn ability_lines(ui: &mut egui::Ui, world: &World, o: &Organism, what: For) {
-    for (kind, line) in abilities(world, o) {
-        if kind == what {
-            bullet(ui, line, ACCENT.gamma_multiply(0.8));
-        }
-    }
-}
-
-/// The genes of chromosome `letter`, with what each means.
-fn chromosome_rows(ui: &mut egui::Ui, world: &World, o: &Organism, letter: char) {
-    if let Some(c) = CHROMOSOMES.iter().find(|c| c.letter == letter) {
-        for i in c.range() {
-            gene_row(ui, world, o, i, gene_info(i).name);
-        }
     }
 }
 
@@ -410,7 +322,9 @@ pub(super) fn gauges(ui: &mut egui::Ui, world: &World, o: &Organism) {
 
 /// The nine drives round a wheel, each a slim gauge like the dials': the stronger the drive, the
 /// further it fills toward the rim, mint for toward and coral for away.
-fn wheel(ui: &mut egui::Ui, world: &World, o: &Organism) {
+fn wheel(ui: &mut egui::Ui, world: &World, o: &Organism, acting: &[Acting]) {
+    // (The modifiers of a drive, or past the last, of its restlessness.)
+    let changing = |i: usize| acting.iter().filter(move |a| a.modifier.target as usize == i);
     let (drives, restless) = world.drives_now(o);
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 168.0), Sense::hover());
@@ -426,16 +340,26 @@ fn wheel(ui: &mut egui::Ui, world: &World, o: &Organism) {
     p.circle_stroke(c, rim + 6.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.12)));
     p.circle_filled(c, 8.0, color32(o.traits.color));
     p.circle_stroke(c, 11.5, Stroke::new(1.2, ACCENT.gamma_multiply(0.5)));
-    if restless > MIN_DRIVE {
+    let wandering = || changing(DRIVES.len());
+    if restless > MIN_DRIVE || wandering().next().is_some() {
+        let marked = wandering().next().is_some();
+        if marked {
+            diamond(&p, rect.left_top() + vec2(6.0, 10.0), wandering().any(Acting::is_on));
+        }
         let r = p.text(
-            rect.left_top() + vec2(0.0, 3.0),
+            rect.left_top() + vec2(if marked { 15.0 } else { 0.0 }, 3.0),
             egui::Align2::LEFT_TOP,
             format!("{:.0}% restless", restless * 100.0),
             FontId::proportional(11.5),
             MUTED,
         );
         ui.interact(r.expand(3.0), ui.id().with("restless"), Sense::hover())
-            .on_hover_text("How much it wanders about when nothing draws it.");
+            .on_hover_ui(|ui| {
+                ui.label("How much it wanders about when nothing draws it.");
+                for a in wandering() {
+                    ui.label(RichText::new(a.says(o)).color(MODIFIER));
+                }
+            });
     }
     for (i, (name, about)) in DRIVES.iter().enumerate() {
         let (d, own) = (drives[i], o.traits.drives[i]);
@@ -447,6 +371,15 @@ fn wheel(ui: &mut egui::Ui, world: &World, o: &Organism) {
         if d.abs() > MIN_DRIVE {
             let reach = hub + (rim - hub) * d.abs().min(1.0);
             bar(c + dir * hub, c + dir * reach, color);
+        }
+        // Modifiers that change it, and where it would be without them.
+        if changing(i).next().is_some() {
+            diamond(&p, c + dir * (rim + 6.0), changing(i).any(Acting::is_on));
+        }
+        if (d - own).abs() > 0.005 {
+            let at = c + dir * (hub + (rim - hub) * own.abs().min(1.0));
+            let across = dir.rot90() * 5.5;
+            p.line_segment([at - across, at + across], Stroke::new(2.0, MODIFIER));
         }
         let mut job = egui::text::LayoutJob::default();
         let mut add = |text: &str, size: f32, color: Color32| {
@@ -465,50 +398,144 @@ fn wheel(ui: &mut egui::Ui, world: &World, o: &Organism) {
             x if x < -0.2 => egui::Align2::RIGHT_CENTER,
             _ => egui::Align2::CENTER_CENTER,
         };
-        let r = align.anchor_size(c + dir * (rim + 14.0), galley.size());
+        let r = align.anchor_size(c + dir * (rim + if changing(i).next().is_some() { 18.0 } else { 14.0 }), galley.size());
         p.galley(r.min, galley, TEXT);
         ui.interact(r.expand(3.0), ui.id().with(("drive", i)), Sense::hover())
             .on_hover_ui(|ui| {
                 ui.label(*about);
                 if (d - own).abs() > 0.005 {
                     let now = format!("{:.0}% just now, {:.0}% otherwise.", d * 100.0, own * 100.0);
-                    ui.label(RichText::new(now.replace('-', "−")).color(ACCENT));
+                    ui.label(RichText::new(now.replace('-', "−")).color(MODIFIER));
+                }
+                for a in changing(i) {
+                    ui.label(RichText::new(a.says(o)).color(MODIFIER));
                 }
             });
     }
 }
 
-/// Its modifiers in words, those that are on lit up.
-fn modifiers(ui: &mut egui::Ui, world: &World, o: &Organism) {
+/// One of its modifiers, as things are now.
+pub(super) struct Acting {
+    pub modifier: Modifier,
+    /// How far on it is (0-1).
+    pub on: f32,
+    /// Whether it makes any difference to this body: one that can't move can't act on a desire,
+    /// and a part it hasn't got can't grow.
+    pub matters: bool,
+}
+
+impl Acting {
+    pub fn is_on(&self) -> bool {
+        self.matters && self.on >= 0.5
+    }
+
+    /// In words: "When hungry (energy below 30%): seeks light (80%)."
+    pub fn says(&self, o: &Organism) -> String {
+        let now = if self.is_on() { "on now" } else { "off now" };
+        format!("When {}: {} ({now}).", self.modifier.when(), self.modifier.effect(&o.genome))
+    }
+}
+
+pub(super) fn acting(world: &World, o: &Organism) -> Vec<Acting> {
     if !o.traits.modified {
-        return;
+        return Vec::new();
     }
     let state = world.modifier_state(o);
+    let all = o.traits.modifiers.iter().flatten();
+    all.map(|m| Acting {
+        modifier: *m,
+        on: m.activation(&state),
+        matters: match m.part_slot() {
+            Some(_) => modifiers::has_target(&o.genome, m.target),
+            None => o.traits.is_motile(),
+        },
+    })
+    .collect()
+}
+
+/// The mark of a modifier: a small diamond, filled while it's on.
+pub(super) fn diamond(p: &egui::Painter, c: Pos2, on: bool) {
+    let corners = [vec2(0.0, -4.5), vec2(4.5, 0.0), vec2(0.0, 4.5), vec2(-4.5, 0.0)];
+    let corners = corners.map(|d| c + d).to_vec();
+    p.add(if on {
+        egui::Shape::convex_polygon(corners, MODIFIER, Stroke::NONE)
+    } else {
+        egui::Shape::closed_line(corners, Stroke::new(1.2, MODIFIER.gamma_multiply(0.7)))
+    });
+}
+
+/// Its modifiers, a card each: what sets it off, what that does and what it does otherwise, and
+/// whether it's on now.
+fn show_modifiers(ui: &mut egui::Ui, o: &Organism, all: &[Acting]) {
+    if all.is_empty() {
+        return;
+    }
     section(ui, "Modifiers");
-    // (Wrapped to the card by hand: a row would sooner widen it.)
-    let room = ui.available_width() - 16.0;
-    for m in o.traits.modifiers.iter().flatten() {
-        let on = m.activation(&state) >= 0.5;
-        let (when, effect) = if on { (ACCENT, TEXT) } else { (MUTED, MUTED.gamma_multiply(0.8)) };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (r, _) = ui.allocate_exact_size(vec2(9.0, 16.0), Sense::hover());
-            if on {
-                ui.painter().circle_filled(r.center(), 3.5, ACCENT);
-            } else {
-                ui.painter().circle_stroke(r.center(), 3.0, Stroke::new(1.0, MUTED));
+    ui.spacing_mut().item_spacing.y = 5.0;
+    let w = ui.available_width();
+    for (k, a) in all.iter().enumerate() {
+        let (m, on) = (&a.modifier, a.is_on());
+        // What its own gene says: the same, for that gene's value.
+        let own = match m.part_slot() {
+            Some(slot) => {
+                format!("otherwise {:.0}% size", o.genome.0[parts::slot_offset(slot) + 1] as f32 / 2.55)
             }
-            let mut job = egui::text::LayoutJob::default();
-            job.wrap.max_width = room;
-            for (text, color) in [(format!("When {}: ", m.when()), when), (m.effect(&o.genome), effect)] {
-                job.append(&text, 0.0, egui::TextFormat::simple(FontId::proportional(12.0), color));
+            None => {
+                let value = o.traits.drives.get(m.target as usize).copied();
+                let own = Modifier { value: value.unwrap_or(o.traits.restlessness), ..*m };
+                format!("otherwise {}", own.effect(&o.genome))
             }
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            ui.label(galley).on_hover_text(if on {
-                "On just now: it replaces what its gene says."
+        };
+        let (strong, plain) = if on { (MODIFIER, TEXT) } else { (MUTED, MUTED) };
+        let when = m.when();
+        // (The threshold, in brackets, matters less.)
+        let (state, level) = when.split_once(" (").map_or((when.as_str(), String::new()), |(s, l)| (s, format!("  ({l}")));
+        let effect = m.effect(&o.genome);
+        let effect = effect[..1].to_uppercase() + &effect[1..];
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = w - 26.0 - 58.0;
+        for (text, size, color) in [
+            (format!("When {state}"), 13.5, strong),
+            (level, 11.0, MUTED),
+            (format!("\n{effect}"), 13.0, plain),
+            (if a.matters { format!("\n{own}") } else { String::new() }, 11.0, MUTED.gamma_multiply(0.8)),
+        ] {
+            job.append(&text, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
+        }
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let (r, resp) = ui.allocate_exact_size(vec2(w, galley.size().y + 12.0), Sense::hover());
+        let p = ui.painter().clone();
+        let fill = if on { MODIFIER.gamma_multiply(0.13) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 8) };
+        let edge = if on { MODIFIER.gamma_multiply(0.75) } else { Color32::TRANSPARENT };
+        p.rect(r, 8.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        diamond(&p, r.min + vec2(14.0, 15.0), on);
+        p.galley(r.min + vec2(26.0, 6.0), galley, TEXT);
+
+        let pill = Rect::from_center_size(Pos2::new(r.right() - 29.0, r.center().y), vec2(42.0, 19.0));
+        let (text, ink) = match a.on {
+            _ if !a.matters => ("idle".into(), MUTED.gamma_multiply(0.7)),
+            x if x >= 0.995 => ("ON".into(), CARD_FILL),
+            x if x <= 0.005 => ("off".to_string(), MUTED),
+            x => (format!("{:.0}%", x * 100.0), if on { CARD_FILL } else { TEXT }),
+        };
+        if on {
+            p.rect_filled(pill, 9.5, MODIFIER);
+        } else {
+            p.rect_stroke(pill, 9.5, Stroke::new(1.0, MUTED.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+        }
+        p.text(pill.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(11.5), ink);
+        resp.on_hover_ui(|ui| {
+            ui.label(format!("Modifier {} of its genome (M{}).", k + 1, k + 1));
+            ui.label(if !a.matters {
+                "It makes no difference to this body: it can't act on it, or hasn't got the part."
+            } else if on {
+                "On just now: this replaces what its own gene says."
             } else {
-                "Off just now: its gene has its way."
+                "Off just now: its own gene has its way."
             });
+            if m.part_slot().is_some() {
+                ui.label("Parts take a while to grow or shrink.");
+            }
         });
     }
 }
@@ -619,134 +646,92 @@ fn fortunes(ui: &mut egui::Ui, world: &World, o: &Organism) {
         .on_hover_text("Young it has had so far");
 }
 
-/// Everything under the dials. `open` is the unfolded tile.
+/// Everything under the dials.
 pub(super) fn show(
     ui: &mut egui::Ui,
     world: &World,
     o: &Organism,
     selection: &mut Selection,
-    open: &mut Option<Topic>,
+    state: &mut Lower,
 ) {
     // Close together, so that it all fits a 900-point window with the tiles folded.
     ui.spacing_mut().item_spacing.y = 1.0;
     ui.add_space(4.0);
     fortunes(ui, world, o);
-    section(ui, "Desires");
-    if o.traits.is_motile() {
-        wheel(ui, world, o);
-    } else {
-        small(ui, STUCK);
-    }
-    modifiers(ui, world, o);
-
     section(ui, "Diet");
     let t = &o.traits;
     let caps = [t.photo, t.chemo, t.scavenge, t.hunt];
-    for (i, name) in ["Sunlight", "Minerals", "Dead matter", "Prey"].into_iter().enumerate() {
-        meter(ui, name, caps[i], &format!("{:.0}%", caps[i] * 100.0), diet_color(i));
-    }
-    ability_lines(ui, world, o, For::Feeding);
-    ui.add_space(4.0);
-    let mut tiles = facts(world, o);
-    let plain = |topic, title, gist, note| Fact { topic, title, gist, note, alarm: false };
-    tiles.push(plain(
-        Topic::Body,
-        "Body",
-        format!("Radius {:.1}", o.radius),
-        match t.part_count {
-            0 => "no parts".into(),
-            1 => "1 part".into(),
-            n => format!("{n} parts"),
-        },
-    ));
-    let mutated = o.mutations.count_ones();
-    tiles.push(plain(
-        Topic::Genes,
-        "Genes",
-        if mutated == 0 { "As its parent".into() } else { format!("{mutated} mutated") },
-        format!("generation {}", o.generation),
-    ));
-    let gap = 5.0;
-    cards::show(ui, world, o, gap);
-    ui.add_space(gap - 1.0);
-    let w = (ui.available_width() - gap) / 2.0;
-    ui.spacing_mut().item_spacing.y = gap;
-    for row in tiles.chunks(2) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for f in row {
-                if tile(ui, w, f, *open == Some(f.topic)).clicked() {
-                    *open = if *open == Some(f.topic) { None } else { Some(f.topic) };
-                }
+    let meters = ui.scope(|ui| {
+        for (i, name) in ["Sunlight", "Minerals", "Dead matter", "Prey"].into_iter().enumerate() {
+            meter(ui, name, caps[i], &format!("{:.0}%", caps[i] * 100.0), diet_color(i));
+        }
+    });
+    let help: Vec<String> =
+        abilities(world, o).into_iter().filter(|a| a.0 == For::Feeding).map(|a| a.1).collect();
+    if !help.is_empty() {
+        ui.interact(meters.response.rect, ui.id().with("diet"), Sense::hover()).on_hover_ui(|ui| {
+            ui.label("Its parts help it feed:");
+            for line in help {
+                ui.label(line);
             }
         });
-        if let Some(f) = row.iter().find(|f| *open == Some(f.topic)) {
-            egui::Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(150, 240, 210, 10))
-                .corner_radius(8)
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    detail(ui, world, o, f, selection);
-                });
-        }
     }
-}
 
-/// A tile: a topic's title, the gist and the small print, lit when open.
-fn tile(ui: &mut egui::Ui, width: f32, f: &Fact, open: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(width, 51.0), Sense::click());
-    crate::ui_sfx::hover_sound(&resp);
-    let (fill, line) = match (open, resp.hovered()) {
-        (true, _) => (Color32::from_rgb(28, 62, 58), ACCENT.gamma_multiply(0.7)),
-        (false, true) => (Color32::from_rgb(32, 49, 56), ACCENT.gamma_multiply(0.45)),
-        (false, false) => (
-            Color32::from_rgba_unmultiplied(255, 255, 255, 8),
-            Color32::from_rgba_unmultiplied(150, 240, 210, 30),
-        ),
-    };
-    ui.painter().rect(r, 8.0, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
-    let mut y = r.top() + 4.0;
-    let gist = if f.alarm { DANGER } else { TEXT };
-    for (text, size, color) in [
-        (f.title.to_uppercase(), 10.0, MUTED),
-        (f.gist.clone(), 13.0, gist),
-        (f.note.clone(), 11.0, MUTED),
-    ] {
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(text, FontId::proportional(size), color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(width - 18.0);
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-        let h = galley.size().y;
-        ui.painter().galley(Pos2::new(r.left() + 9.0, y), galley, color);
-        y += h;
+    let acting = acting(world, o);
+    // (One that can't move can't act on them.)
+    if o.traits.is_motile() {
+        section(ui, "Desires");
+        wheel(ui, world, o, &acting);
     }
-    resp
-}
-
-/// What an open tile shows under it.
-fn detail(ui: &mut egui::Ui, world: &World, o: &Organism, f: &Fact, selection: &mut Selection) {
-    // The tile may have had to cut these short.
-    if !matches!(f.topic, Topic::Body | Topic::Genes) {
-        ui.add(egui::Label::new(RichText::new(&f.gist).size(13.0)).wrap());
-        small(ui, &f.note);
-    }
-    match f.topic {
-        Topic::Breathes => chemistry(ui, world, o),
-        Topic::Company => {
-            symbiosis(ui, world, o, selection);
-            chromosome_rows(ui, world, o, 'S');
-        }
-        Topic::Body => body(ui, world, o),
-        Topic::Genes => genome(ui, world, o),
-    }
+    show_modifiers(ui, o, &acting);
+    ui.add_space(4.0);
+    lower::show(ui, world, o, 5.0, selection, state);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use evo_core::Config;
+
+    /// Every modifier draws, on or off, whatever it changes, and keeps to the card's width.
+    #[test]
+    fn all_sorts_of_modifiers_draw() {
+        use evo_core::parts::PartKind;
+        let mut config = Config::default();
+        config.population.initial = 1;
+        let mut world = World::new(config);
+        let config = world.config.clone();
+        for trigger in modifiers::Trigger::ALL {
+            // A drive, its restlessness, a part it has and one it hasn't.
+            for targets in [[4, 9, 10], [4, 4, 17]] {
+                let o = &mut world.organisms[0];
+                let g = &mut o.details.genome.0;
+                let at = parts::slot_offset(0);
+                (g[at], g[at + 1]) = (PartKind::Flagellum.code(), 0xC0);
+                for (slot, target) in targets.into_iter().enumerate() {
+                    let at = modifiers::slot_offset(slot);
+                    (g[at], g[at + 1], g[at + 2]) = (0x50 | trigger.code(), target, 0xE0);
+                }
+                o.decode_traits(&config);
+                let o = &world.organisms[0];
+                let all = acting(&world, o);
+                assert_eq!(all.len(), 3);
+                assert_eq!(all[2].matters, targets[2] == 10, "{targets:?}");
+                let ctx = egui::Context::default();
+                for _ in 0..2 {
+                    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        let width = WIDTH - 34.0;
+                        let used = ui.scope(|ui| {
+                            ui.set_width(width);
+                            show(ui, &world, o, &mut Selection::default(), &mut Lower::default());
+                        });
+                        let wide = used.response.rect.width();
+                        assert!(wide <= width + 1.0, "{trigger:?}: {wide}");
+                    });
+                }
+            }
+        }
+    }
 
     #[test]
     fn amounts_of_any_size_stay_short() {
@@ -827,20 +812,5 @@ mod tests {
         assert_eq!(faring(0.0, 0.0, 0.5), "Steady");
         assert_eq!(faring(0.0, 0.1, 0.9), "Losing energy");
         assert_eq!(faring(0.0, 0.1, 0.1), "Starving");
-    }
-
-    #[test]
-    fn every_topic_says_something_and_warns_when_its_wrong() {
-        let mut config = Config::default();
-        config.population.initial = 5;
-        let world = World::new(config);
-        let mut o = world.organisms[0].clone();
-        assert!(
-            facts(&world, &o).iter().all(|f| !f.gist.is_empty() && !f.note.is_empty() && !f.alarm)
-        );
-        o.chem.shortfall = 0.5;
-        let warned: Vec<Topic> =
-            facts(&world, &o).iter().filter(|f| f.alarm).map(|f| f.topic).collect();
-        assert_eq!(warned, [Topic::Breathes]);
     }
 }

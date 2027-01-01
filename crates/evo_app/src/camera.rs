@@ -254,7 +254,7 @@ fn start_camera(
             .world
             .species
             .living()
-            .find(|s| s.name.to_lowercase().contains(&needle))
+            .find(|s| state.world.species.full_name(s.id).to_lowercase().contains(&needle))
             .map(|s| s.id);
         let member = species.and_then(|id| state.world.organisms.iter().find(|o| o.species == id));
         if let Some(o) = member {
