@@ -50,7 +50,7 @@ pub(super) fn show_abilities(ui: &mut egui::Ui, world: &World, o: &Organism, gap
 }
 
 /// Where it lives: the climate and the water, and its chemistry with that.
-pub(super) fn show_surroundings(ui: &mut egui::Ui, world: &World, o: &Organism, gap: f32) {
+pub(super) fn show_environment(ui: &mut egui::Ui, world: &World, o: &Organism, gap: f32) {
     let [a, b] = grid(ui, gap);
     climate(ui, a, world, o);
     water(ui, b, world, o);
@@ -60,8 +60,6 @@ pub(super) fn show_surroundings(ui: &mut egui::Ui, world: &World, o: &Organism, 
         (gene::OXYGENIC, t.oxygenic),
         (gene::UPTAKE, t.uptake),
         (gene::FIXATION, t.fixation),
-        (gene::TOXIN, t.toxin),
-        (gene::RESISTANCE, t.resistance),
     ];
     gauges(ui, world, o, "Chemistry", &genes);
 }
@@ -69,7 +67,7 @@ pub(super) fn show_surroundings(ui: &mut egui::Ui, world: &World, o: &Organism, 
 /// Its young, its host and its guests.
 pub(super) fn show_relations(ui: &mut egui::Ui, world: &World, o: &Organism, gap: f32) {
     let [a, b] = grid(ui, gap);
-    breeding(ui, a, o);
+    breeding(ui, a, world, o);
     company(ui, b, world, o);
     let t = &o.traits;
     let genes = [
@@ -228,14 +226,13 @@ pub(super) fn show_body(ui: &mut egui::Ui, o: &Organism, gap: f32) {
     ui.interact(r, ui.id().with("shape"), Sense::hover()).on_hover_ui(|ui| {
         let hue = t.hue as f32 / 256.0 * 360.0;
         let saturation = 20.0 + 80.0 * t.saturation as f32 / 255.0;
-        ui.label(format!("Hue {hue:.0}°, {saturation:.0}% saturated."));
+        ui.label(format!("Hue {hue:.0}°, saturation {saturation:.0}%."));
         ui.label(format!(
-            "Radius {:.1} now, {:.1} as an adult and {:.1} when about to give birth.",
+            "Radius {:.1} now, {:.1} as an adult, {:.1} when giving birth.",
             o.radius, t.adult_radius, t.full_radius
         ));
         ui.label(format!(
-            "Its parts and abilities make living cost it {:.2} times what it would cost a bare \
-             body of its mass.",
+            "Its parts and abilities make it use {:.2}× as much energy.",
             t.upkeep
         ));
     });
@@ -302,11 +299,12 @@ pub(super) fn abilities_gist(ui: &egui::Ui, r: Rect, world: &World, o: &Organism
 /// The energy it gains or loses by its host (if it's `hosted`) or its guests: in short, its colour,
 /// and in words.
 fn gains(o: &Organism, hosted: bool) -> (String, Color32, String) {
+    let whom = if hosted { "its host" } else { "its guests" };
     let gains = if hosted { -o.host_flow } else { o.inclusions.iter().map(|i| i.host_flow).sum() };
     match gains {
-        g if g >= 0.00005 => (format!("+{}/s", rate(g)), ACCENT, format!("It gains {} energy/s by it.", rate(g))),
-        g if g <= -0.00005 => (format!("−{}/s", rate(-g)), CORAL, format!("It loses {} energy/s by it.", rate(-g))),
-        _ => ("±0".into(), MUTED, "It neither gains nor loses energy by it.".into()),
+        g if g >= 0.00005 => (format!("+{}/s", rate(g)), ACCENT, format!("Gains {} energy/s from {whom}.", rate(g))),
+        g if g <= -0.00005 => (format!("−{}/s", rate(-g)), CORAL, format!("Loses {} energy/s to {whom}.", rate(-g))),
+        _ => ("±0".into(), MUTED, format!("Gains no energy from {whom}.")),
     }
 }
 
@@ -325,7 +323,7 @@ pub(super) fn relations_gist(ui: &egui::Ui, r: Rect, world: &World, o: &Organism
     let after = r.left() + 23.0 + young * 2.0;
     text_at(ui, Pos2::new(after, y), &format!("×{}, {} size", t.brood, pct(born)), MUTED);
     let mut about =
-        vec![format!("Has {} young at a time, each born with {} of its adult mass.", t.brood, pct(born))];
+        vec![format!("Has {} offspring at a time, born at {} of adult mass.", t.brood, pct(born))];
 
     let mut x = r.left() + 121.0;
     let hosted = if let Some(host) = world.host_of(o.id) {
@@ -368,7 +366,7 @@ fn climate(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
         Line(format!("stands ±{:.0}°", t.temp_tol), MUTED),
     ];
     let about = vec![
-        format!("Likes {:.1} °C best, and tolerates {}.", t.temp_pref, lower::tolerates(o)),
+        format!("Prefers {:.0} °C, tolerates {}.", t.temp_pref, lower::tolerates(o)),
         lower::climate_cost(world, off),
     ];
     let c = card(ui, r, "Climate", &lines, about);
@@ -396,8 +394,12 @@ fn water(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     lines.push(Line(format!("nutrients {:.2}", env.nutrients.data[i]), MUTED));
     let mut about = Vec::new();
     about.extend(lower::photosynthesis(o));
-    about.push(format!("Takes up nutrients at {} of the most it could.", pct(t.uptake)));
-    about.push(format!("Breathes oxygen for up to {} of its needs, and ferments the rest.", pct(t.aerobic)));
+    about.push(format!("Absorbs nutrients at {} of the top rate.", pct(t.uptake)));
+    about.push(match t.aerobic {
+        x if x > 0.995 => "Gets its energy by breathing oxygen.".into(),
+        x if x < 0.005 => "Gets its energy by fermenting, without oxygen.".into(),
+        x => format!("Breathes oxygen for {} of its energy, ferments the rest.", pct(x)),
+    });
     let gases = [
         ("O₂", chem.oxygen, Color32::from_rgb(120, 190, 240)),
         ("CO₂", chem.co2, Color32::from_rgb(190, 195, 200)),
@@ -411,15 +413,12 @@ fn water(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
         }
     }
     about.push(format!(
-        "In the water here: oxygen {}, CO₂ {}, nutrients {:.2}, minerals {:.2}, poison {:.3}.",
-        pct(env.oxygen.data[i]),
-        pct(env.co2.data[i]),
-        env.nutrients.data[i],
+        "Minerals here {:.2}, poison here {:.3}.",
         env.minerals.data[i],
         env.toxin.data[i]
     ));
     if let Some(lost) = lower::poisoning(world, o) {
-        about.push(format!("Poisoned: losing {:.1}% of its health a second.", lost * 100.0));
+        about.push(format!("Poisoned: losing {:.1}% health/s.", lost * 100.0));
     }
     let c = card(ui, r, "Water", &lines, about);
     let p = ui.painter();
@@ -452,8 +451,8 @@ fn health(ui: &mut egui::Ui, r: Rect, o: &Organism) {
     let [tough, heals, resists] = lower::sturdiness(o);
     let lines = [Line(tough, TEXT), Line(heals, MUTED), Line(resists, MUTED)];
     let about = vec![
-        format!("A body its size has {:.2} HP when healthy.", o.max_hp()),
-        "The more HP for its mass, the more bites it takes to kill it.".into(),
+        format!("Max HP: {:.1}.", o.max_hp()),
+        "More HP per mass means it takes more bites to kill.".into(),
     ];
     let c = card(ui, r, "Toughness", &lines, about);
     let p = ui.painter();
@@ -478,7 +477,7 @@ fn company(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     let t = &o.traits;
     let host = world.host_of(o.id);
     let mut lines = vec![Line(lower::company(world, o), TEXT)];
-    let mut about = vec!["What lives inside it, or whom it lives in.".into()];
+    let mut about = vec!["Organisms living inside it, or the host it lives in.".into()];
     if host.is_some() || !o.inclusions.is_empty() {
         let (text, color, words) = gains(o, host.is_some());
         lines.push(Line(text, color));
@@ -595,11 +594,11 @@ fn moves(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     });
     let mut about = words(world, o, For::Moving);
     about.push(format!(
-        "Buoyancy {:+.0}% (above 0 it floats, below it sinks).",
+        "Buoyancy {:+.0}% (+ floats, − sinks).",
         t.buoyancy * 100.0
     ));
     if t.is_motile() {
-        about.push("The gauges show how fast it goes each way; ahead is up.".into());
+        about.push("Bars show its speed in each direction. Up is forward.".into());
     }
     let c = card(ui, r, "Moves", &lines, about);
     let p = ui.painter();
@@ -670,10 +669,10 @@ fn defences(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     if t.toxin >= 0.02 {
         about.push(format!("Leaks poison ({}).", pct(t.toxin)));
     }
-    about.push(format!("Ignores {} of poison.", pct(t.resistance)));
-    about.push(format!("Heals {:.1}% of its health a second.", t.regen * 100.0));
+    about.push(format!("Resists {} of poison.", pct(t.resistance)));
+    about.push(format!("Heals {:.1}% health/s.", t.regen * 100.0));
     if shell > 0.01 || spines > 0.01 {
-        about.push("Numbers are for its best guarded side; its front is up.".into());
+        about.push("Numbers are for its best protected side. Up is its front.".into());
     }
     let c = card(ui, r, "Defences", &lines, about);
     let p = ui.painter();
@@ -712,25 +711,45 @@ fn defences(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
 }
 
 /// How many young it has at once and how big they're born, drawn round it to scale.
-fn breeding(ui: &mut egui::Ui, r: Rect, o: &Organism) {
+fn breeding(ui: &mut egui::Ui, r: Rect, world: &World, o: &Organism) {
     let t = &o.traits;
+    let sex = world.sex_now(o);
+    let mates = sex > 0.0 || t.sex > 0.0;
     let born = t.child_mass / t.adult_mass;
     let lines = [
         Line(format!("{} young", t.brood), TEXT),
         Line(format!("born {} grown", pct(born)), MUTED),
         Line(format!("given {} energy", pct(t.newborn_energy)), MUTED),
-        Line(format!("breeds at {}", pct(t.repro_threshold)), MUTED),
+        if mates {
+            Line(format!("at {}, mates {}", pct(t.repro_threshold), pct(sex)), MUTED)
+        } else {
+            Line(format!("breeds at {}", pct(t.repro_threshold)), MUTED)
+        },
     ];
-    let about = vec![
+    let mut about = vec![
         format!(
-            "Has up to {} at a time, each born with {} of its adult mass and its store at least \
-             {} full, once it has grown big enough to carry them and its energy reaches {}.",
-            t.brood,
-            pct(born),
-            pct(t.newborn_energy),
+            "Breeds when the pink growth bar is full and energy is at {}.",
             pct(t.repro_threshold)
         ),
+        format!(
+            "Has up to {} offspring at a time, born at {} of adult mass with {} energy.",
+            t.brood,
+            pct(born),
+            pct(t.newborn_energy)
+        ),
     ];
+    about.push(if mates {
+        format!(
+            "{} of the time it looks for a mate, and their offspring mix both parents' genes. If \
+             it can't find one, it breeds alone.",
+            pct(sex)
+        )
+    } else {
+        "Breeds alone: offspring copy its genes, with mutations.".into()
+    });
+    if o.other_parent != 0 {
+        about.push(format!("Its parents: #{} and #{}.", o.parent, o.other_parent));
+    }
     let c = card(ui, r, "Breeds", &lines, about);
     let p = ui.painter();
     let shown = t.brood.clamp(1, 16) as usize;

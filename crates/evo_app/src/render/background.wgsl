@@ -698,23 +698,33 @@ fn land_over(behind: vec3<f32>, wp: vec2<f32>, px: f32, time: f32) -> vec3<f32> 
     let winter = bg.effects.x;
     let pall = dust_pall(wp, time);
     let land_y = 1.0 - (wp.y - bg.land.x) / max(bg.land.y, 1.0);
-    if bg.land.z > 0.5 && land_y > 0.0 && !(wp.x < 0.0 || wp.x > size.x) {
+    let has_land = bg.land.z > 0.5 && land_y > 0.0;
+    // Past the sides of the world it's solid rock: the land at the edge carried on, or a low bank.
+    let beyond = max(-wp.x, wp.x - size.x);
+    if has_land || beyond > 0.0 {
         let land_uv = vec2<f32>(uv.x, land_y);
         let shore_uv = vec2<f32>(uv.x, 0.0);
-        let to_rock = land_sdf_at(land_uv);
+        let to_rock = select(64.0, land_sdf_at(land_uv), has_land);
         // Right at the water it starts from the terrain's own edge, so the two meet exactly.
         let shore = (textureSampleLevel(terrain_tex, terrain_sampler, shore_uv, 0.0).r - 0.5) * 128.0;
         let up = smoothstep(0.0, 12.0, wp.y - size.y);
         let rough = edge_roughness(wp);
-        let sdf = mix(shore, to_rock, up) + rough;
+        var sdf = mix(shore, to_rock, up) + rough;
         // A little brighter by day than below the waterline; darker in storms and dust.
-        let daylight = (0.55 + 0.55 * clamp(bg.sun.x, 0.0, 1.0)) * (1.0 - 0.5 * bg.air.z);
+        var daylight = (0.55 + 0.55 * clamp(bg.sun.x, 0.0, 1.0)) * (1.0 - 0.5 * bg.air.z);
         let dust = clamp(winter * 1.2, 0.0, 0.9);
         let cave = mix(cave_at(terrain_tex, terrain_sampler, shore_uv, shore),
             textureSampleLevel(land_tex, land_sampler, land_uv, 0.0).g, up);
         // Its edge against the open air, roughened like the rock's.
         let soft = clamp(0.03 * px, 0.03, 0.4);
-        let hollow = smoothstep(0.5 - soft, 0.5 + soft, cave + 0.02 * rough);
+        var hollow = smoothstep(0.5 - soft, 0.5 + soft, cave + 0.02 * rough);
+        if beyond > 0.0 {
+            let high = wp.y - size.y;
+            sdf = min(mix(sdf, -30.0, hollow), high - 40.0 * smoothstep(0.0, 150.0, beyond) + rough);
+            hollow = 0.0;
+            // (No seam where the rock below the waterline goes on up.)
+            daylight = mix(daylight, mix(1.0, daylight, smoothstep(0.0, 200.0, high)), smoothstep(0.0, 200.0, beyond));
+        }
         if hollow > 0.0 {
             let above = land_sdf_at(land_uv - vec2<f32>(0.0, 70.0 / bg.land.y));
             let wall = cave_wall(wp, px, to_rock, above) * daylight;
@@ -742,6 +752,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Waves lift it a little, never below its level.
     let surface = sea + wave_rise(wp.x, time, px);
     let depth = surface - wp.y;
+    let beside = wp.x < 0.0 || wp.x > size.x;
     let outside = wp.x < 0.0 || wp.x > size.x || wp.y < 0.0 || wp.y > max(size.y, surface);
     // Where to look up what's in the water: in a wave, it's what's at the surface under it.
     let in_wave = wp.y > sea && wp.y <= surface;
@@ -749,7 +760,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Above the world: the sky, and the land standing above the sea.
     let ice = bg.sky.y;
-    if wp.y > max(size.y, surface) {
+    // (No waves beside the world, where it's rock.)
+    if wp.y > select(max(size.y, surface), size.y, beside) {
         var sky = sky_color(wp, sea, surface, px, time);
         sky = land_over(sky, wp, px, time);
         return vec4<f32>(sky, 1.0);
@@ -1113,11 +1125,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Rock.
-    let sdf = sdf_at(uv) + edge_roughness(wp);
+    // (The world is walled in by it: everything past its sides is rock.)
+    let open = sdf_at(uv);
+    let to_side = min(wp.x, size.x - wp.x);
+    let sdf = min(open, to_side) + edge_roughness(wp);
     let texel = 1.0 / vec2<f32>(textureDimensions(terrain_tex));
     let gx = sdf_at(uv + vec2<f32>(texel.x, 0.0)) - sdf_at(uv - vec2<f32>(texel.x, 0.0));
     let gy = sdf_at(uv - vec2<f32>(0.0, texel.y)) - sdf_at(uv + vec2<f32>(0.0, texel.y));
-    let normal = normalize(vec2<f32>(gx, gy) + vec2<f32>(0.0, 1e-4));
+    var normal = normalize(vec2<f32>(gx, gy) + vec2<f32>(0.0, 1e-4));
+    if to_side < open {
+        normal = vec2<f32>(select(-1.0, 1.0, wp.x < 0.5 * size.x), 0.0);
+    }
     // (Only worked out where there's rock to show: it's costly.)
     var rock = vec3<f32>(0.0);
     if sdf < px || outside {
@@ -1179,7 +1197,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // A wave above the world's top: the land there stands in front of it.
         col = land_over(water, wp, px, time);
     }
-    if outside {
+    if wp.y < 0.0 {
         col = mix(rock * 0.35, vec3<f32>(0.01, 0.012, 0.02), 0.6);
     }
     // Never negative: bloom smears negative values into blocky artifacts.

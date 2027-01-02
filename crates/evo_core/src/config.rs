@@ -1193,6 +1193,10 @@ pub struct ReproductionConfig {
     pub legacy_newborn_reserves: Option<f32>,
     /// Minimum seconds between reproduction events.
     pub cooldown: f32,
+    /// How long one that wants to mate waits for a partner (sim seconds) before budding alone.
+    pub mate_wait: f32,
+    /// Chance per chromosome of a child with two parents that it's partly from each.
+    pub crossover: f32,
 }
 
 impl Default for ReproductionConfig {
@@ -1201,6 +1205,8 @@ impl Default for ReproductionConfig {
             min_newborn_radius: 0.5,
             legacy_newborn_reserves: None,
             cooldown: 2.0,
+            mate_wait: 10.0,
+            crossover: 0.15,
         }
     }
 }
@@ -1311,7 +1317,7 @@ impl Default for SpeciesConfig {
             diet_margin: 0.1,
             new_part_share: 0.3,
             new_part_body: 1.0,
-            established: 20,
+            established: 200,
         }
     }
 }
@@ -1374,6 +1380,12 @@ pub struct EventsConfig {
     pub plague_every: f32,
     /// A plague only strikes a species holding at least this share of all organisms.
     pub plague_min_share: f32,
+    /// With more organisms than this, a plague strikes the most numerous species, whatever its
+    /// share (0 = never).
+    pub plague_above: u32,
+    /// Every this many organisms more, another species has a plague at the same time (0 = only
+    /// ever one).
+    pub plague_step: u32,
     /// Seconds a plague lasts.
     pub plague_duration: f32,
     /// Chance per second for each member of the stricken species to die.
@@ -1424,6 +1436,8 @@ impl Default for EventsConfig {
             enabled: true,
             plague_every: 0.0,
             plague_min_share: 0.35,
+            plague_above: 60_000,
+            plague_step: 10_000,
             plague_duration: 600.0,
             plague_kill_rate: 0.002,
             upwelling_every: 0.5,

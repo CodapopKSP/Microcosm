@@ -5,7 +5,6 @@
 use bevy_egui::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, vec2};
 use evo_core::modifiers::{self, Modifier};
 use evo_core::organism::Stage;
-use evo_core::parts;
 use evo_core::traits::format_game_duration;
 use evo_core::{Organism, World};
 
@@ -28,15 +27,15 @@ const AGE: Color32 = Color32::from_rgb(150, 150, 195);
 
 /// The drives, in the genome's order, and what each means.
 const DRIVES: [(&str, &str); 9] = [
-    ("Light", "Brighter water. Stronger when it's hungry."),
-    ("Warmth", "Warmer water."),
-    ("Minerals", "Water richer in minerals. Stronger when it's hungry."),
-    ("Carrion", "Carcasses and marine snow. Stronger when it's hungry."),
-    ("Smaller", "Others less than 0.8× its size, or lures that look like them. Stronger when it's hungry."),
-    ("Larger", "Others more than 1.25× its size."),
-    ("Kin", "Those it takes for its own kind."),
-    ("Crowds", "Bodies packed right around it, felt by touch."),
-    ("Oxygen", "Water richer in oxygen."),
+    ("Light", "Seeks or avoids bright water. Stronger when hungry."),
+    ("Warmth", "Seeks or avoids warm water."),
+    ("Minerals", "Seeks or avoids minerals. Stronger when hungry."),
+    ("Carrion", "Seeks or avoids carcasses and marine snow. Stronger when hungry."),
+    ("Smaller", "Seeks or avoids organisms under 0.8× its size (lures can fool it). Stronger when hungry."),
+    ("Larger", "Seeks or avoids organisms over 1.25× its size."),
+    ("Kin", "Seeks or avoids its own kind."),
+    ("Crowds", "Seeks or avoids being packed in with others."),
+    ("Oxygen", "Seeks or avoids oxygen."),
 ];
 
 /// One of the vitals: how much it has of the most it can have, and more about it in words.
@@ -72,7 +71,7 @@ fn vitals(world: &World, o: &Organism) -> [Vital; 5] {
             most: o.max_energy(),
             mark: None,
             unit: "",
-            about: format!("What it lives on, and breeds with. It can store {:.1}× its body mass.", t.reserve_factor),
+            about: "Used for living and breeding.".into(),
             color: ENERGY,
             icon: icon_bolt,
         },
@@ -82,7 +81,7 @@ fn vitals(world: &World, o: &Organism) -> [Vital; 5] {
             most: o.max_hp(),
             mark: None,
             unit: "",
-            about: "In HP. It dies at 0.".into(),
+            about: "Dies at 0.".into(),
             color: HEALTH,
             icon: icon_heart,
         },
@@ -93,24 +92,9 @@ fn vitals(world: &World, o: &Organism) -> [Vital; 5] {
             most: t.full_mass,
             mark: Some((t.adult_mass, YOUNG)),
             unit: "",
-            about: match stage {
-                _ if o.is_emaciated() => format!(
-                    "Emaciated: it weighs {:.0}% of what a healthy body its size does. It has to \
-                     fill out again before it can grow.",
-                    o.condition() * 100.0
-                ),
-                Stage::Juvenile => format!(
-                    "Growing up: it's an adult at {:.1} (the mark), and gives birth at {:.1}. Radius \
-                     {:.1}; {:.1} as an adult, and {:.1} when about to give birth.",
-                    t.adult_mass, t.full_mass, o.radius, t.adult_radius, t.full_radius
-                ),
-                _ => format!(
-                    "Its young are {:.0}% grown (pink). What it grows beyond its adult mass ({:.1}, the \
-                     mark) becomes its young; it gives birth at {:.1}, once it has the energy. \
-                     Radius {:.1}; {:.1} as an adult, and {:.1} when about to give birth.",
-                    o.gestation() * 100.0, t.adult_mass, t.full_mass, o.radius, t.adult_radius, t.full_radius
-                ),
-            },
+            about: "Blue: growing from juvenile to adult.\nPink: building toward reproduction.\n\
+                    If an adult loses too much mass, the blue bar drops and it becomes emaciated."
+                .into(),
             color: if stage == Stage::Reproductive { YOUNG } else { GROWTH },
             icon: if stage == Stage::Reproductive { icon_budding } else { icon_sprout },
         },
@@ -121,7 +105,7 @@ fn vitals(world: &World, o: &Organism) -> [Vital; 5] {
             mark: None,
             unit,
             about: format!(
-                "{} of about {}.",
+                "{} old. Lives about {}.",
                 format_game_duration(o.age, tc),
                 format_game_duration(t.lifespan, tc)
             ),
@@ -134,7 +118,7 @@ fn vitals(world: &World, o: &Organism) -> [Vital; 5] {
             most: o.max_nutrients(&world.config),
             mark: None,
             unit: "",
-            about: "What it builds its body, and its young, from.".into(),
+            about: "Used to grow its body and its offspring.".into(),
             color: NUTRIENTS,
             icon: icon_molecule,
         },
@@ -314,7 +298,17 @@ pub(super) fn gauges(ui: &mut egui::Ui, world: &World, o: &Organism) {
         let at = Pos2::new(c.x - galley.size().x * 0.5, r.bottom() - galley.size().y);
         p.galley(at, galley, TEXT);
         resp.on_hover_ui(|ui| {
-            ui.label(RichText::new(format!("{}: {:.0}%", v.name, full[k] * 100.0)).color(v.color));
+            // (A share of its full-term mass would mean little: say how far it is in its stage.)
+            let title = match o.stage() {
+                _ if v.mark.is_none() => format!("{}: {:.0}%", v.name, full[k] * 100.0),
+                _ if o.is_emaciated() => {
+                    format!("Emaciated: {:.0}% of its healthy mass", o.condition() * 100.0)
+                }
+                Stage::Juvenile => format!("Juvenile: {:.0}% grown", o.mass / o.traits.adult_mass * 100.0),
+                Stage::Reproductive => format!("Reproductive: {:.0}%", o.gestation() * 100.0),
+                Stage::Adult => "Adult".into(),
+            };
+            ui.label(RichText::new(title).color(v.color));
             ui.label(v.about);
         });
     }
@@ -355,7 +349,7 @@ fn wheel(ui: &mut egui::Ui, world: &World, o: &Organism, acting: &[Acting]) {
         );
         ui.interact(r.expand(3.0), ui.id().with("restless"), Sense::hover())
             .on_hover_ui(|ui| {
-                ui.label("How much it wanders about when nothing draws it.");
+                ui.label("How much it wanders when nothing attracts it.");
                 for a in wandering() {
                     ui.label(RichText::new(a.says(o)).color(MODIFIER));
                 }
@@ -404,7 +398,7 @@ fn wheel(ui: &mut egui::Ui, world: &World, o: &Organism, acting: &[Acting]) {
             .on_hover_ui(|ui| {
                 ui.label(*about);
                 if (d - own).abs() > 0.005 {
-                    let now = format!("{:.0}% just now, {:.0}% otherwise.", d * 100.0, own * 100.0);
+                    let now = format!("Now {:.0}%, normally {:.0}%.", d * 100.0, own * 100.0);
                     ui.label(RichText::new(now.replace('-', "−")).color(MODIFIER));
                 }
                 for a in changing(i) {
@@ -429,10 +423,10 @@ impl Acting {
         self.matters && self.on >= 0.5
     }
 
-    /// In words: "When hungry (energy below 30%): seeks light (80%)."
+    /// In words: "When energy is below 30%, seek light (80%). (On)"
     pub fn says(&self, o: &Organism) -> String {
-        let now = if self.is_on() { "on now" } else { "off now" };
-        format!("When {}: {} ({now}).", self.modifier.when(), self.modifier.effect(&o.genome))
+        let now = if self.is_on() { "On" } else { "Off" };
+        format!("When {}, {}. ({now})", self.modifier.when(), self.modifier.effect(&o.genome))
     }
 }
 
@@ -447,7 +441,7 @@ pub(super) fn acting(world: &World, o: &Organism) -> Vec<Acting> {
         on: m.activation(&state),
         matters: match m.part_slot() {
             Some(_) => modifiers::has_target(&o.genome, m.target),
-            None => o.traits.is_motile(),
+            None => m.target as usize == modifiers::SEX || o.traits.is_motile(),
         },
     })
     .collect()
@@ -464,8 +458,7 @@ pub(super) fn diamond(p: &egui::Painter, c: Pos2, on: bool) {
     });
 }
 
-/// Its modifiers, a card each: what sets it off, what that does and what it does otherwise, and
-/// whether it's on now.
+/// Its modifiers, a card each: when it's on and what it does then, and whether it's on now.
 fn show_modifiers(ui: &mut egui::Ui, o: &Organism, all: &[Acting]) {
     if all.is_empty() {
         return;
@@ -473,34 +466,16 @@ fn show_modifiers(ui: &mut egui::Ui, o: &Organism, all: &[Acting]) {
     section(ui, "Modifiers");
     ui.spacing_mut().item_spacing.y = 5.0;
     let w = ui.available_width();
-    for (k, a) in all.iter().enumerate() {
+    for a in all {
         let (m, on) = (&a.modifier, a.is_on());
-        // What its own gene says: the same, for that gene's value.
-        let own = match m.part_slot() {
-            Some(slot) => {
-                format!("otherwise {:.0}% size", o.genome.0[parts::slot_offset(slot) + 1] as f32 / 2.55)
-            }
-            None => {
-                let value = o.traits.drives.get(m.target as usize).copied();
-                let own = Modifier { value: value.unwrap_or(o.traits.restlessness), ..*m };
-                format!("otherwise {}", own.effect(&o.genome))
-            }
-        };
         let (strong, plain) = if on { (MODIFIER, TEXT) } else { (MUTED, MUTED) };
-        let when = m.when();
-        // (The threshold, in brackets, matters less.)
-        let (state, level) = when.split_once(" (").map_or((when.as_str(), String::new()), |(s, l)| (s, format!("  ({l}")));
-        let effect = m.effect(&o.genome);
-        let effect = effect[..1].to_uppercase() + &effect[1..];
         let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = w - 26.0 - 58.0;
-        for (text, size, color) in [
-            (format!("When {state}"), 13.5, strong),
-            (level, 11.0, MUTED),
-            (format!("\n{effect}"), 13.0, plain),
-            (if a.matters { format!("\n{own}") } else { String::new() }, 11.0, MUTED.gamma_multiply(0.8)),
+        job.wrap.max_width = w - 26.0 - 62.0;
+        for (text, color) in [
+            (format!("When {}, ", m.when()), strong),
+            (format!("{}.", m.effect(&o.genome)), plain),
         ] {
-            job.append(&text, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
+            job.append(&text, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), color));
         }
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         let (r, resp) = ui.allocate_exact_size(vec2(w, galley.size().y + 12.0), Sense::hover());
@@ -512,11 +487,10 @@ fn show_modifiers(ui: &mut egui::Ui, o: &Organism, all: &[Acting]) {
         p.galley(r.min + vec2(26.0, 6.0), galley, TEXT);
 
         let pill = Rect::from_center_size(Pos2::new(r.right() - 29.0, r.center().y), vec2(42.0, 19.0));
-        let (text, ink) = match a.on {
-            _ if !a.matters => ("idle".into(), MUTED.gamma_multiply(0.7)),
-            x if x >= 0.995 => ("ON".into(), CARD_FILL),
-            x if x <= 0.005 => ("off".to_string(), MUTED),
-            x => (format!("{:.0}%", x * 100.0), if on { CARD_FILL } else { TEXT }),
+        let (text, ink) = match (a.matters, on) {
+            (false, _) => ("unused", MUTED.gamma_multiply(0.7)),
+            (_, true) => ("ON", CARD_FILL),
+            (_, false) => ("off", MUTED),
         };
         if on {
             p.rect_filled(pill, 9.5, MODIFIER);
@@ -524,19 +498,14 @@ fn show_modifiers(ui: &mut egui::Ui, o: &Organism, all: &[Acting]) {
             p.rect_stroke(pill, 9.5, Stroke::new(1.0, MUTED.gamma_multiply(0.5)), egui::StrokeKind::Inside);
         }
         p.text(pill.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(11.5), ink);
-        resp.on_hover_ui(|ui| {
-            ui.label(format!("Modifier {} of its genome (M{}).", k + 1, k + 1));
-            ui.label(if !a.matters {
-                "It makes no difference to this body: it can't act on it, or hasn't got the part."
-            } else if on {
-                "On just now: this replaces what its own gene says."
+        // (The card says it all, but for why it does nothing.)
+        if !a.matters {
+            resp.on_hover_text(if m.part_slot().is_some() {
+                "Does nothing: it doesn't have this part."
             } else {
-                "Off just now: its own gene has its way."
+                "Does nothing: it can't move."
             });
-            if m.part_slot().is_some() {
-                ui.label("Parts take a while to grow or shrink.");
-            }
-        });
+        }
     }
 }
 
@@ -617,12 +586,12 @@ fn fortunes(ui: &mut egui::Ui, world: &World, o: &Organism) {
     let fill = Rect::from_x_y_ranges(mid.min(x)..=mid.max(x), track.y_range());
     p.rect_filled(fill, 2.5, color);
     p.vline(mid, track.y_range().expand(2.0), Stroke::new(1.0, MUTED));
-    let mut about = format!("Gains {}/s, spends {}/s on average. The percentage is how far the energy dial moves in an hour of the world's day.", rate(gain), rate(cost));
+    let mut about = format!("Gains {} energy/s, spends {}/s.", rate(gain), rate(cost));
     let time = |energy: f32| format_game_duration(energy / net.abs(), &world.config.time);
     if net < -1e-6 {
-        about += &format!(" At this rate it runs out in {}.", time(o.energy));
+        about += &format!("\nRuns out in {}.", time(o.energy));
     } else if net > 1e-6 && o.energy < 0.99 * o.max_energy() {
-        about += &format!(" At this rate it's full in {}.", time(o.max_energy() - o.energy));
+        about += &format!("\nFull in {}.", time(o.max_energy() - o.energy));
     }
     ui.interact(left, ui.id().with("faring"), Sense::hover()).on_hover_text(about);
 
@@ -643,7 +612,7 @@ fn fortunes(ui: &mut egui::Ui, world: &World, o: &Organism) {
         MUTED,
     );
     ui.interact(right, ui.id().with("offspring"), Sense::hover())
-        .on_hover_text("Young it has had so far");
+        .on_hover_text("Offspring so far");
 }
 
 /// Everything under the dials.
@@ -670,7 +639,7 @@ pub(super) fn show(
         abilities(world, o).into_iter().filter(|a| a.0 == For::Feeding).map(|a| a.1).collect();
     if !help.is_empty() {
         ui.interact(meters.response.rect, ui.id().with("diet"), Sense::hover()).on_hover_ui(|ui| {
-            ui.label("Its parts help it feed:");
+            ui.label("Helped by its parts:");
             for line in help {
                 ui.label(line);
             }
@@ -691,7 +660,7 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use evo_core::Config;
+    use evo_core::{Config, parts};
 
     /// Every modifier draws, on or off, whatever it changes, and keeps to the card's width.
     #[test]
@@ -703,7 +672,7 @@ mod tests {
         let config = world.config.clone();
         for trigger in modifiers::Trigger::ALL {
             // A drive, its restlessness, a part it has and one it hasn't.
-            for targets in [[4, 9, 10], [4, 4, 17]] {
+            for targets in [[4, 9, 10], [4, 18, 17]] {
                 let o = &mut world.organisms[0];
                 let g = &mut o.details.genome.0;
                 let at = parts::slot_offset(0);
@@ -720,7 +689,7 @@ mod tests {
                 let ctx = egui::Context::default();
                 for _ in 0..2 {
                     let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        let width = WIDTH - 34.0;
+                        let width = hud::inside(WIDTH);
                         let used = ui.scope(|ui| {
                             ui.set_width(width);
                             show(ui, &world, o, &mut Selection::default(), &mut Lower::default());

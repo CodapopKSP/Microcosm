@@ -14,8 +14,9 @@ The core has **no rendering dependencies**. Headless runs (tuning, benchmarks, l
 | Module | Responsibility |
 |--------|----------------|
 | `config.rs` | Every tunable number, with defaults that must match `configs/default.toml` (a test enforces this) |
-| `genome.rs` | 82-byte genome, chromosome table, parsing/formatting (`B:20A050200000 C:55C000 …`, and the older 60-, 68- and 72-byte genomes), mutation (including part duplication, deletion, and parts walking toward related kinds), genetic distance |
+| `genome.rs` | 84-byte genome, chromosome table, parsing/formatting (`B:20A050200000 C:55C000 …`, and the older 60-, 68-, 72- and 82-byte genomes), mixing two parents' genomes, mutation (including part duplication, deletion, and parts walking toward related kinds), genetic distance |
 | `parts.rs` | The body-part catalog and the paths between related kinds, decoding the P chromosome (including parts partway between two kinds), and laying parts out on the body (shared by the simulation and the renderer) |
+| `pick.rs` | What's under the pointer: organisms and carcasses by the shapes they're drawn with |
 | `modifiers.rs` | Behaviour modifiers (M chromosome): decoding them, what sets each off, applying them to the drives, and putting them in words |
 | `remodel.rs` | Parts that grow and shrink as modifiers call for: the sizes a body has just now, what growing them costs |
 | `traits.rs` | Decodes a genome into `Traits` (phenotype) once at birth, summing the parts into plain numbers (thrust, grip, sense ranges, …); plain-English gene descriptions for the inspector |
@@ -80,7 +81,7 @@ The main techniques:
 | `editor.rs` | The map editor (`--editor`). Export shows a map's file to share (`paths::export_map`, `paths::reveal`); the Import window (a drop zone and a path field, also on the New world screen) adds a `.map` file to the player's maps (`paths::import_map`) |
 | `genome_editor.rs` | The genome editor (`--genome-editor`): every gene as a slider and hex value, part-slot pickers, the organism drawn live by the renderer in a small paused world, saved as presets (`paths.rs`) |
 | `paths.rs` | Where files live: the user data folder (saves, maps, organisms, rules), the built-in config and maps |
-| `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar: vitals as dials, a wheel of its drives, its diet in `inspector/dashboard.rs`, the rows that unfold below them in `inspector/lower.rs`, small cards with drawings in `inspector/cards.rs`, tiles picturing its parts in `inspector/anatomy.rs`, and its genome as a karyotype in `inspector/karyotype.rs`), species list, charts, event ticker, the pause menu (`pause.rs`, Esc), Acts of God (`acts.rs`, with the organism maker in `create.rs`, which shares the genome editor's sliders), field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
+| `ui/` | egui: HUD (clock and speed, weather, life, round panel buttons), organism inspector (a card beside the toolbar: vitals as dials, a wheel of its drives, its diet in `inspector/dashboard.rs`, the rows that unfold below them in `inspector/lower.rs`, small cards with drawings in `inspector/cards.rs`, tiles picturing its parts in `inspector/anatomy.rs`, and its genome as a karyotype in `inspector/karyotype.rs`), alert cards (`alerts.rs`), species list, charts, event ticker, the pause menu (`pause.rs`, Esc), Acts of God (`acts.rs`, with the organism maker in `create.rs`, which shares the genome editor's sliders), field notebook (`notebook.rs`, with pencil-and-watercolour sketches of organisms drawn part by part in `sketch.rs`, handwritten in the Kalam font from `assets/fonts`), stream overlay |
 
 The viewer interpolates organism positions between ticks, so motion stays smooth at any speed.
 

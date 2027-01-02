@@ -24,6 +24,8 @@ pub struct Entry {
     pub light_radius: f32,
     /// Has lures (organisms only).
     pub lures: bool,
+    /// Looking for a mate (organisms only).
+    pub courts: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -181,6 +181,33 @@ impl Material2d for BackgroundMaterial {
     }
 }
 
+/// Something the player has just poured into the water, shown as a cloud that spreads and thins
+/// out. (It goes by real time, so it shows while the game is paused too.)
+pub struct Pour {
+    pub at: glam::Vec2,
+    pub radius: f32,
+    pub color: [f32; 3],
+    /// Real time it was poured (`Time<Real>::elapsed_secs_f64`).
+    pub started: f64,
+}
+
+#[derive(Resource, Default)]
+pub struct Pours(Vec<Pour>);
+
+impl Pours {
+    /// Seconds a cloud lasts.
+    const TIME: f32 = 4.0;
+
+    pub fn add(&mut self, pour: Pour) {
+        self.0.retain(|p| ((pour.started - p.started) as f32) < Self::TIME);
+        self.0.push(pour);
+    }
+}
+
+fn clear_pours(mut pours: ResMut<Pours>) {
+    pours.0.clear();
+}
+
 #[derive(Resource)]
 struct RenderHandles {
     organism_mesh: Handle<Mesh>,
@@ -279,6 +306,8 @@ impl Plugin for RenderPlugin {
             Material2dPlugin::<OrganismMaterial>::default(),
             Material2dPlugin::<BackgroundMaterial>::default(),
         ))
+        .init_resource::<Pours>()
+        .add_systems(OnExit(crate::AppState::Running), clear_pours)
         .add_systems(
             OnEnter(crate::AppState::Running),
             setup.in_set(WorldViewSetup),
@@ -364,8 +393,8 @@ fn setup(
         chem: chem_image.clone(),
         land: images.add(land_image),
     });
-    // A little larger than the world so the edges don't show a seam.
-    let margin = 4000.0;
+    // Larger than the world, for the room the camera has beyond its edge.
+    let margin = 4000.0 + 0.5 * w;
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(w + margin * 2.0, h + margin * 2.0))),
         MeshMaterial2d(background_material.clone()),
@@ -678,6 +707,13 @@ fn linear_tint(rgb: [f32; 3]) -> [u8; 4] {
     [idx(rgb[0]), idx(rgb[1]), idx(rgb[2]), 255]
 }
 
+/// The colour of an organism's parts, and in place of transparency, which they don't have, how
+/// like its body's that is (255 = the same).
+fn part_tint((rgb, apart): ([f32; 3], f32)) -> [u8; 4] {
+    let [r, g, b, _] = linear_tint(rgb);
+    [r, g, b, 255 - unorm(apart)]
+}
+
 /// Where a dead body bursts open (an angle as the shader measures it, on the body stretched to a
 /// circle): of a few sides picked by its seed, the one furthest from any part, so none is left
 /// hanging in the gap.
@@ -833,25 +869,6 @@ const GUEST_TINT: f32 = 0.35;
 fn through_host(guest: [u8; 4], host: [u8; 4], amount: f32) -> [u8; 4] {
     let t = GUEST_TINT * amount;
     std::array::from_fn(|i| (guest[i] as f32 + (host[i] as f32 - guest[i] as f32) * t) as u8)
-}
-
-/// Where the `k`th thing living inside a host is drawn (offset from the host's center), and its
-/// radius: as big as it is, unless it would poke out through the host's wall.
-fn guest_place(
-    k: usize,
-    heading: f32,
-    radius: f32,
-    host: &BodyShape,
-    guest_radius: f32,
-    guest: &BodyShape,
-) -> (glam::Vec2, f32) {
-    let at = evo_core::symbiosis::rest_offset(k, 0.0, 1.0, host);
-    let wall = host.width_at(at.x) * (1.0 - (at.x / host.half_length).powi(2)).max(0.0).sqrt();
-    let room = (wall - at.y.abs()) / (1.2 * guest.half_length);
-    (
-        glam::Vec2::from_angle(heading).rotate(at) * radius,
-        guest_radius.min(room.min(0.4) * radius),
-    )
 }
 
 /// The pocket something inside a host lies in: a soft, slightly darker hollow in the host's
@@ -1086,6 +1103,8 @@ struct PartOwner {
     heading: f32,
     seed: f32,
     quad: Quad,
+    /// Its parts' colour (`part_tint`).
+    part_tint: [u8; 4],
     /// How far its parts have grown out (0..1; a newborn sprouts them after dividing).
     grow: f32,
     /// What its tentacles hold: the tentacle (part index), the held body's center and radius,
@@ -1284,6 +1303,7 @@ fn push_parts(
         let hx = 0.5 + margin.min(0.3) + sag;
         let hy = half_width + margin + bend.abs();
         let mut quad = owner.quad;
+        quad.tint = owner.part_tint;
         quad.shape = [hx, hy, half_width, chord / px];
         if inst.share(PartKind::Tentacle) > 0.0 {
             // In the part's mirrored frame, as the shader draws it.
@@ -1314,6 +1334,7 @@ fn update_organisms(
     time: Res<Time<Real>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     handles: Res<RenderHandles>,
+    pours: Res<Pours>,
     mut cache: Local<LayoutCache>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<OrganismMaterial>>,
@@ -1431,6 +1452,7 @@ fn update_organisms(
             heading: c.heading,
             seed: c.seed,
             quad,
+            part_tint: part_tint(evo_core::traits::part_color(&c.genome)),
             grow: 1.0,
             holds: Vec::new(),
         };
@@ -1669,7 +1691,7 @@ fn update_organisms(
                 .filter(|_| newborn)
                 .and_then(|h| h.inclusions.iter().position(|i| i.id == o.parent))
                 .map_or(dir * (0.42 * wall), |k| {
-                    guest_place(k, heading, host_r, &host_shape, o.radius, &shape).0
+                    evo_core::symbiosis::guest_place(k, heading, host_r, &host_shape, o.radius, &shape).0
                 });
             let pressed = dir * (wall - 0.55 * o.radius);
             let push = smooth(age / BURST_PUSH);
@@ -1834,6 +1856,7 @@ fn update_organisms(
             heading: o.heading,
             seed,
             quad,
+            part_tint: part_tint((t.part_color, t.parts_apart)),
             grow,
             holds,
         };
@@ -1870,7 +1893,7 @@ fn update_organisms(
             let iseed = evo_core::symbiosis::seed(inc.id);
             let ishape = BodyShape::new(inc.traits.elongation, inc.traits.segments);
             let own = parent_radius(inc);
-            let (mut at, mut ir) = guest_place(k, o.heading, radius, &shape, own, &ishape);
+            let (mut at, mut ir) = evo_core::symbiosis::guest_place(k, o.heading, radius, &shape, own, &ishape);
             // Just born in here: it moves out from its parent, growing to its size.
             let age = since(inc.born) / BUD_TIME;
             if inc.born > 0
@@ -1878,7 +1901,7 @@ fn update_organisms(
                 && age < 1.0
                 && let Some(p) = o.inclusions.iter().position(|i| i.id == inc.parent)
             {
-                let from = guest_place(p, o.heading, radius, &shape, own, &ishape).0;
+                let from = evo_core::symbiosis::guest_place(p, o.heading, radius, &shape, own, &ishape).0;
                 at = from.lerp(at, smooth(age));
                 ir *= 0.6 + 0.4 * smooth(age);
             }
@@ -1961,6 +1984,43 @@ fn update_organisms(
             spurt,
         );
     }
+    for pour in &pours.0 {
+        let t = (time.elapsed_secs_f64() - pour.started) as f32 / Pours::TIME;
+        if !(0.0..1.0).contains(&t) {
+            continue;
+        }
+        // Puffs around the middle: they billow out over the area poured on, then drift on
+        // outward, thinning. None over rock or above the water.
+        const PUFFS: usize = 22;
+        let radius = pour.radius.max(16.0 * px);
+        let spread = radius * (0.35 + 0.65 * smooth(t * 5.0) + 0.45 * t);
+        let strength = smooth(t * 20.0) * (1.0 - t).powf(1.5);
+        for k in 0..PUFFS {
+            // (Every cloud is a little different.)
+            let salt = (k as f32 * 12.99 + (pour.started * 7.31).fract() as f32 * 78.2).sin() * 437.58;
+            let (r1, r2) = (salt.rem_euclid(1.0), (salt * 17.3).rem_euclid(1.0));
+            let out = ((k as f32 + r1) / PUFFS as f32).sqrt() * 0.85;
+            let way = glam::Vec2::from_angle(k as f32 * 2.4 + r2);
+            let at = pour.at + way * out * spread;
+            let size = radius * (0.45 + 0.4 * r2 + 0.3 * t);
+            if !visible(at, size) {
+                continue;
+            }
+            let room = world.terrain.distance(at).min(world.sea_level() - at.y);
+            let clear = ((room + 0.1 * size) / (0.4 * size)).clamp(0.0, 1.0);
+            b.push(
+                at,
+                size,
+                Quad {
+                    shape: [1.0, size / px, 6.0, t],
+                    tint: linear_tint(pour.color),
+                    body: [unorm(r1), unorm(strength * clear), 0, 0],
+                    state: [0, 0, FLAG_FX, 255],
+                    ..Default::default()
+                },
+            );
+        }
+    }
     for f in &world.fx {
         use evo_core::world::FxKind;
         if let (FxKind::Engulf, Some(body)) = (f.kind, f.body) {
@@ -2003,6 +2063,7 @@ fn update_organisms(
                 heading: pose.heading,
                 seed: body.seed,
                 quad: part_quad,
+                part_tint: part_tint(evo_core::traits::part_color(&body.genome)),
                 grow: 1.0,
                 holds: Vec::new(),
             };

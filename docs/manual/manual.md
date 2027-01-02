@@ -10,7 +10,7 @@ This guide explains the rules: the world, its chemistry, the genome, how bodies 
 
 **Units.** Distances are in world *units*. Times are in simulation seconds; at 1× speed a simulation second is a real second. One *tick* is 1/20 of a second, and the simulation runs 20 ticks per second at 1×.
 
-![Organisms near the surface of a world in its fourth game year. Every one of them descends from the single green ancestor.](figures/shot-surface.jpg)
+![Organisms near the surface of a world in its seventh game year. The big blue one is a hunter with its last meals still inside it. Every one of them descends from the single green ancestor.](figures/shot-surface.jpg)
 
 # The World
 
@@ -68,7 +68,7 @@ Water moves in slow gyres everywhere (about 3,000 units across, up to 3 units pe
 
 Hydrothermal vents pour hot, mineral-rich, oxygen-free water into the deep.
 
-- A vent at full strength releases 30 units of mineral energy per second. 65% pours out at the vent and rises in a plume at 4 units per second. The other 35% seeps out over 240 units around its base.
+- A vent at full strength releases 30 units of mineral energy per second. Half pours out at the vent and rises in a plume at 4 units per second. The other half seeps out over 240 units around its base.
 - Vents also release CO₂ and nutrients, and remove oxygen from the water around them.
 - The two **permanent vents** on Deep Ocean never fade.
 - Up to three **temporary vents** are open at a time. Each opens at one of the six vent points on the deep floor, lasts 2 to 8 hours, flares up over the first tenth of its life and fades out over the last 30%, and has its own peak strength (60–140%).
@@ -118,7 +118,7 @@ When an organism dies, the nutrients in its body go into its carcass. As the car
 
 ## Toxin
 
-Organisms with the Toxin gene leak poison into the water: 0.05 × Toxin × radius per second. It spreads and breaks down by 2% per second. Toxin damages organisms in proportion to its concentration, and small bodies suffer more (damage is divided by 1 + radius ÷ 8). It matters mostly in dense blooms of a toxic producer, the equivalent of a red tide.
+Organisms with the Toxin gene leak poison into the water: 0.05 × Toxin × radius per second. It spreads and breaks down by 5% per second. Toxin damages organisms in proportion to its concentration, and small bodies suffer more (damage is divided by 1 + radius ÷ 8). It matters mostly in dense blooms of a toxic producer, the equivalent of a red tide.
 
 Toxin carries the color of the organisms that made it. Organisms whose hue matches it closely are immune: the producers themselves, their relatives, and look-alikes of the same color. The Resistance gene blocks up to 90% of the damage from any toxin.
 
@@ -126,28 +126,29 @@ Toxin carries the color of the organisms that made it. Organisms whose hue match
 
 ## Structure
 
-A genome is 72 bytes. **Each byte is one gene**, and each gene means one thing. The bytes are grouped into ten chromosomes, each named by a letter. Genomes are written in hexadecimal, two digits per byte (`00` to `FF`, or 0 to 255):
+A genome is 84 bytes. **Each byte is one gene**, and each gene means one thing. The bytes are grouped into eleven chromosomes, each named by a letter. Genomes are written in hexadecimal, two digits per byte (`00` to `FF`, or 0 to 255):
 
 ```
-B:20A050200000 C:55C000 D:FF000000 G:E0FF80000000 H:2030 N:80808080808080808000
-P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 R:FF00B0 T:80A0
-S:00000000
+B:20A050200000 C:55C00000 D:FF000000 G:E0FF80000000 H:2030 N:80808080808080808000
+P:00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+R:FF00B08000 T:80A0 S:00000000 M:000000 000000 000000
 ```
 
-![The ancestor's genome: 72 bytes in ten chromosomes. Genes are numbered within their chromosome: B0 is the first byte of B, N9 the last byte of N.](figures/diagram-genome.svg)
+![The ancestor's genome: 84 bytes in eleven chromosomes. Genes are numbered within their chromosome: B0 is the first byte of B, N9 the last byte of N.](figures/diagram-genome.svg)
 
 | Chromosome | Genes | Controls |
 |---|---|---|
 | **B** Body | 6 | Size, buoyancy, energy storage, lifespan, shape, segments |
-| **C** Color | 3 | Hue, saturation, pattern |
+| **C** Color | 4 | Hue, saturation, pattern, tint of the parts |
 | **D** Diet | 4 | Photosynthesis, chemosynthesis, scavenging, hunting |
 | **G** Chemistry | 6 | Breathing, oxygen release, nutrients, toxin |
 | **H** Health | 2 | Healing and toughness |
 | **N** Nature | 10 | Behavior: nine drives and restlessness |
 | **P** Parts | 32 | Up to eight body parts, four bytes each |
-| **R** Reproduction | 3 | Offspring size, brood size, when to breed |
+| **R** Reproduction | 5 | Offspring size, brood size, when to breed, energy given to the young, mating |
 | **T** Temperature | 2 | Preferred temperature and tolerance |
 | **S** Symbiosis | 4 | Surviving being swallowed, living inside a host, digesting what lives inside |
+| **M** Modifiers | 9 | Up to three rules that change a drive or a body part with the organism's state, three bytes each |
 
 Most genes are read as a fraction from 0 (`00`) to 1 (`FF`). The nine drive genes are *signed*: `80` means zero, lower values mean "away" and higher values mean "toward".
 
@@ -165,9 +166,9 @@ In the tables, *g* is the byte (0–255) and *f* = g ÷ 255.
 
 | Gene | Name | Meaning | Upkeep |
 |---|---|---|---|
-| B0 | Size | Adult radius = 2^(g ÷ 32). Every `20` more doubles the radius: `00` = 1, `20` = 2, `40` = 4, `60` = 8, `80` = 16, `A0` = 32, `C0` = 64, `E0` = 128, `FF` ≈ 250. Mass = radius². | — |
+| B0 | Size | The radius it grows to at full term, just before it gives birth (see *Life*) = 2^(g ÷ 32). Every `20` more doubles the radius: `00` = 1, `20` = 2, `40` = 4, `60` = 8, `80` = 16, `A0` = 32, `C0` = 64, `E0` = 128, `FF` ≈ 250. Mass = radius². | — |
 | B1 | Buoyancy | Signed. `00` sinks, `80` neutral, `FF` floats. Heavy body parts pull it down. Drift speed = buoyancy × 3 × √radius units per second. | 0.3 f |
-| B2 | Reserves | Energy storage = (0.3 + 2.7 f) × mass | 0.3 f |
+| B2 | Reserves | Energy storage = (0.3 + 2.7 f) × mass, not counting what it has grown for its young | 0.3 f |
 | B3 | Longevity | Lifespan = 300 s × √radius × (1 + 3 f) | 0.4 f |
 | B4 | Elongation | From round (`00`) to 4 times as long as wide (`FF`), keeping the same area, tapering toward the tail | — |
 | B5 | Segments | 1 + (g × 6 ÷ 256): 1 to 6 segments | 0.05 per extra segment |
@@ -179,6 +180,7 @@ In the tables, *g* is the byte (0–255) and *f* = g ÷ 255.
 | C0 | Hue | 0–360° around the color wheel |
 | C1 | Saturation | 20–100% |
 | C2 | Pattern | Top 2 bits: plain, spots, stripes or rings. The rest: the pattern's scale. |
+| C3 | Part hue | Lays a tint over the body's color on the parts, mixed in at 40%. The value is how far around the color wheel the tint is from the body: `00` the same, `40` a quarter of the way, `80` opposite, `FF` almost back again. Fronds take on only part of it, over the color of their pigment. |
 
 Color has no upkeep and no effect except through toxin immunity (see *Toxin*) and recognition by name. The color genes mutate three times as often as other genes, so lineages that split drift apart in color, which makes them easy to tell apart on screen.
 
@@ -236,9 +238,11 @@ Eight slots of four bytes each. See *Body Plans*.
 
 | Gene | Name | Meaning |
 |---|---|---|
-| R0 | Offspring size | Newborn mass = 0.5 × 2^(−(255 − g) ÷ 32) × adult mass. `FF` = 50% (splitting in two), `E0` ≈ 26%, `C0` ≈ 13%, `80` ≈ 3%, `00` ≈ 0.2%. Never smaller than radius 0.5, so the smallest organisms have at most two young at a time |
+| R0 | Offspring size | Newborn mass = 0.5 × 2^(−(255 − g) ÷ 32) × full-term mass. `FF` = 50% (splitting in two), `E0` ≈ 26%, `C0` ≈ 13%, `80` ≈ 3%, `00` ≈ 0.2%. Never smaller than radius 0.5, so the smallest organisms have at most two young at a time |
 | R1 | Brood size | 1 + (g ÷ 32, rounded down): 1 to 8 offspring at a time |
 | R2 | Patience | Breeds once reserves are at least (30 + 70 f)% full |
+| R3 | Newborn energy | How full a newborn's energy store is at least, paid by the parent. `00`: born with none, `80`: half full |
+| R4 | Sex | Chance, each time it is ready to breed, that it looks for a partner before budding. `00`: always buds alone. See *Mating* |
 
 ### T — Temperature
 
@@ -258,7 +262,17 @@ See *Living inside a host*.
 | S2 | Take | Living inside a host: draws up to 2 × f × its own basal metabolism per second from the host's reserves | — |
 | S3 | Digest | As a host: a 5% × f chance per second of digesting each thing inside it, less that thing's resistance | 0.15 f |
 
-Genomes written before chromosome S existed load with it all `00`.
+### M — Modifiers
+
+Three slots of three bytes each. See *Modifiers* under *Behavior*.
+
+| Byte | Name | Meaning |
+|---|---|---|
+| M1.0, M2.0, M3.0 | Trigger | Low four bits: the state that turns it on (0 = empty slot). High four bits: how much of it that takes, 0 to 15 |
+| M1.1, M2.1, M3.1 | Target | The gene it changes: 0–8 a drive (N0–N8), 9 restlessness (N9), 10–17 the size of a part (slots P1–P8), 18 how often it mates (R4) |
+| M1.2, M2.2, M3.2 | Value | What that gene counts as while the modifier is on, written as the gene itself is |
+
+Modifiers have no upkeep of their own. Genomes from older versions of the game still load: chromosomes S and M and the newer genes start at `00`, except Newborn energy (R3), which starts at `80`.
 
 ## The ancestor, decoded
 
@@ -267,15 +281,16 @@ Every new world begins with 2,000 copies of this genome, placed in the chosen st
 | Genes | Bytes | Meaning |
 |---|---|---|
 | B | `20 A0 50 20 00 00` | Radius 2. Floats gently. Stores 1.15× its mass in energy. Lives about 580 s (just under a game day). Round, one segment. |
-| C | `55 C0 00` | Green (120°), 80% saturated, plain |
+| C | `55 C0 00 00` | Green (120°), 80% saturated, plain, parts in the body's own color |
 | D | `FF 00 00 00` | Pure photosynthesis |
 | G | `E0 FF 80 00 00 00` | Breathes oxygen for 88% of its needs. All its photosynthesis releases oxygen. Takes up nutrients at half rate. No fixation, no toxin, no resistance. |
 | H | `20 30` | Heals 0.8% of max HP per second. 0.62 HP per unit of mass (fragile). |
 | N | `80 80 80 80 80 80 80 80 80 00` | No drives. Never wanders. |
 | P | all `00` | No parts: it cannot swim, turn or grip, and sees and smells only 4 body radii around it. |
-| R | `FF 00 B0` | Splits in two (one half-size offspring) once reserves are 78% full |
+| R | `FF 00 B0 80 00` | Splits in two (one half-size offspring) once it has doubled its size and its reserves are 78% full. The young start with at least half their energy. Never looks for a partner. |
 | T | `80 A0` | Prefers 20 °C, tolerates ±9.8 °C |
 | S | `00 00 00 00` | Always digested when swallowed. Never digests anything. |
+| M | all `00` | No modifiers: it behaves the same whatever its state. |
 
 The optional *vent ancestor* (`population.vent_ancestor`) starts a second lineage at the vents. It is off by default: life has to reach the vents on its own.
 
@@ -354,7 +369,7 @@ Part upkeep is multiplied by 1.5 before it is added to U. For example, a pair of
 
 ## What parts add up to
 
-When an organism is born, its parts are laid out on its body and summed into a few numbers. These do not change during its life. Most of them (armor, spikes, jaws, grip and the two sense bonuses) grow with diminishing returns, 1 − e^(−x): the first part helps most.
+When an organism is born, its parts are laid out on its body and summed into a few numbers. These stay the same for life, unless a modifier changes a part's size (see *Modifiers*). Most of them (armor, spikes, jaws, grip and the two sense bonuses) grow with diminishing returns, 1 − e^(−x): the first part helps most.
 
 ### Swimming
 
@@ -422,11 +437,21 @@ Jaws add bite strength. A jaw facing forward counts fully; one facing sideways o
 
 ## Size, mass and growth
 
-Mass is radius squared. Organisms are born small and grow toward their adult size, investing surplus energy at up to 5% of their mass per second. Each unit of new mass costs 1.25 energy (more with heavy parts or extra segments) and one unit of nutrients. Juveniles keep half of their energy reserves as a buffer and invest the rest. Only adults reproduce, so large organisms spend a long time as juveniles. A juvenile is smaller than its parents, so it can eat different food and be eaten by different hunters.
+A healthy body's mass is its radius squared. Organisms grow by investing surplus energy, at up to 5% of their mass per second. Each unit of new mass costs 1.25 energy (more with heavy parts or extra segments) and one unit of nutrients. They keep half of their energy reserves as a buffer and invest the rest.
+
+An organism goes through up to three stages:
+
+- **Juvenile**: until it first reaches its adult mass. Once grown up, it stays an adult.
+- **Adult**: at its adult mass. That is its full-term mass (set by the Size gene) less the young it can carry, which take up at most half of it.
+- **Reproductive**: whatever it grows beyond its adult mass is its young. At *full term* it is as big as it gets, and ready to give birth. That takes it back to its adult size, and it starts on the next brood.
+
+A cell that splits into two equal halves makes two adults, so it has no juveniles. The smaller the young are born, the longer they stay juveniles. A juvenile is smaller than its parents, so it can eat different food and be eaten by different hunters.
+
+**Losing weight.** An organism that starves or is bitten gets lighter, not smaller. What it had grown for its young goes first, then its own weight. Under 75% of a healthy weight for its size it is **emaciated**, and looks wrinkled and slightly sunken. Once it has energy to spare again, it fills out before it grows.
 
 ## Energy
 
-Energy is stored in reserves, up to (0.3 + 2.7 × Reserves) × mass. Each second an organism needs:
+Energy is stored in reserves, up to (0.3 + 2.7 × Reserves) × mass. What it has grown for its young doesn't add to this. Each second an organism needs:
 
 ```
 basal     = 0.003 × mass^0.75 × U × (1 + 0.5 × temperature stress)
@@ -435,7 +460,7 @@ movement  = 0.003 × mass^0.75 × 3 × effort × throttle²
 
 *Effort* is swimming strength × drag (walking is cheaper). *Throttle* is how hard it is swimming, 0 to 1. Because metabolism grows with mass^0.75, large organisms are cheaper per unit of mass but need more in total. (Rule: `size_scaling` sets the 0.75. Lower makes big bodies cheaper to run and barely changes the smallest.)
 
-Gains come from feeding (see *Feeding*). When reserves run out, the shortfall is taken from HP instead: the organism starves.
+Gains come from feeding (see *Feeding*). When reserves run out, the organism burns its own body for energy, down to 40% of its healthy weight (`wasting_floor`). After that the shortfall comes out of its HP, and it starves.
 
 Energy enters the world only as sunlight and vent minerals and leaves as metabolic heat. Population limits are not set anywhere; they come from competition for that energy.
 
@@ -464,7 +489,7 @@ Max HP = (0.3 + 1.7 × Toughness) × mass. HP is lost to starvation, suffocation
 
 | Cause | How |
 |---|---|
-| Starvation | Energy needs exceed reserves |
+| Starvation | Out of energy, with no more body weight to burn |
 | Old age | Past its lifespan, a 20% chance of dying each second |
 | Eaten whole | Engulfed by a hunter, or digested by its host. Leaves no carcass. |
 | Predation | Killed by bites |
@@ -603,6 +628,33 @@ Organisms that can swim or walk steer by their **drives**, the signed genes N0�
 
 There is no drive to swim up or down. Bodies rise or sink by buoyancy, and the light drive finds the light.
 
+## Modifiers
+
+A modifier makes an organism act or look different depending on its state. Each of the three slots on chromosome M can hold one. It reads "When *this*, do *that*": "When juvenile, seek its own kind (80%)", or "When adult, shed its flagellum".
+
+While its trigger is on, the modifier's value **replaces** the value of the gene it changes. Most triggers fade in around their threshold instead of switching at once. If two modifiers change the same gene, the later slot has the last word.
+
+| Code | Trigger | On when |
+|---|---|---|
+| 1 | Hungry | Energy is below a threshold, from 95% down to 5% |
+| 2 | Sated | Energy is above a threshold, from 5% to 95% |
+| 3 | Juvenile | It hasn't grown up yet |
+| 4 | Adult | It has grown up, whether or not it is growing young |
+| 5 | Reproductive | Its young are grown past a threshold, from 5% to 95% |
+| 6 | Bitten | It was bitten in the last 2 to 32 seconds |
+| 7 | Crowded | Several others are right up against it |
+| 8 | Dark | Light is below a threshold, from 100% down to about 0.6% of noon light at the surface |
+| 9 | Bright | Light is above such a threshold |
+| 10 | Emaciated | It is under 75% of a healthy weight |
+
+A modifier can change three kinds of things:
+
+- **A drive, or restlessness.** An organism can hunt only when hungry, or flee only after being bitten.
+- **The size of a part.** The part grows, shrinks or is shed, and comes back when the trigger goes off. Going from nothing to full size takes 15 seconds (`remodel_time`). Growing costs the energy that building the part would, and shedding is free but gives nothing back. Everything the part does and costs goes by its size at the moment. So a swimmer can lose its tail and settle down as an adult, as barnacles do.
+- **How often it mates** (see *Mating*).
+
+The ancestor has no modifiers, so they have to evolve.
+
 ## Movement and physics
 
 - **Throttle** scales speed: top speed × throttle in the chosen direction.
@@ -628,21 +680,34 @@ The inspector shows what an organism is doing:
 | Eating a carcass | Feeding on a carcass |
 | Eating marine snow | Filtering detritus as a large share of its needs |
 | Absorbing minerals | Chemosynthesis as a large share of its needs |
+| Courting | Going to a partner to mate |
 | Living inside a host | Carried inside another organism (see *Living inside a host*) |
+
+Beside it are its main diet, its stage of life, and *Seeking a mate*, *Emaciated* or *Plague* while that's so. If there's no room for them all on one line, its diet shrinks to a colored dot. An organism that keeps switching between two states shows the one it has been in the most.
 
 # Reproduction and Mutation
 
 ## Budding
 
-An adult reproduces when its reserves reach its Patience threshold (R2). It buds: up to Brood size (R1) offspring of the Offspring size (R0) grow out of its body and pinch off.
+An organism reproduces when it is at full term (see *Size, mass and growth*) and its reserves reach its Patience threshold (R2). It buds: up to Brood size (R1) offspring of the Offspring size (R0) grow out of its body and pinch off.
 
-- The offspring's body comes **out of the parent's**. The parent loses the offspring's mass, then regrows to adult size at the normal building cost. A fission-sized offspring leaves two halves; a small bud barely changes the parent.
-- Each offspring gets energy reserves (half of its capacity) and a nutrient store (a quarter of its capacity) from the parent. Reserves and nutrients the smaller parent can no longer hold go to the offspring.
-- A parent keeps at least half of its adult mass, so a fission-sized brood is always one offspring. The brood is also limited by the parent's energy and nutrients.
+- The offspring's body comes **out of the parent's**. The parent loses the offspring's mass, which takes it back to its adult size. Then it grows the next brood, at the normal building cost. A fission-sized offspring leaves two halves; a small bud barely changes the parent.
+- Each offspring gets energy reserves (the share of its capacity set by Newborn energy, R3) and a nutrient store (a quarter of its capacity) from the parent. Reserves and nutrients the smaller parent can no longer hold go to the offspring.
+- A parent keeps at least half of its full-term mass, so a fission-sized brood is always one offspring. The brood is also limited by the parent's energy and nutrients.
 - After budding, a parent waits at least 2 seconds before budding again.
 - Each offspring is placed beside the parent and mutates independently.
 
 ![Budding with a small offspring size (top) and splitting in two (bottom), from start to finish.](figures/strip-budding.png)
+
+## Mating
+
+An organism with a Sex gene (R4) above zero sometimes looks for a partner when it is ready to breed. The gene is the chance that it does, each time, and a modifier can raise or lower it: one that mates only when hungry, for example.
+
+- A partner must be right beside it, of its own species or very close to it, and also be ready and looking. Those that swim go to the nearest partner they can see; the rest depend on being in a crowd.
+- Both partners bear their own offspring. Each offspring gets every chromosome from one parent or the other, and now and then part of one from each. Body parts and modifiers are passed on whole. Mutations follow as usual.
+- One that finds no partner within 10 seconds buds alone.
+
+Mating brings good mutations from different lineages together in one body. What it costs is time. The ancestor always buds alone, so mating has to evolve.
 
 Lineages with many tiny offspring (most of which die young) and lineages with few large ones both evolve, depending on conditions.
 
@@ -652,15 +717,20 @@ Each offspring's genome is copied from its parent's, then changed at random:
 
 | Change | Chance | What happens |
 |---|---|---|
-| Point mutation | 3% per gene (9% for the three color genes) | 5% of these re-roll the gene to a random value. The rest step it by ±2 (50%), ±4 (25%), ±8 (12.5%) or ±16 (12.5%). Values stop at `00` and `FF`. |
+| Point mutation | 3% per gene (9% for the four color genes) | 5% of these re-roll the gene to a random value. The rest step it by ±2 (50%), ±4 (25%), ±8 (12.5%) or ±16 (12.5%). Values stop at `00` and `FF`, except Part hue (C3), which goes round. |
 | Part type | 0.45% per occupied slot | Its symmetry goes up or down by one step. The kind never jumps. |
 | Part form | 6% per occupied slot | The part moves about an eighth of the way along its path, toward the other kind or back (4, 8 or 16 of the 64 steps). Past the end, it becomes the other kind, and its path then leads back. A part that hasn't started changing may pick a new path instead (half of these mutations). |
 | Part duplication | 0.25% per offspring | A part is copied into an empty slot. Half the time the copy gets a new random placement. |
 | Part deletion | 0.5% per offspring | A part is lost. Only its type byte is cleared; its size and place bytes stay behind. |
 | New part | 0.5% per offspring | A random kind grows in an empty slot (half the time as a pair), at size `20`–`60`, using the slot's leftover bytes |
 | Diet shift | 0.5% per offspring | 30–60% of one diet gene's value moves to another diet gene in one step |
+| Modifier threshold and value | 3% and 9% per modifier | Its trigger comes on a little sooner or later, or what it sets the gene to changes a little |
+| Modifier trigger and target | 0.45% each per modifier | It switches to another trigger, or to another gene |
+| Modifier duplication | 0.25% per offspring | A modifier is copied into an empty slot, half the time with a new trigger |
+| Modifier loss | 0.5% per offspring | A modifier is lost |
+| New modifier | 0.5% per offspring | A random modifier starts in an empty slot. Its value is a copy of the gene it targets, so it does nothing until one of the two changes |
 
-About a quarter of the ancestor's offspring are exact copies of it.
+About a fifth of the ancestor's offspring are exact copies of it.
 
 Low mutation rates keep lineages coherent long enough to be recognized as species. Deleted parts and unused genes keep changing quietly; a later mutation can bring them back into use.
 
@@ -682,7 +752,7 @@ The difference between two genomes is a weighted average of the differences of e
 - Color genes weigh 0.25, and each counts at most 0.15 after its weight. Part size and place bytes weigh 0.3, and count only when both genomes have a part in that slot.
 - A part type counts 0.5 if the kind differs, or a fraction of that if only the symmetry differs. A part partway to another kind counts that share of the 0.5, so the difference grows a little at a time as the part changes.
 - Every other gene weighs 1.
-- The four symbiosis genes add their differences (each up to 0.3) without adding to the weights, so genomes that agree on them compare exactly as they did before chromosome S existed.
+- The four symbiosis genes, Newborn energy, Sex, Part hue and the modifiers add their differences (each up to 0.3, Part hue up to 0.15) without adding to the weights. A modifier that changes nothing yet doesn't count.
 
 The weights add up to 46.55. The species threshold is 0.035, so a new species needs a total weighted difference of about 1.6: for example six genes each changed by `4D` or more, or about twenty genes each changed by `14`.
 
@@ -690,7 +760,7 @@ A new **genus** is founded the same way, at a threshold of 0.07 from the genus's
 
 ## Established species and extinction
 
-A new species is **established** once it reaches 20 living members. Only then is it named, listed and charted. Species that die out before that are forgotten. When the last member of an established species dies, it goes **extinct**. The species list, the charts and the family tree record founding times, parent species, peak populations and extinctions.
+A new species is **established** once it reaches 200 living members. Only then is it named, listed and charted. Species that die out before that are forgotten. When the last member of an established species dies, it goes **extinct**. The species list, the charts and the family tree record founding times, parent species, peak populations and extinctions.
 
 ![The family tree (key G, Family tree tab). Each row is a species, from its founding to its extinction or the present, branching from the species it split from. Living species are drawn bright.](figures/shot-tree.png)
 
@@ -706,7 +776,7 @@ Species get two-part Latin-style names, built from what the organism is like.
 
 **Epithet.** A starting species (the ancestor, and the vent ancestor if there is one) gets *primigenius*, *primordialis*, *pristinus* or *archaeus*. Any other species is named for what sets it apart from the named species it split from: gaining eyes gives *oculatus*, losing them *caecus*; growing spines *spinosus*; becoming toxic *toxicus*. What it is outright counts a little too. Words that repeat the genus prefix are avoided, and each feature has several synonyms so sister species differ. When nothing stands out, color and pattern words are used (*viridis*, *maculatus*), then about 100 neutral words (*vulgaris*, *placidus*), then roman numerals.
 
-A genus name describes the genus's founding genome, and an epithet describes the species' founding genome. Lineages keep evolving after they are named, so a name records where a lineage started. *Phylloplasmidium calidus* was founded by a small (*-idium*) photosynthesizer (*-plasma*) whose fronds stood out (*Phyllo-*) and which preferred warmer water than the species it split from (*calidus*). In the world shown in the figures, its members at the shelf vent now live mostly on minerals and marine snow.
+A genus name describes the genus's founding genome, and an epithet describes the species' founding genome. Lineages keep evolving after they are named, so a name records where a lineage started. *Phylloplasmidium calidus* was founded by a small (*-idium*) photosynthesizer (*-plasma*) whose fronds stood out (*Phyllo-*) and which preferred warmer water than the species it split from (*calidus*). In the world it comes from, its members at the shelf vent later came to live mostly on minerals and marine snow.
 
 # Events
 
@@ -716,7 +786,7 @@ A genus name describes the genus's founding genome, and an epithet describes the
 | Climate drift | Days | Global temperature wanders up to ±8 °C |
 | Vent lifecycle | Hours | Temporary vents open, flare, fade and die |
 | Upwelling | About every 30 minutes | For 30 minutes, minerals and nutrients well up into the top 600 units over a band 1,500 units wide. Blooms follow. |
-| Plague | Off by default (`plague_every`; also in Acts of God) | Strikes the most common species, but only if it makes up at least 35% of all organisms. For 10 minutes each member has a 0.2% chance per second of dying (about 70% die in total). No single species can take over the world for long. |
+| Plague | When there are more than 60,000 organisms (`plague_above`; also in Acts of God) | Strikes the most common species, whatever its share of all life. Every 10,000 organisms more (`plague_step`), the most common species that isn't sick yet gets one too: a second at 70,000, a third at 80,000. If it's still that crowded when one ends, another begins. Plagues can also come at random (`plague_every`, off by default), but those only strike a species that makes up at least 35% of all organisms. For 10 minutes each member has a 0.2% chance per second of dying (about 70% die in total). No single species can take over the world for long. |
 | Rock wall | About every 30 hours | A wall 200 units wide rises from the seafloor to the surface over 6 minutes, splits the ocean in two for 20 hours, then sinks. Populations on either side evolve apart, then meet again. |
 | Meteor impact | About every 48 hours | Kills everything within 700 units of the impact near the surface, releases minerals, and dims the sun by up to 70% for 4 days, clearing slowly |
 
@@ -726,23 +796,31 @@ Events are random; the times above are averages. Acts of God (see *Observing the
 
 # Observing the World
 
+## Alerts
+
+Now and then a card in the middle of the screen tells you something. It stays until you close it with its X, and the world keeps running meanwhile. One welcomes you to a new world, and one introduces the first new species to evolve in it, with what sets it apart from the species it came from. Others tell you of the first photosynthesizing, chemotroph, scavenger, predator and moving species, and of the first parasite, unless the world started with one (or you put one there). A species counts as a parasite once at least 5 of its members, and at least half of those living inside hosts, are taking more than they give and clearly harming their hosts. There are none in stream mode.
+
+## The species list
+
+The list on the left (L) has every living named species, most numerous first. Point at one for a sketch and its history. Click it to highlight its members and move the camera to where all of them can be seen; its card stays open until you close it or click empty water, which also ends the highlight. Double-click to find one member.
+
 ## The inspector
 
 Clicking an organism opens the inspector and follows it. Clicking a carcass shows what's left in it. From the top, it shows:
 
-- **Dials**: energy (a bolt), health (a heart), growth (a sprout: its mass, of its adult mass), age (an hourglass: of its lifespan, in hours, days or years) and nutrients (a molecule). Under each is how much it has, of the most it can have. Hover one for its name and percentage.
+- **Dials**: energy (a bolt), health (a heart), growth (a sprout: its mass, of its adult mass), age (an hourglass: of its lifespan, in hours, days or years) and nutrients (a molecule). Under each is how much it has, of the most it can have. Hover one for its name and percentage. On the growth dial, blue is growing from juvenile to adult and pink is building toward reproduction; if an adult loses too much mass, the blue drops and it becomes emaciated.
 - **How it is faring**: a bar for the energy it gains less what it spends, filling to the right when it is thriving and to the left when it is stressed, and beside it how many offspring it has had. The rate is given in energy per second and as a percentage of a full store per hour of the world's day, which is how far the energy dial will move. Hover the bar for how long its energy will last, or take to fill up.
 - **Diet**: how well it lives off each kind of food, from sunlight to prey. Hover it for any parts that help it feed.
 - **Desires**: a wheel of its nine drives (see *Drives*). A mint bar is something it is drawn to, a coral one something it keeps away from, and the longer the bar, the stronger the drive. Drives under 10% are drawn but not named. One that can't move has no wheel, since its desires do nothing. In the corner is how restless it is.
-- **Modifiers** (if it has any): a card for each, saying what sets it off, what it does then and what it does otherwise, with ON or off at the end (or a percentage while it is coming on; *idle* if it makes no difference to this body). Gold marks whatever they change: a card lights up gold while it is on; on the wheel a gold diamond marks a drive that a modifier changes (filled while it is on), and a gold line across the bar where the drive would be without it; under *Body*, a part that one changes has a gold edge.
-- **Body, Abilities, Surroundings, Relations, Genome**: five rows that each say the gist; click one to unfold it into small cards, and again to fold it. Folded, *Abilities* shows its speed (arrows), how far it sees (an eye) and smells (wafts), how poisonous it is (a drop, dim if it isn't), and any shell (a shield) and spines. *Relations* shows it beside one of its young, to scale, how many it has at a time, and whoever it lives with, with the energy it gains or loses by it. Hover either for the same in words. *Surroundings* turns red (or gets a red dot, unfolded) when the organism is suffocating, being poisoned, or in water too warm or too cold for it.
-- **The small cards** (in those rows): each is a drawing with its numbers. *Abilities* has Moves, Senses, Defences and Toughness; *Surroundings* has Climate and Water; *Relations* has Breeds and Company. The drawings show the body facing up: how fast it goes each way; how far it sees (blue) and smells (orange, dashed); the shell and spines on each side, and any poison; and its brood, with the young drawn to scale. *Chemistry* (under *Surroundings*) has a gauge for each gene of chromosome G, and *Symbiosis* (under *Relations*) for each of chromosome S, even those at nothing. Hover a card or a gauge for more.
-- **Parts** (under *Body*): a tile for each part, with a sketch of it, how many there are (×2), a small body with dots where they grow, and a mint bar for its size. The violet bar is how far it has evolved toward another kind of part, pictured at its end; that picture is faint if it could become that but hasn't begun. Hover for the details in words.
+- **Modifiers** (if it has any): a card for each, saying when it is on and what it does then ("When 59% reproductive, ignore smaller organisms."), with ON or off at the end (*unused* if this body can't act on it). Gold marks whatever they change: a card lights up gold while it is on; on the wheel a gold diamond marks a drive that a modifier changes (filled while it is on), and a gold line across the bar where the drive would be without it; under *Body*, a part that one changes has a gold edge.
+- **Body, Abilities, Environment, Relations, Genome**: five rows that each say the gist; click one to unfold it into small cards, and again to fold it. Folded, *Abilities* shows its speed (arrows), how far it sees (an eye) and smells (wafts), how poisonous it is (a drop, dim if it isn't), and any shell (a shield) and spines. *Relations* shows it beside one of its young, to scale, how many it has at a time, and whoever it lives with, with the energy it gains or loses by it. Hover either for the same in words. *Environment* turns red (or gets a red dot, unfolded) when the organism is suffocating, being poisoned, or in water too warm or too cold for it.
+- **The small cards** (in those rows): each is a drawing with its numbers. *Abilities* has Moves, Senses, Defences and Toughness; *Environment* has Climate and Water; *Relations* has Breeds and Company. The drawings show the body facing up: how fast it goes each way; how far it sees (blue) and smells (orange, dashed); the shell and spines on each side, and any poison; and its brood, with the young drawn to scale. *Chemistry* (under *Environment*) has a gauge for each gene of chromosome G but toxin and resistance (those are in *Abilities*), and *Symbiosis* (under *Relations*) for each of chromosome S, even those at nothing. Hover a card or a gauge for more.
+- **Parts** (under *Body*): a tile for each part, with a sketch of its kind in the organism's colors, how many there are (×2), a small body with dots where they grow, and a mint bar for its size. The violet bar is how far it has evolved toward another kind of part, pictured at its end; that picture is faint if it could become that but hasn't begun. Hover for the details in words.
 - **Genome**: folded, it shows how many of its genes mutated (an orange arrow) and, as a violet bar, how far it has drifted from the founder of its species toward being a new one. Young that pass 100% are a new species; a big new kind of part or a change of diet makes one at once, whatever the bar says. Unfolded, it pictures the genome (below), and *Copy* copies it as text.
 
 Under *Relations*, a host and its guests are listed with the energy they give or take, and clicking one selects it.
 
-*Genome* draws the chromosomes as they look under a microscope: each is a pair of banded rods (two identical copies), marked with its letter, and each band is a gene, in order from the top. Most bands run from violet (low) to yellow (high). The drives on chromosome N are coral for away, mint for toward and grey for neither. An orange arrow marks a gene that mutated. Each part and each modifier has a chromosome of its own, P1 to P8 and M1 to M3, with its genes numbered within it, as P1.0 to P1.3; a part's stands over a picture of what it grows. Empty slots are left out, as their genes do nothing. Point at a band for its gene, value and meaning.
+*Genome* draws the chromosomes as they look under a microscope: each is a pair of banded rods (two identical copies), marked with its letter, and each band is a gene, in order from the top. Bands run from violet (low) to yellow (high). For the drives on chromosome N, low is away and high is toward. An orange arrow marks a gene that mutated. Each part and each modifier has a chromosome of its own, P1 to P8 and M1 to M3, with its genes numbered within it, as P1.0 to P1.3; a part's stands over a picture of what it grows. Empty slots are left out, as their genes do nothing, and so is chromosome S if it is all `00`. Point at a band for its gene, value and meaning.
 
 "Record" sketches the organism under its species in the field notebook (key N), up to four to a species.
 
@@ -750,7 +828,7 @@ Under *Relations*, a host and its guests are listed with the energy they give or
 
 In the notebook, click a species' name to nickname it there. Point at its entry and click *add a note* to write a note under its name, of up to 240 characters; click the note to change it. Enter, Escape or clicking elsewhere finishes. Nicknames and notes are saved with the world. Tearing out an entry loses its note, but the species keeps its nickname.
 
-![The inspector: dials for its vitals, the wheel of its desires, its diet, and the small cards.](figures/shot-inspector.png)
+![The inspector on a hunter carrying parasites: dials for its vitals, its diet, the wheel of its desires, a modifier that is on, and its body unfolded.](figures/shot-inspector.png)
 
 Right-clicking the water opens the water inspector for that spot: light, temperature and the amount of every substance.
 
@@ -778,7 +856,7 @@ The lightning-bolt button at the bottom of the right-hand toolbar opens Acts of 
 | Cold snap | The same, but the water cools by up to 6 °C. |
 | Storm | Click anywhere: for 20 minutes, dark clouds roll in, rain falls, and fast eddies churn the top 500 units of water across the whole sea, tossing organisms and carcasses about. The storm also stirs the upper water, evening it out with the water below it, which brings nutrients up to the surface. It builds up over its first 3 minutes and dies away over its last 3. |
 | Sea level | The sea falls by the *Drop* amount (50 to 3,000 units) over 5 minutes, stays low for 2 hours, then rises back over 5 minutes. Swimmers are carried down with the surface. Anything left out of the water drops until it reaches water or rock, and can't breathe there: it suffocates like an aerobe in a dead zone. Drained water loses what it held, and the returning sea refills it with ordinary seawater. Vents left above the water still smoke but release nothing: no minerals, CO₂, nutrients or heat. |
-| Pour into the water | Pick a substance (nutrients, minerals, oxygen, CO₂, toxin or marine snow), then click to pour a dose of it into the water around the click. A dose is about what five small organisms need to grow up and breed: 30 energy of minerals or marine snow, 10 nutrients, or 60 oxygen or CO₂. *Radius* sets how far it spreads, from 20 to 800 units, without changing the amount; click again to pour more. Poured toxin carries no species' colour, so it harms every organism. |
+| Pour into the water | Pick a substance (nutrients, minerals, oxygen, CO₂, toxin or marine snow), then click to pour a dose of it into the water around the click. A dose is about what five small organisms need to grow up and breed: 30 energy of minerals or marine snow, 10 nutrients, or 60 oxygen or CO₂. A cloud of its colour shows where it went, and thins out over a few seconds. *Radius* sets how far it spreads, from 20 to 800 units, without changing the amount; click again to pour more. Poured toxin carries no species' colour, so it harms every organism. |
 
 Heat waves, cold snaps, storms and sea-level changes only happen as Acts of God. Events started this way otherwise behave like random ones. Every event going on is listed in the *Now* bar under the weather; hovering one shows an X that ends it at once.
 

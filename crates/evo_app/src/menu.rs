@@ -899,6 +899,9 @@ pub(crate) const MUTED: egui::Color32 = egui::Color32::from_rgb(160, 196, 198);
 pub(crate) const ACCENT: egui::Color32 = egui::Color32::from_rgb(150, 240, 210);
 pub(crate) const ERROR: egui::Color32 = egui::Color32::from_rgb(250, 140, 125);
 
+/// The room round what's in a `card`, its border included.
+pub(crate) const CARD_PAD: f32 = 19.0;
+
 /// A dark panel that keeps text readable over the backdrop (opaque enough that the bright
 /// organisms behind don't shine through).
 pub(crate) fn card() -> egui::Frame {

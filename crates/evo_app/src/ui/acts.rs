@@ -227,6 +227,8 @@ pub(crate) fn acts_pointer(
     mut selection: ResMut<Selection>,
     cam: Res<CameraState>,
     ui_state: Res<super::UiState>,
+    mut pours: ResMut<crate::render::Pours>,
+    time: Res<Time<Real>>,
     mut gizmos: Gizmos,
 ) {
     acts.label = None;
@@ -250,11 +252,14 @@ pub(crate) fn acts_pointer(
     else {
         return;
     };
+    // (The view reaches past the sides of the world.)
+    let at = glam::Vec2::new(at.x.clamp(0.0, sim.world.config.world.width), at.y);
     let free = !egui_input.wants_any_pointer_input() && !acts.create.list_open;
     let zoom = cam.zoom;
+    let alpha = sim.alpha;
     let world = &mut sim.world;
     let hovered = world
-        .pick(at, 6.0 * zoom)
+        .pick(at, crate::camera::PICK_SLACK * zoom, alpha)
         .and_then(|id| world.find(id))
         .map(|o| (o.id, o.pos, o.radius, o.species));
 
@@ -269,7 +274,7 @@ pub(crate) fn acts_pointer(
     }
     let released = mouse.just_released(MouseButton::Left) && acts.press.is_some();
     let clicked = released
-        && matches!((acts.press, screen), (Some(a), Some(b)) if a.distance(b) <= 4.0);
+        && matches!((acts.press, screen), (Some(a), Some(b)) if a.distance(b) <= crate::camera::CLICK_SLOP);
     if released {
         acts.press = None;
         if clicked || matches!(tool, Act::Move | Act::Kill) {
@@ -362,7 +367,7 @@ pub(crate) fn acts_pointer(
             }
             if let Some(Drag::Box { start }) = acts.drag {
                 // A box once the pointer has moved off the press point (else it's a click).
-                let boxed = matches!((acts.press, screen), (Some(a), Some(b)) if a.distance(b) > 4.0)
+                let boxed = matches!((acts.press, screen), (Some(a), Some(b)) if a.distance(b) > crate::camera::CLICK_SLOP)
                     || (released && !clicked);
                 if boxed {
                     rect(&mut gizmos, start, at, red);
@@ -584,6 +589,13 @@ pub(crate) fn acts_pointer(
             if clicked {
                 let (substance, radius) = (acts.substance, acts.radius);
                 world.add_substance(substance, at, radius);
+                let [r, g, b, _] = substance_color(substance).to_array();
+                pours.add(crate::render::Pour {
+                    at,
+                    radius,
+                    color: [r, g, b].map(|c| c as f32 / 255.0),
+                    started: time.elapsed_secs_f64(),
+                });
             }
         }
     }
@@ -611,8 +623,9 @@ pub(super) fn acts_panel(
     let panel = egui::Area::new(egui::Id::new("acts_of_god"))
         .fixed_pos(anchor)
         .pivot(egui::Align2::RIGHT_TOP)
+        .constrain_to(ctx.content_rect().shrink(GAP))
         .show(&ctx, |ui| {
-            hud::card().show(ui, |ui| {
+            hud::panel().show(ui, |ui| {
                 ui.set_width(PANEL_WIDTH);
                 ui.style_mut().visuals.override_text_color = Some(TEXT);
                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -655,7 +668,7 @@ pub(super) fn acts_panel(
                 if acts.tool == Some(Act::SeaLevel) {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Drop").size(12.5).color(MUTED));
-                        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
+                        ui.spacing_mut().slider_width = (ui.available_width() - 54.0).max(60.0);
                         ui.add(
                             egui::Slider::new(&mut acts.sea_drop, 50.0..=3000.0)
                                 .logarithmic(true)
@@ -685,14 +698,14 @@ pub(super) fn acts_panel(
                 });
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Radius").size(12.5).color(MUTED));
-                    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
+                    ui.spacing_mut().slider_width = (ui.available_width() - 54.0).max(60.0);
                     ui.add(
                         egui::Slider::new(&mut acts.radius, SUBSTANCE_RADIUS..=800.0)
                             .logarithmic(true)
                             .fixed_decimals(0)
                             .suffix(" u"),
                     )
-                    .on_hover_text("How far each pour spreads: the same amount, thinner when wider. Click again to pour more.");
+                    .on_hover_text("How far each pour spreads. Wider is thinner.");
                 });
 
                 // What the tool does, and what the last act did.

@@ -105,8 +105,8 @@ pub(super) fn show(
         .pivot(egui::Align2::RIGHT_TOP)
         .show(ctx, |ui| {
             // An area's room is last frame's size: ask for enough when the genes unfold.
-            ui.set_max_size(vec2(WIDTH + 24.0, screen.height()));
-            hud::card().show(ui, |ui| {
+            ui.set_max_size(vec2(WIDTH + 2.0 * hud::PAD + 2.0, screen.height()));
+            hud::panel().show(ui, |ui| {
                 ui.set_width(WIDTH);
                 ui.style_mut().visuals.override_text_color = Some(TEXT);
                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -247,7 +247,7 @@ fn contents(ui: &mut egui::Ui, c: &mut Creation, config: &Config, clipboard: &mu
         ui.label(egui::RichText::new("How many").size(12.5).color(MUTED));
         ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(60.0);
         ui.add(egui::Slider::new(&mut c.count, 1..=MAX_COUNT).logarithmic(true))
-            .on_hover_text("How many each click adds, fully grown, with half their energy");
+            .on_hover_text("How many to place per click");
     });
     let note = c.note.as_deref().unwrap_or("Click in the water to place it.");
     ui.label(egui::RichText::new(note).size(12.0).color(MUTED));

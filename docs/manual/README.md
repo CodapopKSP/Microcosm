@@ -25,13 +25,13 @@ python3 docs/manual/screenshots.py strips
 python3 docs/manual/build.py
 ```
 
-The world scenes (`shot-*`) were taken from a saved world (fourth game year) with `screenshots.py shot`:
+The world scenes (`shot-*`) were taken at midday in a saved world (seventh game year; the family tree is from an older one) with `screenshots.py shot`:
 
 | Figure | Game arguments |
 |---|---|
 | `shot-cover.jpg` | `--view 12750,5900,0.15`, interface hidden |
-| `shot-surface.jpg` | `--view 15200,5930,0.15`, interface hidden |
+| `shot-surface.jpg` | `--view 8040,5940,0.15`, interface hidden |
 | `shot-world.jpg`, `shot-oxygen.jpg` | `--view 10200,3100,13.2` (and `--map oxygen`), interface hidden, cropped to the water |
 | `shot-vent.jpg` | `--view 13345,5170,0.22`, interface hidden |
 | `shot-tree.png` | `--tree`, cropped to the charts window |
-| `shot-inspector.png` | `--view <organism> --select`, all tiles folded; cropped |
+| `shot-inspector.png` | `--view <organism> --select`, *Body* unfolded; cropped |

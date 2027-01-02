@@ -18,9 +18,11 @@ pub const SLOT_BYTES: usize = 3;
 
 /// Targets that change behaviour: the nine drives and restlessness, in the order of the N genes.
 pub const BEHAVIOURS: usize = drive::COUNT + 1;
-/// All the targets a modifier can have: those, then the size of each part slot. (Bytes past the
-/// last do nothing.)
-pub const TARGETS: usize = BEHAVIOURS + parts::SLOTS;
+/// How often it mates (see `World::reproduce`), which comes after the size of each part slot.
+pub const SEX: usize = BEHAVIOURS + parts::SLOTS;
+/// All the targets a modifier can have: the behaviours, the parts' sizes and that. (Bytes past
+/// the last do nothing.)
+pub const TARGETS: usize = SEX + 1;
 
 /// Width of the ramp a trigger fades in over, as a fraction of its full range.
 const FADE: f32 = 0.1;
@@ -89,19 +91,19 @@ impl Trigger {
         )
     }
 
-    /// The condition in words, with threshold `level` (0..15): "hungry (energy below 30%)".
+    /// The condition in words, after "When", with threshold `level` (0..15): "energy is below 30%".
     pub fn describe(self, level: u8) -> String {
         let pct = threshold(level) * 100.0;
         match self {
-            Trigger::Hungry => format!("hungry (energy below {:.0}%)", 100.0 - pct),
-            Trigger::Sated => format!("sated (energy above {pct:.0}%)"),
+            Trigger::Hungry => format!("energy is below {:.0}%", 100.0 - pct),
+            Trigger::Sated => format!("energy is above {pct:.0}%"),
             Trigger::Juvenile => "juvenile".into(),
             Trigger::Adult => "adult".into(),
-            Trigger::Reproductive => format!("reproductive (young over {pct:.0}% grown)"),
-            Trigger::Bitten => format!("bitten (in the last {:.0} s)", bitten_seconds(level)),
+            Trigger::Reproductive => format!("{pct:.0}% reproductive"),
+            Trigger::Bitten => format!("bitten in the last {:.0} s", bitten_seconds(level)),
             Trigger::Crowded => "crowded".into(),
-            Trigger::Dark => format!("in the dark (light below {})", light_percent(level)),
-            Trigger::Bright => format!("in the light (above {})", light_percent(level)),
+            Trigger::Dark => format!("light is below {}", light_percent(level)),
+            Trigger::Bright => format!("light is above {}", light_percent(level)),
             Trigger::Emaciated => "emaciated".into(),
         }
     }
@@ -154,7 +156,7 @@ pub struct Modifier {
     pub level: u8,
     /// Which gene it changes (0..[`TARGETS`]).
     pub target: u8,
-    /// What that gene reads as: −1..1 for a drive, 0..1 for restlessness and part sizes.
+    /// What that gene reads as: −1..1 for a drive, 0..1 for the others.
     pub value: f32,
 }
 
@@ -188,7 +190,7 @@ impl Modifier {
 
     /// The part slot whose size it changes, if that's what it does.
     pub fn part_slot(&self) -> Option<usize> {
-        (self.target as usize).checked_sub(BEHAVIOURS)
+        part_slot(self.target)
     }
 
     /// How far on it is, 0..1.
@@ -216,8 +218,11 @@ impl Modifier {
     }
 }
 
-/// How a target's gene byte reads: drives as in `Traits::decode`, restlessness
-/// and part sizes as a fraction.
+fn part_slot(target: u8) -> Option<usize> {
+    (target as usize).checked_sub(BEHAVIOURS).filter(|&slot| slot < parts::SLOTS)
+}
+
+/// How a target's gene byte reads: drives as in `Traits::decode`, the others as a fraction.
 pub fn target_value(target: u8, byte: u8) -> f32 {
     if (target as usize) < drive::COUNT {
         drive_value(byte)
@@ -238,7 +243,8 @@ pub fn drive_value(byte: u8) -> f32 {
 pub fn target_gene(target: u8) -> Option<usize> {
     match target as usize {
         t if t < BEHAVIOURS => Some(gene::DRIVES + t),
-        t if t < TARGETS => Some(parts::slot_offset(t - BEHAVIOURS) + 1),
+        t if t < SEX => Some(parts::slot_offset(t - BEHAVIOURS) + 1),
+        SEX => Some(gene::SEX),
         _ => None,
     }
 }
@@ -250,9 +256,9 @@ fn has_part(genome: &Genome, slot: usize) -> bool {
 
 /// Whether a target means anything to a genome: a part's size does nothing without the part.
 pub fn has_target(genome: &Genome, target: u8) -> bool {
-    match (target as usize).checked_sub(BEHAVIOURS) {
-        Some(slot) => slot < parts::SLOTS && has_part(genome, slot),
-        None => true,
+    match part_slot(target) {
+        Some(slot) => has_part(genome, slot),
+        None => (target as usize) < TARGETS,
     }
 }
 
@@ -276,8 +282,8 @@ pub fn apply(
     restlessness: &mut f32,
 ) {
     for m in modifiers.iter().flatten() {
-        // (Parts take time to change: see `remodel.rs`.)
-        if m.part_slot().is_some() {
+        // (Parts take time to change: see `remodel.rs`. And for mating, see `sex`.)
+        if m.target as usize >= BEHAVIOURS {
             continue;
         }
         let a = m.activation(state);
@@ -288,37 +294,50 @@ pub fn apply(
     }
 }
 
-/// A modifier in plain English: "When juvenile: seeks its own kind (80%)", or `None` when the
+/// How often it mates, where its gene says `own`, once the modifiers that are on have changed it.
+pub fn sex(modifiers: &[Option<Modifier>; SLOTS], state: &State, own: f32) -> f32 {
+    let changing = modifiers.iter().flatten().filter(|m| m.target as usize == SEX);
+    changing.fold(own, |v, m| v + (m.value - v) * m.activation(state))
+}
+
+/// A modifier in plain English: "When juvenile, seek its own kind (80%)", or `None` when the
 /// slot is empty.
 pub fn describe(genome: &Genome, slot: usize) -> Option<String> {
     let m = Modifier::decode(genome, slot)?;
-    Some(format!("When {}: {}", m.when(), m.effect(genome)))
+    Some(format!("When {}, {}", m.when(), m.effect(genome)))
 }
 
 fn describe_part_effect(genome: &Genome, slot: usize, value: f32) -> String {
     let at = parts::slot_offset(slot);
     let Some(kind) = PartKind::from_code(genome.0[at]) else {
-        return format!("changes part {}, which it doesn't have", slot + 1);
+        return format!("resize part {}, which it doesn't have", slot + 1);
     };
     let single = parts::symmetry_count(genome.0[at]) == 1;
     let part = if single { kind.name() } else { kind.plural() };
     let own = genome.0[at + 1] as f32 / 255.0;
     if value <= 0.0 {
-        format!("sheds its {part}")
+        format!("shed its {part}")
     } else if (value - own).abs() < 0.005 {
-        format!("leaves its {part} as {}", if single { "it is" } else { "they are" })
+        format!("keep its {part} the same size")
     } else {
-        let how = if value > own { "grows" } else { "shrinks" };
-        format!("{how} its {part} (to {:.0}% size)", value * 100.0)
+        let how = if value > own { "grow" } else { "shrink" };
+        format!("{how} its {part} to {:.0}% size", value * 100.0)
     }
 }
 
 fn describe_effect(target: u8, value: f32) -> String {
+    if target as usize == SEX {
+        return if value < 0.005 {
+            "breed alone".into()
+        } else {
+            format!("mate {:.0}% of the time", value * 100.0)
+        };
+    }
     if target as usize >= drive::COUNT {
         return if value < 0.02 {
-            "stops wandering".into()
+            "stop wandering".into()
         } else {
-            format!("{:.0}% restless", value * 100.0)
+            format!("be {:.0}% restless", value * 100.0)
         };
     }
     let what = match target as usize {
@@ -333,11 +352,11 @@ fn describe_effect(target: u8, value: f32) -> String {
         _ => "oxygen",
     };
     if value.abs() < 0.02 {
-        format!("ignores {what}")
+        format!("ignore {what}")
     } else if value > 0.0 {
-        format!("seeks {what} ({:.0}%)", value * 100.0)
+        format!("seek {what} ({:.0}%)", value * 100.0)
     } else {
-        format!("avoids {what} ({:.0}%)", -value * 100.0)
+        format!("avoid {what} ({:.0}%)", -value * 100.0)
     }
 }
 
@@ -438,10 +457,10 @@ mod tests {
         g.0[at] = Trigger::Juvenile.code();
         g.0[at + 1] = drive::KIN as u8;
         g.0[at + 2] = 0xFF;
-        assert_eq!(describe(&g, 1).unwrap(), "When juvenile: seeks its own kind (100%)");
+        assert_eq!(describe(&g, 1).unwrap(), "When juvenile, seek its own kind (100%)");
         g.0[at + 1] = drive::COUNT as u8;
         g.0[at + 2] = 0;
-        assert_eq!(describe(&g, 1).unwrap(), "When juvenile: stops wandering");
+        assert_eq!(describe(&g, 1).unwrap(), "When juvenile, stop wandering");
         // A part's size, if it has that part.
         g.0[at + 1] = BEHAVIOURS as u8 + 2;
         assert!(!has_target(&g, g.0[at + 1]) && !changes_part(&g, 2));
@@ -449,10 +468,21 @@ mod tests {
         g.0[parts::slot_offset(2)] = 0x10 | PartKind::Fin.code();
         g.0[parts::slot_offset(2) + 1] = 0x80;
         assert!(has_target(&g, g.0[at + 1]) && changes_part(&g, 2) && !changes_part(&g, 1));
-        assert_eq!(describe(&g, 1).unwrap(), "When juvenile: sheds its fins");
+        assert_eq!(describe(&g, 1).unwrap(), "When juvenile, shed its fins");
         g.0[at + 2] = 0xFF;
-        assert_eq!(describe(&g, 1).unwrap(), "When juvenile: grows its fins (to 100% size)");
+        assert_eq!(describe(&g, 1).unwrap(), "When juvenile, grow its fins to 100% size");
         assert_eq!(target_gene(g.0[at + 1]), Some(parts::slot_offset(2) + 1));
+        // How often it mates.
+        g.0[at + 1] = SEX as u8;
+        assert_eq!(target_gene(SEX as u8), Some(gene::SEX));
+        assert_eq!(describe(&g, 1).unwrap(), "When juvenile, mate 100% of the time");
+        let (all, mut state) = (decode_all(&g), State::default());
+        assert_eq!(sex(&all, &state, 0.2), 1.0);
+        state.grown = true;
+        assert_eq!(sex(&all, &state, 0.2), 0.2);
+        let (mut drives, mut restless) = ([0.0; drive::COUNT], 0.5);
+        apply(&all, &State::default(), &mut drives, &mut restless);
+        assert_eq!((drives, restless), ([0.0; drive::COUNT], 0.5), "it changes nothing else");
         g.0[at + 1] = TARGETS as u8;
         assert_eq!(describe(&g, 1), None, "no such target");
     }

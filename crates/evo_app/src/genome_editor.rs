@@ -18,7 +18,7 @@ use evo_core::{Config, Genome, Organism, Traits, World};
 use crate::AppState;
 use crate::camera::CameraState;
 use crate::editor::{clean_name, hint, icon_back, icon_curl, icon_fit, round_icon};
-use crate::menu::{ACCENT, ERROR, MUTED, TEXT, caption, card, rgba, style_menu};
+use crate::menu::{ACCENT, CARD_PAD, ERROR, MUTED, TEXT, caption, card, rgba, style_menu};
 use crate::paths::SavedOrganism;
 use crate::sim::SimState;
 use crate::ui_sfx::HoverSound;
@@ -305,15 +305,12 @@ fn draw(
             style_menu(ui);
             ui.set_width(GENES_W);
             card().show(ui, |ui| {
-                ui.set_width(GENES_W - 32.0);
-                ui.set_max_width(GENES_W - 32.0);
+                ui.set_width(GENES_W - 2.0 * CARD_PAD);
                 header(ui, ed, &mut history, &config);
-                let height = (screen.height() - 190.0).max(200.0);
-                egui::ScrollArea::vertical()
-                    .min_scrolled_height(height)
-                    .max_height(height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| genes_panel(ui, ed, &traits, &config));
+                let bottom = screen.bottom() - 14.0;
+                crate::ui::hud::scroll_to_edge(ui, bottom, CARD_PAD - 1.0, |ui| {
+                    genes_panel(ui, ed, &traits, &config)
+                });
             });
         });
 
@@ -324,7 +321,7 @@ fn draw(
             style_menu(ui);
             ui.set_width(ABOUT_W);
             card().show(ui, |ui| {
-                ui.set_width(ABOUT_W - 32.0);
+                ui.set_width(ABOUT_W - 2.0 * CARD_PAD);
                 about_panel(ui, &state.world, &traits);
             });
         });

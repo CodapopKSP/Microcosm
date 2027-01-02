@@ -30,7 +30,6 @@ FIGURES = HERE / "figures"
 # the first row 180 units below the surface, the first column at x = 1000.
 SPACING, TOP, LEFT, HEIGHT = 48.0, 180.0, 1000.0, 6000.0
 ZOOM = 0.08  # world units per pixel: 12.5 pixels per unit
-SHOT_COLUMNS = (1, 4, 7)  # each capture shows its column and the two beside it
 GALLERY_ROWS = 48
 # Rows of parts partway to a related kind (gallery.rs `form_rows`), after the animation rows.
 FORM_ROWS = range(29, 46)
@@ -70,12 +69,12 @@ def gallery_path(row, col):
     return CAPTURES / f"gallery-r{row:02d}-c{col}.png"
 
 
-def capture_gallery(rows=range(GALLERY_ROWS), columns=None):
-    """Capture gallery rows. By default each capture covers three columns (it needs the full
-    1600-pixel window); pass `columns` to capture single columns centred in the window."""
+def capture_gallery(rows=range(GALLERY_ROWS), columns=range(9)):
+    """Capture every organism of the gallery, each centred in the window (so a window narrower
+    than usual does no harm)."""
     for row in rows:
         y = HEIGHT - TOP - row * SPACING
-        for col in columns or SHOT_COLUMNS:
+        for col in columns:
             x = LEFT + col * SPACING
             ok = capture(gallery_path(row, col), ["--gallery", "--view", f"{x},{y},{ZOOM}"],
                          hide_ui=True)
@@ -83,11 +82,9 @@ def capture_gallery(rows=range(GALLERY_ROWS), columns=None):
 
 
 def tile(row, col, size, dx=0.0):
-    """Crop one gallery organism (row, column 0-8), centred `dx` units right of its spot.
-    Uses the capture centred on that column if there is one, else the nearest capture."""
-    shot = col if gallery_path(row, col).exists() else min(SHOT_COLUMNS, key=lambda c: abs(c - col))
-    image = Image.open(gallery_path(row, shot)).convert("RGB")
-    cx = image.width / 2 + ((col - shot) * SPACING + dx) / ZOOM
+    """Crop one gallery organism (row, column 0-8), centred `dx` units right of its spot."""
+    image = Image.open(gallery_path(row, col)).convert("RGB")
+    cx = image.width / 2 + dx / ZOOM
     cy = image.height / 2
     w, h = size
     return image.crop((int(cx - w / 2), int(cy - h / 2), int(cx + w / 2), int(cy + h / 2)))
@@ -198,10 +195,6 @@ def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "gallery":
         capture_gallery()
-        # Long bodies and the animation rows are cropped column by column; capture each centred.
-        capture_gallery(rows=[17], columns=[0, 2, 5, 7])
-        capture_gallery(rows=range(23, 27), columns=range(9))
-        capture_gallery(rows=[BURST_ROW], columns=range(9))
     elif command == "strips":
         strips()
     elif command == "shot":

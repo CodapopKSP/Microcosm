@@ -2,6 +2,7 @@
 //! the Acts of God tools.
 
 pub(crate) mod acts;
+mod alerts;
 mod charts;
 mod create;
 pub(crate) mod god;
@@ -138,6 +139,8 @@ impl Plugin for UiPlugin {
             .init_resource::<god::GodMode>()
             .init_resource::<acts::ActsOfGod>()
             .init_resource::<pause::PauseMenu>()
+            .init_resource::<alerts::Alerts>()
+            .add_systems(OnEnter(crate::AppState::Running), alerts::start)
             .add_systems(Startup, apply_stream_option)
             .add_systems(
                 Update,
@@ -164,6 +167,7 @@ impl Plugin for UiPlugin {
                     god::god_panel,
                     acts::acts_panel,
                     crate::rules::rules_panel,
+                    alerts::draw.run_if(alerts::wanted).run_if(pause::closed),
                     pause::draw,
                 )
                     .chain()
@@ -231,6 +235,11 @@ fn ui_keys(
         ui.show_notebook = !ui.show_notebook;
     }
 }
+
+/// How much of the window's sides the panels take up: the species list on the left, the toolbar
+/// and the organism panel on the right (in the UI's own units).
+pub const LEFT_PANEL: f32 = hud::GAP + species::WIDTH;
+pub const RIGHT_PANEL: f32 = hud::TOOLBAR_WIDTH + inspector::WIDTH;
 
 pub fn diet_color(i: usize) -> egui::Color32 {
     match i {
@@ -322,11 +331,16 @@ fn draw_ui(
     if let Some(pos) = selection.probe {
         let mut open = true;
         egui::Window::new("Water here")
-            .open(&mut open)
-            .default_pos([20.0, 90.0])
+            .title_bar(false)
+            .frame(hud::panel())
+            // (Clear of the species list.)
+            .default_pos([2.0 * hud::GAP + species::WIDTH + 2.0, 110.0])
             .default_width(380.0)
             .resizable(false)
-            .show(ctx, |ui| probe::draw(ui, &sim.world, pos));
+            .show(ctx, |ui| {
+                open = hud::panel_title(ui, "Water here", hud::icon_drop, "Close");
+                probe::draw(ui, &sim.world, pos)
+            });
         if !open {
             selection.probe = None;
         }
@@ -393,6 +407,8 @@ fn draw_ui(
             ui_state.show_species = false;
         }
     }
+    let corner = egui::pos2(column_right + hud::GAP, left_bottom + hud::GAP);
+    species::show_card(ctx, corner, &sim.world, &mut selection);
     // (Only a list that's open now jumps to it.)
     selection.reveal_species = false;
 
@@ -445,7 +461,7 @@ fn draw_ui(
         // corner to resize it.
         egui::Window::new("Charts")
             .title_bar(false)
-            .frame(hud::card())
+            .frame(hud::panel())
             .default_size([760.0, 560.0])
             .min_size([440.0, 320.0])
             .resizable(true)
@@ -495,15 +511,19 @@ fn draw_ui(
     if ui_state.show_help {
         let mut open = true;
         egui::Window::new("Help")
-            .open(&mut open)
-            .collapsible(false)
+            .title_bar(false)
+            .frame(hud::panel())
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
+            .default_size([HELP_WIDTH, ctx.content_rect().height()])
             .show(ctx, |ui| {
+                ui.set_width(HELP_WIDTH);
+                let icon = |p: &egui::Painter, c, s, color| hud::icon_text(p, c, s, color, "?");
+                open = hud::panel_title(ui, "Help", icon, "Close (H)");
                 // (It scrolls if it's taller than the view.)
                 egui::ScrollArea::vertical()
-                    .max_height(ctx.content_rect().height() - 60.0)
+                    .max_height(ctx.content_rect().height() - 100.0)
                     .show(ui, help)
             });
         ui_state.show_help = open;
@@ -537,7 +557,8 @@ fn event_ticker(
         .show(ctx, |ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                hud::card().show(ui, |ui| {
+                let frame = if *expanded { hud::panel() } else { hud::card() };
+                frame.show(ui, |ui| {
                     // (Rows top to bottom inside, though the card and its chevron sit side by side.)
                     ui.vertical(|ui| {
                         if *expanded {
@@ -798,6 +819,7 @@ const HELP_PANELS: egui::Color32 = egui::Color32::from_rgb(190, 150, 240);
 const HELP_EVENTS: egui::Color32 = egui::Color32::from_rgb(240, 120, 110);
 const HELP_GENOME: egui::Color32 = egui::Color32::from_rgb(255, 170, 60);
 /// Width of the shortcut column.
+const HELP_WIDTH: f32 = 992.0;
 const HELP_KEYS_WIDTH: f32 = 172.0;
 
 /// A key drawn as a keycap: a raised face over a darker edge.
@@ -893,7 +915,7 @@ fn help_row_width(ui: &mut egui::Ui, keys: &[Key], what: &str, width: f32) {
 
 fn help(ui: &mut egui::Ui) {
     use Key::*;
-    ui.set_width(760.0);
+    ui.set_width(HELP_WIDTH);
     ui.columns(2, |cols| {
         let ui = &mut cols[0];
         help_section(ui, "Camera", HELP_CAMERA);
@@ -965,7 +987,7 @@ fn help(ui: &mut egui::Ui) {
 
     help_section(ui, "Genome", HELP_GENOME);
     ui.label(
-        "Each organism's genome is 82 bytes in eleven chromosomes. Every byte is one gene; \
+        "Each organism's genome is 84 bytes in eleven chromosomes. Every byte is one gene; \
          the inspector shows each gene's value and what it does.",
     );
     ui.add_space(4.0);

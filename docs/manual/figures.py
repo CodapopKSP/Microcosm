@@ -260,49 +260,56 @@ MONO = "Ubuntu Mono, DejaVu Sans Mono, monospace"
 # Chromosome colors (a light tint for the cell, a darker one for the letter).
 CHROMOSOMES = [
     ("B", "Body", 6, "#cde2fb", "#1c5cab"),
-    ("C", "Color", 3, "#fbd9cb", "#a8431a"),
+    ("C", "Color", 4, "#fbd9cb", "#a8431a"),
     ("D", "Diet", 4, "#c9eedd", "#127a55"),
     ("G", "Chemistry", 6, "#fbe8b8", "#8a5e00"),
     ("H", "Health", 2, "#f6d3e0", "#a53863"),
     ("N", "Nature", 10, "#d6f0d6", "#006300"),
     ("P", "Parts", 32, "#dedaf3", "#4a3aa7"),
-    ("R", "Reproduction", 3, "#f8d1d1", "#a83232"),
+    ("R", "Reproduction", 5, "#f8d1d1", "#a83232"),
     ("T", "Temperature", 2, "#e4e3df", "#52514e"),
     ("S", "Symbiosis", 4, "#d2eef2", "#16707e"),
+    ("M", "Modifiers", 9, "#f1e0c8", "#7a4a12"),
 ]
 ANCESTOR = CFG["population"]["ancestor"]
 
 
 def genome_map():
-    """The 72 bytes of the ancestor's genome, grouped into chromosomes."""
-    hexes = "".join(c for part in ANCESTOR.split() for c in part.split(":")[-1])
-    values = [hexes[i:i + 2] for i in range(0, len(hexes), 2)]
-    # A genome written without S (as the config's is) has none: all zero.
-    values += ["00"] * (sum(c[2] for c in CHROMOSOMES) - len(values))
+    """The 84 bytes of the ancestor's genome, grouped into chromosomes."""
+    written = {}
+    letter = ""
+    for part in ANCESTOR.split():
+        if ":" in part:
+            letter, part = part.split(":")
+        written[letter] = written.get(letter, "") + part
     cell, gap, left, top = 22, 10, 10, 40
-    # Two rows: B C D G H N | P R T S
-    rows = [CHROMOSOMES[:6], CHROMOSOMES[6:]]
-    body, index = [], 0
-    width = 0
+    # Three rows: B C D G H N | P | R T S M
+    by_letter = {c[0]: c for c in CHROMOSOMES}
+    rows = [[by_letter[c] for c in row] for row in ("BCDGHN", "P", "RTSM")]
+    body, width = [], 0
     for r, row in enumerate(rows):
         x, y = left, top + r * 92
         for letter, name, n, fill, dark in row:
+            # Genes the config leaves out are all zero.
+            hexes = written.get(letter, "").ljust(2 * n, "0")
             w = n * cell
             body.append(text(x + w / 2, y - 22, f"{letter}", 15, dark, weight="bold"))
             body.append(text(x + w / 2, y - 8, name, 8.5, INK2))
+            slot = {"P": 4, "M": 3}.get(letter)
             for k in range(n):
                 cx = x + k * cell
                 body.append(f'<rect x="{cx + 1}" y="{y}" width="{cell - 2}" height="26" rx="3" '
                             f'fill="{fill}"/>')
-                body.append(text(cx + cell / 2, y + 17, values[index], 10.5, INK, family=MONO))
-                if letter == "P" and k % 4 == 0:
-                    body.append(text(cx + 2 * cell, y + 42, f"slot {k // 4 + 1}", 8.5, MUTED))
-                elif letter != "P":
+                body.append(text(cx + cell / 2, y + 17, hexes[2 * k:2 * k + 2], 10.5, INK,
+                                 family=MONO))
+                if slot and k % slot == 0:
+                    body.append(text(cx + slot * cell / 2, y + 42, f"slot {k // slot + 1}", 8.5,
+                                     MUTED))
+                elif not slot:
                     body.append(text(cx + cell / 2, y + 40, f"{letter}{k}", 8, MUTED))
-                index += 1
             x += w + gap
         width = max(width, x)
-    (OUT / "diagram-genome.svg").write_text(svg(width + left - gap, 200, "".join(body)))
+    (OUT / "diagram-genome.svg").write_text(svg(width + left - gap, 292, "".join(body)))
 
 
 def part_bytes():

@@ -6,6 +6,8 @@
 //! Every stroke is wobbled by a seeded random generator, so a sketch looks hand-drawn but
 //! stays exactly the same from frame to frame.
 
+mod icons;
+
 use bevy_egui::egui::{self, Color32, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 use evo_core::Traits;
 use evo_core::genome::Genome;
@@ -13,6 +15,8 @@ use evo_core::parts::{self, BodyShape, Instance, PartKind};
 use evo_core::rng::Rng;
 use glam::Vec3;
 use std::f32::consts::{PI, TAU};
+
+pub use icons::draw_part_icon;
 
 /// Pencil graphite on paper.
 pub const GRAPHITE: Color32 = Color32::from_rgb(52, 50, 58);
@@ -29,6 +33,9 @@ pub struct Pencil<'a> {
     scale: f32,
     /// Darkness multiplier (fainter for older sketches).
     pub weight: f32,
+    /// How unsteady its hand is: 1, or less for small pictures, which the wobble of its lines and
+    /// the paint's drift would spoil.
+    steady: f32,
     /// The colour the part being drawn is washed in (`limb` and `fill` use it).
     tint: Option<Color32>,
     /// The body its parts are on, if any (shell plates bend to it).
@@ -43,6 +50,7 @@ impl<'a> Pencil<'a> {
             origin: Pos2::ZERO,
             scale: 1.0,
             weight: 1.0,
+            steady: 1.0,
             tint: None,
             on: None,
         }
@@ -89,8 +97,8 @@ impl<'a> Pencil<'a> {
         for pass in 0..2 {
             let p1 = self.rng.f32() * TAU;
             let p2 = self.rng.f32() * TAU;
-            let amp = 0.3 + 0.4 * self.rng.f32();
-            let over = 0.8 + 1.2 * self.rng.f32();
+            let amp = (0.3 + 0.4 * self.rng.f32()) * self.steady;
+            let over = (0.8 + 1.2 * self.rng.f32()) * self.steady;
             let mut out = Vec::with_capacity(dense.len() + 2);
             let mut s = 0.0;
             for i in 0..dense.len() {
@@ -213,11 +221,11 @@ impl<'a> Pencil<'a> {
         if !bounds.is_positive() {
             return;
         }
-        let cell = (bounds.width().max(bounds.height()) / 110.0).max(1.4);
+        let cell = (bounds.width().max(bounds.height()) / 110.0).max(1.4 * self.steady.max(0.5));
         let nx = (bounds.width() / cell).ceil() as usize + 2;
         let ny = (bounds.height() / cell).ceil() as usize + 2;
         let phase: [f32; 4] = std::array::from_fn(|_| self.rng.f32() * TAU);
-        let drift = 0.6 + 0.8 * self.rng.f32();
+        let drift = (0.6 + 0.8 * self.rng.f32()) * self.steady;
         let grain_seed = self.rng.f32() * 100.0;
         // Positions relative to the sketch, so the paint doesn't shimmer as the page scrolls.
         let at = |i: usize, j: usize| bounds.min + vec2(i as f32, j as f32) * cell;
@@ -240,7 +248,7 @@ impl<'a> Pencil<'a> {
                     - sum[j * (nx + 1) + i];
             }
         }
-        let r = ((3.5 / cell).round() as usize).max(1);
+        let r = ((3.5 * self.steady / cell).round() as usize).max(1);
         let pooled = deeper(color, 0.78);
         let mut mesh = egui::Mesh::default();
         for j in 0..ny {
@@ -446,6 +454,11 @@ fn base_linear(t: &Traits) -> Vec3 {
     Vec3::from(t.color.map(to_linear))
 }
 
+/// The parts' colour, linear.
+fn parts_linear(t: &Traits) -> Vec3 {
+    Vec3::from(t.part_color.map(to_linear))
+}
+
 /// Chlorophyll's colour: purple for sulfur photosynthesis through golden-brown to green for
 /// oxygen-releasing, as the game colours fronds.
 fn leaf_pigment(oxygenic: f32) -> Vec3 {
@@ -466,7 +479,7 @@ fn iris_color(eye_seed: f32) -> Vec3 {
 
 /// A part's colour as the game shades it (`organism.wgsl`, mid-length and unlit).
 fn part_color(kind: PartKind, t: &Traits) -> Color32 {
-    let base = base_linear(t);
+    let base = parts_linear(t);
     let v = Vec3::new;
     srgb(match kind {
         PartKind::Flagellum => base * 0.95 + Vec3::splat(0.09),
@@ -475,7 +488,8 @@ fn part_color(kind: PartKind, t: &Traits) -> Color32 {
         PartKind::Frond => {
             let pigment = leaf_pigment(t.oxygenic);
             let faded = pigment.lerp(v(0.8, 0.82, 0.72), 0.45);
-            faded.lerp(pigment, smoothstep(0.0, 0.6, t.photo)).lerp(base, 0.08)
+            faded.lerp(pigment, smoothstep(0.0, 0.6, t.photo))
+                .lerp(base, 0.08 + 0.37 * smoothstep(0.0, 0.5, t.parts_apart))
         }
         PartKind::Fin => base * 0.95 + Vec3::splat(0.03),
         PartKind::Fluke => base * 0.95,
@@ -787,33 +801,6 @@ pub fn draw_specimen(
         ));
     }
     labels
-}
-
-/// Sketch one part by itself, growing upward, fitted inside `rect`; a small one is drawn smaller.
-pub fn draw_single_part(painter: &egui::Painter, rect: Rect, part: &parts::Part, t: &Traits) {
-    let shape = BodyShape::new(0.0, 1);
-    let lone = parts::Part {
-        count: 1,
-        presence: 1.0,
-        anchor: parts::Anchor::Segment(0),
-        angle: TAU / 4.0,
-        ..*part
-    };
-    let mut instances = Vec::new();
-    parts::layout(&[lone], &shape, &mut instances);
-    let Some(inst) = instances.first_mut() else { return };
-    inst.base = glam::Vec2::ZERO;
-    let mut bounds = Rect::NOTHING;
-    for p in reach(inst) {
-        bounds.extend_with(pos2(p.x, p.y));
-    }
-    let fit = (rect.width() / bounds.width()).min(rect.height() / bounds.height());
-    let mut pen = Pencil::new(painter, 7);
-    pen.scale = fit * (0.6 + 0.4 * part.size);
-    let mid = bounds.center();
-    pen.origin = rect.center() - vec2(mid.x, -mid.y) * pen.scale;
-    let line_w = (rect.width() * 0.028).clamp(0.6, 1.5);
-    draw_part(&mut pen, inst, line_w, 0.37, t);
 }
 
 /// The jittered-grid dot pattern the shader uses for organelles: one dot per cell.
@@ -1943,7 +1930,7 @@ fn draw_link(
                 pen.limb(&f.strand(&y, &hw, 0.0, cx), w_line * 0.8, 0.85);
             }
             let c = f.at(cx, rise * 0.64 * t);
-            let glow = srgb(Vec3::new(0.35, 1.0, 0.85).lerp(base_linear(traits), 0.25));
+            let glow = srgb(Vec3::new(0.35, 1.0, 0.85).lerp(parts_linear(traits), 0.25));
             let eye_seed = ((seed * 255.0) as u8) as f32 / 255.0 + inst.index as f32 * 0.37;
             draw_eye(pen, c, r * f.len, f.d, s, eye_seed, w_line, t, glow);
             if t > 0.3 {
@@ -2385,7 +2372,7 @@ fn draw_kind(pen: &mut Pencil, inst: &Instance, kind: PartKind, w_line: f32, see
             let disc: Vec<Vec2> = (0..16).map(|j| bulb + polar(j as f32 / 16.0 * TAU) * r).collect();
             pen.blank(&disc);
             // Its glowing bulb.
-            let glow = Vec3::new(0.35, 1.0, 0.85).lerp(base_linear(t), 0.25);
+            let glow = Vec3::new(0.35, 1.0, 0.85).lerp(parts_linear(t), 0.25);
             pen.wash_polygon(&disc, srgb(glow), 0.9);
             pen.circle(bulb, r, w_line, 0.9);
             // Its glow: short rays.

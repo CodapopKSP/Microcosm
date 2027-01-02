@@ -83,6 +83,11 @@ pub struct TraitDetails {
     pub digest: f32,
     /// Display color, sRGB 0..1.
     pub color: [f32; 3],
+    /// The colour of its parts (and how far round the wheel that is from its body's, 0-1).
+    pub part_color: [f32; 3],
+    pub parts_apart: f32,
+    /// How often it mates rather than budding alone, 0-1.
+    pub sex: f32,
     pub saturation: u8,
     pub pattern: u8,
     /// Its behaviour modifiers, by slot (see `modifiers.rs`).
@@ -267,6 +272,32 @@ pub fn main_diet(caps: [f32; 4]) -> usize {
 }
 
 /// HSV → sRGB with fixed value; hue in 0..1.
+pub fn hue_color(hue: u8, saturation: u8) -> [f32; 3] {
+    hsv_to_rgb(hue as f32 / 256.0, lerp(0.2, 1.0, saturation as f32 / 255.0), 0.92)
+}
+
+pub fn body_color(genome: &Genome) -> [f32; 3] {
+    hue_color(genome.get(gene::HUE), genome.get(gene::SATURATION))
+}
+
+/// How much of their own hue its parts take on, over the body's.
+const PART_FILTER: f32 = 0.4;
+
+/// The colour of its parts: its body's, as if seen through a filter of the hue as far round the
+/// wheel from it as its gene says. And how far that is: 0 (the same) to 1 (opposite).
+pub fn part_color(genome: &Genome) -> ([f32; 3], f32) {
+    let round = genome.get(gene::PART_HUE);
+    let hue = genome.get(gene::HUE).wrapping_add(round);
+    let apart = round.min(round.wrapping_neg()) as f32 / 128.0;
+    let filter = hue_color(hue, genome.get(gene::SATURATION));
+    let body = body_color(genome);
+    let mixed: [f32; 3] = std::array::from_fn(|i| lerp(body[i], filter[i], PART_FILTER));
+    // (As bright as the body: mixing two colours dulls them.)
+    let brightest = |c: [f32; 3]| c[0].max(c[1]).max(c[2]);
+    let lift = brightest(body) / brightest(mixed);
+    (mixed.map(|c| c * lift), apart)
+}
+
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
     let h6 = (h.rem_euclid(1.0)) * 6.0;
     let i = h6.floor() as i32;
@@ -663,11 +694,8 @@ impl Traits {
 
         let hue = genome.get(gene::HUE);
         let saturation = genome.get(gene::SATURATION);
-        let color = hsv_to_rgb(
-            hue as f32 / 256.0,
-            lerp(0.2, 1.0, saturation as f32 / 255.0),
-            0.92,
-        );
+        let color = body_color(genome);
+        let (part_color, parts_apart) = part_color(genome);
 
         Traits {
             details: Box::new(TraitDetails {
@@ -700,6 +728,9 @@ impl Traits {
                 take: f(gene::TAKE),
                 digest: f(gene::DIGEST),
                 color,
+                part_color,
+                parts_apart,
+                sex: f(gene::SEX),
                 saturation,
                 pattern: genome.get(gene::PATTERN),
                 modifiers,
@@ -867,6 +898,10 @@ pub fn describe_gene(index: usize, genome: &Genome, traits: &Traits, config: &Co
         gene::HUE => format!("{:.0}°", v as f32 / 256.0 * 360.0),
         gene::SATURATION => pct(lerp(0.2, 1.0, v as f32 / 255.0)),
         gene::PATTERN => ["plain", "spots", "stripes", "rings"][(v >> 6) as usize].into(),
+        gene::PART_HUE => match v as i8 as f32 / 256.0 * 360.0 {
+            d if d.abs() < 1.0 => "parts the body's hue".into(),
+            d => format!("parts {d:+.0}° from the body's hue"),
+        },
         gene::PHOTO => format!("{} effective", pct(traits.photo)),
         gene::CHEMO => format!("{} effective", pct(traits.chemo)),
         gene::SCAVENGE => format!("{} effective", pct(traits.scavenge)),
@@ -915,6 +950,8 @@ pub fn describe_gene(index: usize, genome: &Genome, traits: &Traits, config: &Co
         gene::BROOD => format!("{} per brood", traits.brood),
         gene::PATIENCE => format!("breeds at {} reserves", pct(traits.repro_threshold)),
         gene::NEWBORN_ENERGY => format!("newborn's store {} full", pct(traits.newborn_energy)),
+        gene::SEX if v == 0 => "breeds alone".into(),
+        gene::SEX => format!("mates {} of the time", pct_precise(traits.sex)),
         gene::TEMP_PREF => format!("{:.1} °C", traits.temp_pref),
         gene::TEMP_TOL => format!("±{:.1} °C", traits.temp_tol),
         gene::RESIST_DIGESTION => {
@@ -922,26 +959,26 @@ pub fn describe_gene(index: usize, genome: &Genome, traits: &Traits, config: &Co
             if survive < 0.005 {
                 "digested when swallowed".into()
             } else {
-                format!("survives {} of swallowings", pct(survive))
+                format!("{} chance to survive being swallowed", pct(survive))
             }
         }
         gene::SHARE => format!(
-            "living inside, gives {} of what it makes and fixes",
+            "inside a host, gives it {} of what it makes",
             pct(traits.share)
         ),
         gene::TAKE => {
             if traits.take < 0.02 {
-                "living inside, takes nothing".into()
+                "inside a host, takes nothing".into()
             } else {
                 format!(
-                    "living inside, draws {:.1}× its upkeep from its host",
+                    "inside a host, takes {:.1}× its upkeep from it",
                     traits.take * config.symbiosis.take_rate
                 )
             }
         }
         gene::DIGEST => {
             if traits.digest < 0.02 {
-                "leaves what lives inside it".into()
+                "doesn't digest what lives inside it".into()
             } else {
                 format!("digests what lives inside it ({})", pct(traits.digest))
             }

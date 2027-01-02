@@ -156,6 +156,12 @@ impl World {
         count
     }
 
+    /// Whether an organism has the plague: its species does, and it isn't safe inside a host.
+    pub fn has_plague(&self, o: &Organism) -> bool {
+        let root = self.species.established_ancestor(o.species).unwrap_or(o.species);
+        self.happenings.plague_rate(root) > 0.0 && self.host_of(o.id).is_none()
+    }
+
     /// Strike `species` (or the named species it belongs to) with a plague, whatever its share
     /// of all life. False if that species already has one or has no members.
     pub fn act_plague(&mut self, species: u32) -> bool {

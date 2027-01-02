@@ -683,14 +683,14 @@ fn draw_editor(
         .order(egui::Order::Background)
         .show(&ctx, |ui| canvas(ui, screen, ed));
 
-    let panel_w = 300.0;
+    let panel_w = 328.0;
     egui::Area::new(egui::Id::new("editor_tools"))
         .fixed_pos(screen.left_top() + vec2(14.0, 14.0))
         .show(&ctx, |ui| {
             style_menu(ui);
             ui.set_width(panel_w);
             card().show(ui, |ui| {
-                ui.set_width(panel_w - 32.0);
+                ui.set_width(panel_w - 2.0 * crate::menu::CARD_PAD);
                 tools_panel(ui, ed);
             });
         });

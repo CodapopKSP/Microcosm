@@ -1,5 +1,4 @@
-//! An organism's parts as small picture tiles: each part as the field notebook would sketch it,
-//! how many there are and where on the body, how big they are, and what they're turning into.
+//! An organism's parts as small picture tiles: what kind each is (`sketch/icons.rs`), how many there are and where on the body, how big they are, and what they're turning into.
 
 use bevy_egui::egui::{self, Color32, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, vec2};
 use evo_core::Organism;
@@ -28,10 +27,18 @@ fn becoming(part: &Part, o: &Organism) -> Option<(PartKind, f32)> {
     part.toward.or_else(|| part.kind.path(form >> 6).map(|kind| (kind, 0.0)))
 }
 
-/// A part on a slip of paper.
+/// A picture of a part's kind on a slip of paper, in the organism's colours.
 pub(super) fn slip(p: &Painter, r: Rect, part: &Part, o: &Organism) {
-    p.rect_filled(r, 6.0, PAPER);
-    sketch::draw_single_part(&p.with_clip_rect(r.intersect(p.clip_rect())), r.shrink(r.width() * 0.1), part, &o.traits);
+    let corner = (0.2 * r.width()).min(6.0);
+    // (Its strokes overlap, which would show if they were see-through, so a faint one is drawn
+    // whole and veiled.)
+    let mut solid = p.clone();
+    solid.set_opacity(1.0);
+    solid.rect_filled(r, corner, PAPER);
+    sketch::draw_part_icon(&solid, r.shrink(r.width() * 0.12), part.kind, &o.traits);
+    if p.opacity() < 1.0 {
+        solid.rect_filled(r.expand(0.5), corner, CARD_FILL.gamma_multiply(1.0 - p.opacity()));
+    }
 }
 
 /// The whole organism on a slip of paper.

@@ -17,6 +17,7 @@ pub mod modifiers;
 pub mod notebook;
 pub mod organism;
 pub mod parts;
+pub mod pick;
 pub mod remodel;
 pub mod rng;
 pub mod rules;

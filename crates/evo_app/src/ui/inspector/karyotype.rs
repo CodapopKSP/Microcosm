@@ -33,7 +33,6 @@ const ACROSS: usize = parts::SLOTS;
 const PART_GENES: std::ops::Range<usize> =
     gene::PARTS..gene::PARTS + parts::SLOTS * parts::SLOT_BYTES;
 
-const NEUTRAL: Color32 = Color32::from_rgb(104, 116, 124);
 /// From the lowest value to the highest.
 const SCALE: [Color32; 4] = [
     Color32::from_rgb(66, 58, 140),
@@ -53,17 +52,8 @@ fn scale(x: f32) -> Color32 {
     mix(SCALE[k], SCALE[k + 1], at - k as f32)
 }
 
-/// The colour of a drive from −1 (away) to 1 (toward).
-fn drive_scale(x: f32) -> Color32 {
-    mix(NEUTRAL, if x < 0.0 { CORAL } else { ACCENT }, x.abs().sqrt())
-}
-
 fn color(o: &Organism, i: usize) -> Color32 {
-    if gene_info(i).signed() {
-        drive_scale(o.genome.signed(i))
-    } else {
-        scale(o.genome.0[i] as f32 / 255.0)
-    }
+    scale(o.genome.0[i] as f32 / 255.0)
 }
 
 /// A chromosome as drawn: each part and modifier has one to itself.
@@ -78,6 +68,11 @@ struct Drawn {
 fn whole(letter: char) -> Drawn {
     let c = CHROMOSOMES.iter().find(|c| c.letter == letter).expect("a chromosome of that letter");
     Drawn { label: letter.into(), name: c.name.into(), genes: c.range(), part: None }
+}
+
+/// Whether chromosome S (symbiosis) does anything. If not, it's left out, as empty slots are.
+fn has_symbiosis(o: &Organism) -> bool {
+    whole('S').genes.into_iter().any(|i| o.genome.0[i] != 0)
 }
 
 /// The chromosomes of its parts, in rows, and of its modifiers, in a row of their own if they
@@ -226,12 +221,12 @@ fn about(ui: &mut egui::Ui, world: &World, o: &Organism, i: usize) {
         // (The last of its genes, its value, is already described so.)
         let last = k % modifiers::SLOT_BYTES == modifiers::SLOT_BYTES - 1;
         if let Some(m) = o.traits.modifiers[slot].as_ref().filter(|_| !last) {
-            let text = format!("Modifier {}: when {}, {}", slot + 1, m.when(), m.effect(&o.genome));
+            let text = format!("When {}, {}.", m.when(), m.effect(&o.genome));
             ui.label(RichText::new(text).color(MUTED));
         }
     }
     if o.mutations & (1 << i) != 0 {
-        ui.label(RichText::new("Mutated: its parent's was different.").color(MUTATED));
+        ui.label(RichText::new("Mutated").color(MUTATED));
     }
 }
 
@@ -306,8 +301,6 @@ fn key(p: &Painter, r: Rect) {
     };
     let x = text(r.left(), "low") + 4.0;
     let x = text(gradient(x, &scale), "high") + 11.0;
-    let x = text(x, "away") + 4.0;
-    let x = text(gradient(x, &|t| drive_scale(t * 2.0 - 1.0)), "toward") + 11.0;
     let mark = vec![Pos2::new(x, y - 3.5), Pos2::new(x + 6.0, y), Pos2::new(x, y + 3.5)];
     p.add(Shape::convex_polygon(mark, MUTATED, Stroke::NONE));
     text(x + 10.0, "mutated");
@@ -334,8 +327,12 @@ pub(super) fn show(ui: &mut egui::Ui, world: &World, o: &Organism) {
     for (k, pair) in SHORT.iter().enumerate() {
         let [upper, lower] = pair.map(whole);
         let x = column(LONG.len() + k);
+        if lower.label == "S" && !has_symbiosis(o) {
+            chromosome(ui, world, o, &upper, x, foot);
+            continue;
+        }
         chromosome(ui, world, o, &lower, x, foot);
-        chromosome(ui, world, o, &upper, x, foot - 4.0 * BAND - LABEL - 5.0);
+        chromosome(ui, world, o, &upper, x, foot - lower.genes.len().max(4) as f32 * BAND - LABEL - 5.0);
     }
 
     let mut y = foot + LABEL;
@@ -369,15 +366,15 @@ mod tests {
     }
 
     /// Running the pointer over the picture names every gene, with its value, but for those of
-    /// empty part and modifier slots.
+    /// empty part and modifier slots, and of chromosome S if it's all 00.
     #[test]
     fn hovering_a_band_says_its_value() {
-        for (parts, modifiers) in [(0, 0), (3, 1), (8, 3)] {
-            hover_over_all(parts, modifiers);
+        for (parts, modifiers, symbiosis) in [(0, 0, 0), (3, 1, 1), (8, 3, 0)] {
+            hover_over_all(parts, modifiers, symbiosis);
         }
     }
 
-    fn hover_over_all(parts: usize, modifiers: usize) {
+    fn hover_over_all(parts: usize, modifiers: usize, symbiosis: u8) {
         let mut config = evo_core::Config::default();
         config.population.initial = 1;
         let mut world = World::new(config);
@@ -390,6 +387,9 @@ mod tests {
             let at = gene::MODIFIERS + slot * modifiers::SLOT_BYTES;
             o.details.genome.0[at] = if slot < modifiers { 0x31 } else { 0 };
         }
+        let s = whole('S').genes;
+        o.details.genome.0[s.clone()].fill(0);
+        o.details.genome.0[s.end - 1] = symbiosis;
         o.decode_traits(&config);
         let o = &world.organisms[0];
         let mut found = vec![false; o.genome.0.len()];
@@ -422,6 +422,8 @@ mod tests {
         for (i, found) in found.into_iter().enumerate() {
             let shown = if PART_GENES.contains(&i) {
                 i < parts::slot_offset(parts)
+            } else if s.contains(&i) {
+                symbiosis > 0
             } else {
                 i < gene::MODIFIERS + modifiers * modifiers::SLOT_BYTES
             };

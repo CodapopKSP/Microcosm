@@ -860,7 +860,7 @@ pub(crate) fn rules_panel(
     let mut apply = false;
     egui::Window::new("Rules")
         .title_bar(false)
-        .frame(crate::ui::hud::card())
+        .frame(crate::ui::hud::panel())
         .default_size([1000.0, 600.0])
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
@@ -989,7 +989,7 @@ mod tests {
             rules.set(path, Value::Float(v));
             warning_for(&rules, path)
         };
-        assert!(warned("mutation.rate", 0.3).unwrap().contains("20 members"));
+        assert!(warned("mutation.rate", 0.3).unwrap().contains("200 members"));
         assert!(warned("species.threshold", 0.01).is_some());
         // The other way, or another rule: nothing to say.
         assert!(warned("mutation.rate", 0.01).is_none());

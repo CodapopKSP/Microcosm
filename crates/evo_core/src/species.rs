@@ -32,6 +32,9 @@ pub struct Species {
     /// Has bred inside a host (the event log says so the first time).
     #[serde(default)]
     pub symbiont: bool,
+    /// Has lived off its hosts (see `World::note_parasites`).
+    #[serde(default)]
+    pub parasite: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -751,6 +754,93 @@ fn new_part(founder: &Genome, genome: &Genome, config: &Config) -> bool {
     gained >= config.species.new_part_share * total
 }
 
+/// What `whats_new` says of a species that can move when the one it came from couldn't.
+pub const MOVES: &str = "It can move by itself.";
+
+/// What sets a species apart from the one it came from (by their founders), in words: up to three
+/// things, the most striking first.
+pub fn whats_new(from: &Genome, to: &Genome, config: &Config) -> Vec<String> {
+    let (was, now) = (Traits::decode(from, config), Traits::decode(to, config));
+    // Each with how striking it is.
+    let mut all: Vec<(f32, String)> = Vec::new();
+    const FOODS: [&str; 4] = ["sunlight", "minerals", "dead matter", "prey"];
+    let (ate, eats) = (was.main_diet(), now.main_diet());
+    if ate != eats {
+        all.push((10.0, format!("It lives mostly on {} instead of {}.", FOODS[eats], FOODS[ate])));
+    }
+    let (had, has) = (part_kinds(from), part_kinds(to));
+    let list = |kinds: u16| {
+        let names: Vec<&str> = parts::PartKind::ALL
+            .into_iter()
+            .filter(|&k| kinds & 1 << k as u16 != 0)
+            .map(|k| k.plural())
+            .collect();
+        match names.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => names.concat(),
+        }
+    };
+    if has & !had != 0 {
+        all.push((9.0, format!("It has grown {}.", list(has & !had))));
+    }
+    if had & !has != 0 {
+        all.push((7.0, format!("It has lost its {}.", list(had & !has))));
+    }
+    if was.is_motile() != now.is_motile() {
+        let text = if now.is_motile() { MOVES } else { "It can no longer move by itself." };
+        all.push((8.0, text.into()));
+    }
+    if now.toxin >= 0.1 && was.toxin < 0.05 {
+        all.push((6.0, "It is poisonous.".into()));
+    }
+    let segments = |g: &Genome| parts::BodyShape::from_genome(g).segments;
+    if segments(from) != segments(to) {
+        let n = segments(to);
+        let text = format!("Its body has {n} segment{}, not {}.", if n == 1 { "" } else { "s" }, segments(from));
+        all.push((5.0, text));
+    }
+    // (By how many times as much: a doubling scores 4.)
+    let mut ratio = |was: f32, now: f32, least: f32, verb: &str, [much, more, less]: [&str; 3]| {
+        let r = now / was.max(1e-6);
+        let percent = ((r - 1.0).abs() * 100.0).round();
+        let text = if r >= 2.0 {
+            format!("It {verb} {r:.1} times as {much}.")
+        } else if r >= least {
+            format!("It {verb} {percent:.0}% {more}.")
+        } else if r * least <= 1.0 {
+            format!("It {verb} {percent:.0}% {less}.")
+        } else {
+            return;
+        };
+        all.push((4.0 * r.max(1e-6).log2().abs().min(1.2), text));
+    };
+    let across = |t: &Traits| t.adult_mass.sqrt();
+    ratio(across(&was), across(&now), 1.08, "grows", ["large", "larger", "smaller"]);
+    ratio(was.lifespan, now.lifespan, 1.15, "lives", ["long", "longer", "shorter"]);
+    let warmer = now.temp_pref - was.temp_pref;
+    if warmer.abs() >= 1.5 {
+        let how = if warmer > 0.0 { "warmer" } else { "colder" };
+        let text = format!("It likes {how} water: {:.0} °C, not {:.0} °C.", now.temp_pref, was.temp_pref);
+        all.push((0.5 * warmer.abs().min(8.0), text));
+    }
+    let lift = now.buoyancy - was.buoyancy;
+    if lift.abs() >= 0.15 {
+        let text = match (lift > 0.0, now.buoyancy > 0.0) {
+            (true, true) => "It floats better.",
+            (true, false) => "It sinks more slowly.",
+            (false, true) => "It floats less.",
+            (false, false) => "It sinks faster.",
+        };
+        all.push((4.0 * lift.abs().min(1.0), text.into()));
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.truncate(3);
+    if all.is_empty() {
+        return vec!["It looks much the same, but many small changes have added up.".into()];
+    }
+    all.into_iter().map(|(_, text)| text).collect()
+}
+
 /// Whether `genome`'s main diet differs from `founder`'s, leading the founder's main diet by at
 /// least `species.diet_margin` (so near-ties don't flicker between species).
 fn diet_switched(founder: &Genome, genome: &Genome, config: &Config) -> bool {
@@ -846,6 +936,7 @@ impl SpeciesRegistry {
                 color: t.color,
                 total_born: 0,
                 symbiont: false,
+                parasite: false,
             },
         );
         self.assign_name(id, config);
@@ -944,6 +1035,15 @@ impl SpeciesRegistry {
     /// founder didn't have.
     pub fn new_kind(founder: &Genome, genome: &Genome, config: &Config) -> bool {
         new_part(founder, genome, config) || diet_switched(founder, genome, config)
+    }
+
+    /// Whether two organisms can have young together: those of one species, or whose genomes are
+    /// close enough that they would be if either had founded it.
+    pub fn can_mate(a: (u32, &Genome), b: (u32, &Genome), config: &Config) -> bool {
+        a.0 == b.0
+            || a.1.distance(b.1, &config.species) <= config.species.threshold
+                && !Self::new_kind(a.1, b.1, config)
+                && !Self::new_kind(b.1, a.1, config)
     }
 
     pub fn on_birth(&mut self, species: u32, config: &Config, tick: u64) {

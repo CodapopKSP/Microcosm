@@ -17,6 +17,8 @@
 //! Inclusions keep their species, count toward its population and breed by the usual rules,
 //! so the family tree and the species list include them.
 
+use std::collections::BTreeMap;
+
 use glam::Vec2;
 
 use crate::World;
@@ -84,10 +86,32 @@ pub fn rest_offset(index: usize, heading: f32, host_radius: f32, shape: &BodySha
     Vec2::from_angle(heading).rotate(Vec2::new(x, y)) * host_radius
 }
 
+/// Where the `k`th thing living inside a host is drawn (offset from the host's center), and its
+/// radius: as big as it is, unless it would poke out through the host's wall.
+pub fn guest_place(
+    k: usize,
+    heading: f32,
+    radius: f32,
+    host: &BodyShape,
+    guest_radius: f32,
+    guest: &BodyShape,
+) -> (Vec2, f32) {
+    let at = rest_offset(k, 0.0, 1.0, host);
+    let wall = host.width_at(at.x) * (1.0 - (at.x / host.half_length).powi(2)).max(0.0).sqrt();
+    let room = (wall - at.y.abs()) / (1.2 * guest.half_length);
+    (
+        Vec2::from_angle(heading).rotate(at) * radius,
+        guest_radius.min(room.min(0.4) * radius),
+    )
+}
+
 /// The body shape of a living organism.
 fn shape_of(o: &Organism) -> BodyShape {
     BodyShape::new(o.traits.elongation, o.traits.segments)
 }
+
+/// How many of a species have to be harming their hosts at once for it to count as a parasite.
+const PARASITES: u32 = 5;
 
 /// How much an inclusion is helping (+) or harming (−) its host right now, from −1 to 1: what it
 /// gives less what it takes (energy, and nutrients at what they cost to build with), as a share
@@ -374,7 +398,7 @@ impl World {
                 let brood = inc.traits.brood;
                 let mut inc = host.inclusions.swap_remove(k);
                 if fits > 0 {
-                    let children = bud(&mut inc, brood.min(fits), &mut budding);
+                    let children = bud(&mut inc, brood.min(fits), None, &mut budding);
                     if !children.is_empty() {
                         breeding.push((inc.species, host.species));
                     }
@@ -386,7 +410,7 @@ impl World {
                 } else if self.organisms.len() + freed.len() < max_population {
                     // No room: the offspring burst out through the wall nearest their parent,
                     // side by side, wounding the host.
-                    let children = bud(&mut inc, brood, &mut budding);
+                    let children = bud(&mut inc, brood, None, &mut budding);
                     budding.stats.symbiosis.burst_out += children.len() as u64;
                     self.burst_out(h, k, children, &mut freed, &mut killed);
                 }
@@ -458,6 +482,34 @@ impl World {
             if host.hp <= 0.0 && host.dead.is_none() {
                 host.dead = Some(DeathCause::Disease);
                 killed.push(h as u32);
+            }
+        }
+    }
+
+    /// Mark the named species that have become parasites: several of their members live inside
+    /// hosts right now, and at least half of those are out to take more than they give and
+    /// clearly cost the host.
+    pub fn note_parasites(&mut self) {
+        // Of each named species: how many live inside hosts, and how many of them harm those.
+        let mut guests: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+        for host in &self.organisms {
+            for inc in &host.inclusions {
+                let Some(id) = self.species.established_ancestor(inc.species) else {
+                    continue;
+                };
+                let (all, harming) = guests.entry(id).or_default();
+                *all += 1;
+                if inc.traits.take > inc.traits.share && effect(host, inc, &self.config) <= -0.25 {
+                    *harming += 1;
+                }
+            }
+        }
+        for (id, (all, harming)) in guests {
+            if harming >= PARASITES
+                && 2 * harming >= all
+                && let Some(s) = self.species.species.get_mut(&id)
+            {
+                s.parasite = true;
             }
         }
     }
@@ -804,6 +856,39 @@ mod tests {
         // Still alive, as far as its species is concerned.
         assert_eq!(w.species.get(species).unwrap().population, 1);
         assert_eq!(w.stats.symbiosis.survived, 1);
+    }
+
+    #[test]
+    fn a_species_whose_members_harm_their_hosts_is_a_parasite() {
+        for (share, take, harms) in [(0, 0xFF, true), (0xFF, 0, false)] {
+            let mut w = world();
+            let mut species = 0;
+            for n in 0..PARASITES {
+                let at = SUNLIT + Vec2::new(150.0 * n as f32, 0.0);
+                let h = add(&mut w, hunter, at);
+                let a = add(&mut w, |w| alga(w, 0, share, take), at + Vec2::new(30.0, 0.0));
+                let s = w.find(a).unwrap().species;
+                if n == 0 {
+                    species = s;
+                }
+                w.implant(a, h).unwrap();
+                for o in &mut w.organisms {
+                    for i in &mut o.inclusions {
+                        i.species = species;
+                    }
+                }
+                if n + 1 < PARASITES {
+                    w.step();
+                    w.note_parasites();
+                    assert!(!w.species.get(species).unwrap().parasite, "too few yet");
+                }
+            }
+            for _ in 0..20 {
+                w.step();
+            }
+            w.note_parasites();
+            assert_eq!(w.species.get(species).unwrap().parasite, harms, "{share} {take}");
+        }
     }
 
     /// The host's energy after a while carrying one alga with these genes (or nothing).

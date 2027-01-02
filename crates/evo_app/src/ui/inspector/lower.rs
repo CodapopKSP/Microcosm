@@ -13,7 +13,7 @@ use super::*;
 enum Topic {
     Body,
     Abilities,
-    Surroundings,
+    Environment,
     Relations,
     Genome,
 }
@@ -21,7 +21,7 @@ enum Topic {
 const TOPICS: [(Topic, &str); 5] = [
     (Topic::Body, "Body"),
     (Topic::Abilities, "Abilities"),
-    (Topic::Surroundings, "Surroundings"),
+    (Topic::Environment, "Environment"),
     (Topic::Relations, "Relations"),
     (Topic::Genome, "Genome"),
 ];
@@ -69,9 +69,9 @@ pub(super) fn climate_cost(world: &World, off: f32) -> String {
     // (As in `act`, world.rs.)
     let extra = world.config.metabolism.temp_stress_cost * (off * off).min(4.0);
     if extra < 0.005 {
-        "The temperature costs it nothing extra.".into()
+        "No extra energy cost.".into()
     } else {
-        format!("The temperature makes living cost it {:.0}% more.", extra * 100.0)
+        format!("Uses {:.0}% more energy because of the temperature.", extra * 100.0)
     }
 }
 
@@ -113,8 +113,7 @@ pub(super) fn photosynthesis(o: &Organism) -> Option<String> {
 
 /// "Green, spots": the nearest name for its hue, and its pattern.
 pub(super) fn looks(o: &Organism) -> String {
-    let hue = o.traits.hue as f32 / 256.0 * 360.0;
-    let name = match hue {
+    let name = |color: [f32; 3]| match egui::ecolor::Hsva::from(color32(color)).h * 360.0 {
         h if h < 15.0 => "Red",
         h if h < 45.0 => "Orange",
         h if h < 70.0 => "Yellow",
@@ -126,7 +125,12 @@ pub(super) fn looks(o: &Organism) -> String {
         _ => "Red",
     };
     let pattern = ["plain", "spotted", "striped", "ringed"][(o.genome.get(gene::PATTERN) >> 6) as usize];
-    format!("{name}, {pattern}")
+    let (body, parts) = (name(o.traits.color), name(o.traits.part_color));
+    if parts == body || o.traits.part_count == 0 {
+        format!("{body}, {pattern}")
+    } else {
+        format!("{body}, {pattern}, {} parts", parts.to_lowercase())
+    }
 }
 
 /// Its shape in words: "Round", "2.1× as long as wide, 3 segments".
@@ -186,7 +190,7 @@ pub(super) fn tolerates(o: &Organism) -> String {
 /// Something about this topic is wrong right now.
 fn alarm(world: &World, o: &Organism, topic: Topic) -> bool {
     match topic {
-        Topic::Surroundings => {
+        Topic::Environment => {
             breathing(o).1 || poisoning(world, o).is_some() || climate(world, o).1 > 1.0
         }
         _ => false,
@@ -215,7 +219,7 @@ pub(super) fn show(
                 anatomy::tiles(ui, o, &dashboard::acting(world, o), gap);
             }
             Topic::Abilities => cards::show_abilities(ui, world, o, gap),
-            Topic::Surroundings => cards::show_surroundings(ui, world, o, gap),
+            Topic::Environment => cards::show_environment(ui, world, o, gap),
             Topic::Relations => {
                 cards::show_relations(ui, world, o, gap);
                 if !o.inclusions.is_empty() || world.host_of(o.id).is_some() {
@@ -291,7 +295,7 @@ fn header(ui: &mut egui::Ui, world: &World, o: &Organism, topic: Topic, name: &s
                 about_drift(ui);
             });
         }
-        Topic::Surroundings => {
+        Topic::Environment => {
             let gauge = Rect::from_min_max(Pos2::new(x, r.top()), Pos2::new(x + 84.0, r.bottom()));
             climate_gauge(&p, gauge, world, o);
             x = gauge.right() + 10.0;
@@ -352,9 +356,8 @@ fn drift_gauge(ui: &egui::Ui, r: Rect, drift: f32) {
 fn about_drift(ui: &mut egui::Ui) {
     ui.label(
         RichText::new(
-            "How far its genes have drifted from the founder of its species. Young that pass 100% \
-             are a new species. So are any, however close, that grow a big new kind of part or \
-             take to another diet.",
+            "How different it is from the first of its species. Offspring past 100% are a new \
+             species. A new diet or a big new part also makes one.",
         )
         .color(anatomy::CHANGE),
     );
@@ -363,10 +366,10 @@ fn about_drift(ui: &mut egui::Ui) {
 /// The genes that differ from its parent's, and what they mean now.
 fn about_mutations(ui: &mut egui::Ui, world: &World, o: &Organism) {
     if o.mutations == 0 {
-        ui.label("Its genes are the same as its parent's.");
+        ui.label("No mutations: same genes as its parent.");
         return;
     }
-    ui.label("Genes that differ from its parent's:");
+    ui.label("Mutated genes:");
     for i in (0..o.genome.0.len()).filter(|i| o.mutations & (1 << i) != 0) {
         let means = describe_gene(i, &o.genome, &o.traits, &world.config);
         ui.label(
@@ -437,7 +440,7 @@ mod tests {
                 let o = world.find(id).unwrap();
                 for _ in 0..2 {
                     let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        let width = WIDTH - 34.0;
+                        let width = hud::inside(WIDTH);
                         let used = ui.scope(|ui| {
                             ui.set_width(width);
                             show(ui, &world, o, 5.0, &mut selection, &mut state);
@@ -461,7 +464,7 @@ mod tests {
             world.organisms[0].traits.temp_pref = here + away;
             let o = &world.organisms[0];
             assert_eq!(climate(&world, o).0, word);
-            assert_eq!(alarm(&world, o, Topic::Surroundings), word.starts_with("Too"));
+            assert_eq!(alarm(&world, o, Topic::Environment), word.starts_with("Too"));
         }
     }
 }

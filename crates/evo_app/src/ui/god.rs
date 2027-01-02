@@ -141,19 +141,21 @@ pub(crate) fn god_pointer(
     else {
         return;
     };
+    // (The view reaches past the sides of the world.)
+    let at = glam::Vec2::new(at.x.clamp(0.0, sim.world.config.world.width), at.y);
     let pointer_free = !egui_input.wants_any_pointer_input();
     if mouse.just_pressed(MouseButton::Left) && pointer_free {
         god.press = screen;
     }
     let clicked = mouse.just_released(MouseButton::Left)
         && pointer_free
-        && matches!((god.press.take(), screen), (Some(a), Some(b)) if a.distance(b) <= 4.0);
+        && matches!((god.press.take(), screen), (Some(a), Some(b)) if a.distance(b) <= crate::camera::CLICK_SLOP);
     let ring = |gizmos: &mut Gizmos, p: glam::Vec2, r: f32, color: Color| {
         gizmos.circle_2d(Isometry2d::from_translation(Vec2::new(p.x, p.y)), r, color);
     };
+    let (slack, alpha) = (crate::camera::PICK_SLACK * cam.zoom, sim.alpha);
     let world = &mut sim.world;
-    let slack = 6.0 * cam.zoom;
-    let hovered = || world.pick(at, slack).and_then(|id| world.find(id));
+    let hovered = || world.pick(at, slack, alpha).and_then(|id| world.find(id));
     match god.tool {
         Tool::Select => {}
         Tool::Place => {
@@ -238,7 +240,7 @@ pub(super) fn god_panel(
     let mut open = true;
     egui::Window::new("God powers")
         .title_bar(false)
-        .frame(hud::card())
+        .frame(hud::panel())
         .resizable(false)
         .default_pos(ctx.content_rect().left_top() + egui::vec2(320.0, 120.0))
         .show(ctx, |ui| {

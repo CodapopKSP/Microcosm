@@ -29,6 +29,8 @@ const MUTATED: Color32 = Color32::from_rgb(255, 170, 60);
 const MODIFIER: Color32 = Color32::from_rgb(250, 222, 120);
 const TRACK: Color32 = Color32::from_rgba_premultiplied(14, 16, 18, 18);
 const DANGER: Color32 = Color32::from_rgb(235, 105, 95);
+/// The blotches of the plague.
+const PLAGUE: Color32 = Color32::from_rgb(205, 215, 60);
 
 /// What the viewer asked for from the inspector.
 pub enum Action {
@@ -139,34 +141,152 @@ fn pill(
     response
 }
 
-/// A small tag with a coloured dot.
-fn chip(ui: &mut egui::Ui, text: &str, dot: Option<Color32>) {
-    let font = FontId::proportional(12.0);
-    let width = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font.clone(), TEXT)
-        .size()
-        .x;
-    let pad = if dot.is_some() { 25.0 } else { 14.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(width + pad, 20.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(
-        rect,
-        10.0,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 12),
-    );
-    let mut x = rect.left() + 7.0;
-    if let Some(c) = dot {
-        p.circle_filled(Pos2::new(x + 3.0, rect.center().y), 3.5, c);
-        x += 11.0;
+/// A small tag: its text, and a coloured dot before it.
+#[derive(Clone)]
+struct Chip {
+    text: &'static str,
+    dot: Option<Color32>,
+    /// Only the dot, with the text as a tooltip.
+    folded: bool,
+}
+
+impl Chip {
+    fn new(text: &'static str, dot: Option<Color32>) -> Self {
+        Self { text, dot, folded: false }
     }
-    p.text(
-        Pos2::new(x, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        font,
-        TEXT,
-    );
+
+    fn width(&self, ui: &egui::Ui, scale: f32) -> f32 {
+        if self.folded {
+            return 20.0 * scale;
+        }
+        let font = FontId::proportional(12.0 * scale);
+        let text = ui.painter().layout_no_wrap(self.text.into(), font, TEXT).size().x;
+        text + if self.dot.is_some() { 25.0 } else { 14.0 } * scale
+    }
+
+    fn show(&self, ui: &mut egui::Ui, scale: f32) {
+        let (rect, resp) = ui.allocate_exact_size(vec2(self.width(ui, scale), 20.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 10.0, Color32::from_rgba_unmultiplied(255, 255, 255, 12));
+        let y = rect.center().y;
+        if self.folded {
+            p.circle_filled(rect.center(), 3.5, self.dot.unwrap_or(MUTED));
+            resp.on_hover_text(self.text);
+            return;
+        }
+        let mut x = rect.left() + 7.0 * scale;
+        if let Some(c) = self.dot {
+            p.circle_filled(Pos2::new(x + 3.0 * scale, y), 3.5 * scale, c);
+            x += 11.0 * scale;
+        }
+        let font = FontId::proportional(12.0 * scale);
+        p.text(Pos2::new(x, y), egui::Align2::LEFT_CENTER, self.text, font, TEXT);
+    }
+}
+
+/// Something that changes back and forth, steadied so its label doesn't flicker.
+#[derive(Clone)]
+struct Steady<T> {
+    /// Whose it is.
+    of: u64,
+    shown: T,
+    /// How much of the last second or so it has been each of these (they add up to 1).
+    shares: Vec<(T, f32)>,
+}
+
+impl<T: Copy + PartialEq> Steady<T> {
+    /// How fast the past is forgotten (seconds).
+    const MEMORY: f32 = 1.0;
+    /// How much more than what's shown something must have been, to be shown instead.
+    const LEAD: f32 = 0.3;
+
+    fn new(of: u64, now: T) -> Self {
+        Self { of, shown: now, shares: vec![(now, 1.0)] }
+    }
+
+    fn update(&mut self, now: T, dt: f32) -> T {
+        let keep = (-dt / Self::MEMORY).exp();
+        for (_, share) in &mut self.shares {
+            *share *= keep;
+        }
+        match self.shares.iter_mut().find(|(x, _)| *x == now) {
+            Some((_, share)) => *share += 1.0 - keep,
+            None => self.shares.push((now, 1.0 - keep)),
+        }
+        self.shares.retain(|&(x, share)| share > 1e-3 || x == self.shown);
+        let shown = self.shares.iter().find(|(x, _)| *x == self.shown).map_or(0.0, |x| x.1);
+        if let Some(&(x, most)) = self.shares.iter().max_by(|a, b| a.1.total_cmp(&b.1))
+            && most > shown + Self::LEAD
+        {
+            self.shown = x;
+        }
+        self.shown
+    }
+}
+
+/// `now`, steadied from frame to frame (see [`Steady`]). `what` tells apart what's asked about
+/// the same organism.
+fn steady<T>(ui: &egui::Ui, o: &Organism, what: &str, now: T) -> T
+where
+    T: Copy + PartialEq + Send + Sync + 'static,
+{
+    let id = egui::Id::new(("steady", what));
+    let dt = ui.input(|i| i.unstable_dt).min(0.1);
+    let mut it = ui
+        .data(|d| d.get_temp::<Steady<T>>(id))
+        .filter(|it| it.of == o.id)
+        .unwrap_or_else(|| Steady::new(o.id, now));
+    let shown = it.update(now, dt);
+    ui.data_mut(|d| d.insert_temp(id, it));
+    shown
+}
+
+/// What it's doing and how it is, always on one line: if there's no room, its diet (also shown
+/// below) is only a dot, then seeking a mate goes before what it does meanwhile, and then
+/// they're all drawn smaller.
+fn states(ui: &mut egui::Ui, world: &World, o: &Organism) {
+    const GAP: f32 = 5.0;
+    use evo_core::organism::Activity;
+    let activity = steady(ui, o, "activity", o.activity);
+    let courting = steady(ui, o, "courting", world.is_courting(o)) && activity != Activity::Courting;
+    let diet = steady(ui, o, "diet", o.traits.main_diet());
+    let stage = steady(ui, o, "stage", o.stage());
+    let emaciated = steady(ui, o, "emaciated", o.is_emaciated());
+
+    let mut chips = vec![Chip::new(activity.label(), None)];
+    if courting {
+        chips.push(Chip::new("Seeking a mate", None));
+    }
+    let diet_at = chips.len();
+    chips.push(Chip::new(DIET_NAMES[diet], Some(diet_color(diet))));
+    chips.push(Chip::new(stage.label(), None));
+    if emaciated {
+        chips.push(Chip::new("Emaciated", Some(DANGER)));
+    }
+    if world.has_plague(o) {
+        chips.push(Chip::new("Plague", Some(PLAGUE)));
+    }
+
+    let room = ui.available_width();
+    let width = |chips: &[Chip], scale: f32| {
+        chips.iter().map(|c| c.width(ui, scale)).sum::<f32>() + GAP * (chips.len() - 1) as f32
+    };
+    if width(&chips, 1.0) > room {
+        chips[diet_at].folded = true;
+    }
+    if courting && width(&chips, 1.0) > room {
+        chips.remove(0);
+    }
+    let mut scale = 1.0;
+    while width(&chips, scale) > room && scale > 0.5 {
+        scale -= 0.02;
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        for chip in &chips {
+            chip.show(ui, scale);
+        }
+    });
 }
 
 /// A section heading: small capitals and a faint rule.
@@ -222,10 +342,10 @@ fn meter(ui: &mut egui::Ui, label: &str, fraction: f32, value: &str, color: Colo
 
 /// A bulleted line.
 fn bullet(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) {
-    ui.horizontal_wrapped(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 2.5, color);
-        ui.label(RichText::new(text.into()).size(12.5));
+        ui.add(egui::Label::new(RichText::new(text.into()).size(12.5)).wrap());
     });
 }
 
@@ -246,10 +366,9 @@ pub fn show(
         .show(ctx, |ui| {
             // An area's room is last frame's size; give it the whole card's space.
             ui.set_max_size(rect.size());
-            hud::card().show(ui, |ui| {
+            hud::panel().show(ui, |ui| {
                 ui.style_mut().visuals.override_text_color = Some(TEXT);
-                let inner_w = rect.width() - 24.0;
-                ui.set_width(inner_w);
+                ui.set_width(hud::inside(rect.width()));
                 let Some(o) = world.find(id) else {
                     gone(ui, selection);
                     return;
@@ -258,16 +377,9 @@ pub fn show(
                 ui.add_space(8.0);
                 dashboard::gauges(ui, world, o);
                 ui.add_space(4.0);
-                // Down to the bottom of the card's space, less its margin.
-                let room = rect.bottom() - ui.cursor().top() - 10.0;
-                egui::ScrollArea::vertical()
-                    .max_height(room.max(120.0))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_width(inner_w - 10.0);
-                        dashboard::show(ui, world, o, selection, lower);
-                        ui.add_space(4.0);
-                    });
+                hud::scroll_to_edge(ui, rect.bottom(), hud::PAD, |ui| {
+                    dashboard::show(ui, world, o, selection, lower);
+                });
             });
         });
     action
@@ -285,9 +397,9 @@ pub fn show_carcass(
         .fixed_pos(rect.min)
         .show(ctx, |ui| {
             ui.set_max_size(rect.size());
-            hud::card().show(ui, |ui| {
+            hud::panel().show(ui, |ui| {
                 ui.style_mut().visuals.override_text_color = Some(TEXT);
-                ui.set_width(rect.width() - 24.0);
+                ui.set_width(hud::inside(rect.width()));
                 let title = species_title(world, c.species);
                 let who = with_name(world, c.species, "Carcass".into());
                 if title_row(ui, c.color, &title, &who) {
@@ -342,16 +454,7 @@ fn header(
         selection.follow = false;
     }
     ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-        chip(ui, o.activity.label(), None);
-        let diet = o.traits.main_diet();
-        chip(ui, DIET_NAMES[diet], Some(diet_color(diet)));
-        chip(ui, o.stage().label(), None);
-        if o.is_emaciated() {
-            chip(ui, "Emaciated", Some(DANGER));
-        }
-    });
+    states(ui, world, o);
     ui.add_space(6.0);
     actions(ui, world, o, selection)
 }
@@ -411,7 +514,7 @@ fn actions(
             selection.follow,
             icon_follow,
         )
-        .on_hover_text("Keep the camera on it (F)")
+        .on_hover_text("Follow it with the camera (F)")
         .clicked()
         {
             selection.follow = !selection.follow;
@@ -419,7 +522,7 @@ fn actions(
         if let Some(s) = species {
             let on = selection.species == Some(s.id);
             if pill(ui, "Species", on, icon_highlight)
-                .on_hover_text("Ring every member of its species on the map")
+                .on_hover_text("Highlight its species on the map")
                 .clicked()
             {
                 selection.species = if on { None } else { Some(s.id) };
@@ -431,11 +534,11 @@ fn actions(
         let recorded = !world.can_record(o.id);
         let label = if recorded { "In notebook" } else { "Record" };
         let tip = if world.notebook.has_organism(o.id) {
-            "Sketched in your Field Notebook: click to open it there"
+            "In your notebook. Click to open."
         } else if recorded {
-            "Its species' page in your Field Notebook is full: click to open it there"
+            "This species' page is full. Click to open."
         } else {
-            "Sketch it in your Field Notebook, under its species"
+            "Sketch it in your notebook"
         };
         if pill(ui, label, recorded, hud::icon_book)
             .on_hover_text(tip)
@@ -680,7 +783,9 @@ pub(crate) fn body(ui: &mut egui::Ui, world: &World, o: &Organism) {
     section(ui, "Shape");
     ui.label(RichText::new(format!("{form} body{segments}, with {count}.")).size(12.5));
 
-    section(ui, "Parts");
+    if t.part_count > 0 {
+        section(ui, "Parts");
+    }
     anatomy::tiles(ui, o, &[], 5.0);
 
     section(ui, "Abilities");
@@ -743,7 +848,7 @@ fn abilities(world: &World, o: &Organism) -> Vec<(For, String)> {
         } else if o.anchored {
             "Anchored to rock".into()
         } else {
-            "Anchors to rock, or to much bigger organisms, when it touches them".into()
+            "Anchors to rock or much bigger organisms".into()
         }));
     } else if t.grip > 0.05 {
         out.push((For::Moving, format!("Grips rock ({:.0}%)", t.grip * 100.0)));
@@ -751,17 +856,17 @@ fn abilities(world: &World, o: &Organism) -> Vec<(For, String)> {
     let cap = world.config.genes.sense_cap;
     let widened = |n: u8, one: &str, many: &str| match n {
         0 => String::new(),
-        1 => format!(", widened by 1 {one}"),
-        n => format!(", widened by {n} {many}"),
+        1 => format!(", thanks to 1 {one}"),
+        n => format!(", thanks to {n} {many}"),
     };
     // (The rings are drawn by `draw_overlays` in render/mod.rs.)
     out.push((For::Sensing, format!(
-        "Sees light, creatures and carcasses {:.0} u around (blue ring){}",
+        "Sees organisms, carcasses and light within {:.0} u (blue ring){}",
         (t.sight_radii * o.radius).min(cap),
         widened(t.eye_count, "eye", "eyes"),
     )));
     out.push((For::Sensing, format!(
-        "Smells chemicals and feels temperature {:.0} u around (dashed orange ring){}",
+        "Smells chemicals and feels temperature within {:.0} u (orange ring){}",
         (t.smell_radii * o.radius).min(cap),
         widened(t.antenna_count, "antenna", "antennae"),
     )));
@@ -771,15 +876,15 @@ fn abilities(world: &World, o: &Organism) -> Vec<(For, String)> {
             .map(|z| z.radius)
             .fold(0.0, f32::max);
         out.push((For::Feeding, format!(
-            "Tentacles grab within {:.0} u and pull to the mouth",
+            "Tentacles grab food within {:.0} u",
             reach * o.radius
         )));
     }
     if t.light_span > 1.01 {
-        out.push((For::Feeding, format!("Catches light ×{:.1} wide", t.light_span)));
+        out.push((For::Feeding, format!("Catches light over {:.1}× the width", t.light_span)));
     }
     if t.filter > 0.01 {
-        out.push((For::Feeding, format!("Filters marine snow ×{:.1}", 1.0 + t.filter)));
+        out.push((For::Feeding, format!("Eats marine snow {:.1}× as fast", 1.0 + t.filter)));
     }
     // Plates and spines guard the side they're on.
     let sides = |v: &[f32; 4], scale: f32| {
@@ -813,14 +918,14 @@ fn abilities(world: &World, o: &Organism) -> Vec<(For, String)> {
     }
     if let Some(bulb) = t.decoys.first() {
         out.push((For::Feeding, format!(
-            "Lure looks like a creature of radius {:.1}",
+            "Lure looks like an organism of radius {:.1}",
             bulb.z * o.radius
         )));
     }
     let survive = world.config.symbiosis.survival * t.resist_digestion;
     if survive >= 0.01 {
         out.push((For::Company, format!(
-            "Survives {:.0}% of swallowings by other species, to live inside the hunter",
+            "{:.0}% chance to survive being swallowed and live inside the predator",
             survive * 100.0
         )));
     }
@@ -843,6 +948,52 @@ fn chevron(p: &egui::Painter, c: Pos2, open: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_change_but_dont_flicker() {
+        const DT: f32 = 1.0 / 60.0;
+        let mut it = Steady::new(1, 'a');
+        // Back and forth, evenly, for a few frames each: it stays what it was.
+        for k in 0..1000 {
+            assert_eq!(it.update(if k / 6 % 2 == 0 { 'b' } else { 'a' }, DT), 'a', "frame {k}");
+        }
+        // A real change shows within a second.
+        let frames = (0..).find(|_| it.update('b', DT) == 'b').unwrap();
+        assert!((5..60).contains(&frames), "{frames}");
+        // Mostly one, with blinks of another.
+        for k in 0..1000 {
+            assert_eq!(it.update(if k % 10 == 0 { 'c' } else { 'b' }, DT), 'b');
+        }
+    }
+
+    /// However much there is to say of it, the labels keep to one line inside the card.
+    #[test]
+    fn the_labels_fit_on_one_line() {
+        use evo_core::organism::Activity;
+        let mut config = evo_core::Config::default();
+        config.population.initial = 1;
+        let mut world = World::new(config);
+        let species = world.organisms[0].species;
+        for (activity, worst) in [(Activity::Inside, true), (Activity::Grazing, true), (Activity::Drifting, false)] {
+            let o = &mut world.organisms[0];
+            (o.activity, o.grown) = (activity, true);
+            if worst {
+                (o.mass, o.frame) = (o.traits.adult_mass * 0.5, o.traits.adult_mass * 1.5);
+                world.act_plague(species);
+                assert!(world.has_plague(&world.organisms[0]) && world.organisms[0].is_emaciated());
+            }
+            let (ctx, mut size) = (egui::Context::default(), Vec2::ZERO);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, 300.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                ui.set_width(hud::inside(WIDTH));
+                size = ui.scope(|ui| states(ui, &world, &world.organisms[0])).response.rect.size();
+            });
+            assert!(size.x <= hud::inside(WIDTH) + 0.5 && size.y < 25.0, "{activity:?}: {size:?}");
+        }
+    }
 
     #[test]
     fn a_species_can_be_nicknamed() {

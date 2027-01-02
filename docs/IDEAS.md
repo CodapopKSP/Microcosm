@@ -81,6 +81,14 @@ memory, diffusion time and a map mode.
 
 ## 2. Sexual reproduction
 
+**The first step is in** (see "Sex" in [DESIGN.md](DESIGN.md) §5): a sex gene (R4), which
+modifiers can change too; partners that touch mix their chromosomes; each bears its own young.
+In a 24,000-strong save, with the gene forced on for everyone (and a 15 s wait), about 60% of
+births had two parents, and some 85% of those were of organisms that can't swim, in crowds. Waiting costs
+births, and carriers lose ground over minutes, so whether sex spreads by itself is to be seen in
+long runs. Still open: hybrids that fare worse, mating types, choosing partners by color, and
+letting organisms further apart mate (spawning into the water).
+
 **The goal.** Sex should appear because it pays, not because it's switched on. Its payoffs
 in biology are combining good mutations from different lineages, clearing out bad ones, and
 keeping up with parasites that adapt to whatever is common (the "Red Queen"). Its costs are
@@ -457,8 +465,8 @@ collisions and chases are slightly coarser: check both before going further.
 
 ## Cross-cutting notes
 
-- **The genome grows.** Today it is 82 bytes (part forms, symbiosis and modifiers are in). Sex
-  (about 4), life cycle (about 4) and body shape (about 4) would take it to about 94. New
+- **The genome grows.** Today it is 84 bytes (part forms, symbiosis, modifiers and sex are
+  in). Life cycle (about 4) and body shape (about 4) would take it to about 92. New
   chromosomes go at the end, so older genomes load with them zero (as the symbiosis and
   modifiers chromosomes did), and the genome display in the UI gets longer.
 - **Each feature starts at "off".** New genes should default to values that reproduce

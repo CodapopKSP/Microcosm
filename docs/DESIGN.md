@@ -59,7 +59,7 @@ All the chemistry is described in §4.
 
 ## 2. The genome
 
-A genome is **82 bytes** in eleven lettered chromosomes. **Every byte is one gene** and means one thing. Genes are written in hex, e.g. `B:20A050200000`.
+A genome is **84 bytes** in eleven lettered chromosomes. **Every byte is one gene** and means one thing. Genes are written in hex, e.g. `B:20A050200000`.
 
 | Chr | Byte | Gene | Decoding (g = byte, f = g/255) | Upkeep* |
 |-----|------|------|---------------------------|---------|
@@ -72,6 +72,7 @@ A genome is **82 bytes** in eleven lettered chromosomes. **Every byte is one gen
 | **C** Color | C0 | Hue | 0–360° | none |
 | | C1 | Saturation | 20–100% | none |
 | | C2 | Pattern | High 2 bits = style (plain/spots/stripes/rings), rest = scale | none |
+| | C3 | Part hue | A tint over the body's color on its parts, mixed in at 40%: how far round the color wheel it is from the body's (`00` = the same, `80` = opposite). Mutations wrap round. Fronds, colored by their pigment, take on only part of it | none |
 | **D** Diet | D0 | Photosynthesis | Pigment absorptance | 0.3 c |
 | | D1 | Chemosynthesis | Mineral uptake | 0.3 c |
 | | D2 | Scavenging | Detritus / carcass uptake | 0.3 c |
@@ -91,6 +92,7 @@ A genome is **82 bytes** in eleven lettered chromosomes. **Every byte is one gen
 | | R1 | Brood size | 1 + (g >> 5) offspring per event (1–8) | — |
 | | R2 | Patience | Reproduce when reserves ≥ (30 + 70 f)% full | — |
 | | R3 | Newborn energy | Newborns start with their energy store at least f full, paid by the parent (`00` = empty) | — |
+| | R4 | Sex | Chance, each time it's ready to breed, that it looks for a partner first (`00` = always buds alone). See §5 | — |
 | **T** Temperature | T0 | Preferred temp | 0–40 °C | — |
 | | T1 | Tolerance | ±1–15 °C | 0.4 f |
 | **S** Symbiosis | S0 | Resist digestion | Chance of surviving being swallowed whole, to live inside the hunter: 15% × f × (1 − the hunter's S3), or none if the hunter is its own species. See §5 | 0.15 f |
@@ -98,7 +100,7 @@ A genome is **82 bytes** in eleven lettered chromosomes. **Every byte is one gen
 | | S2 | Take | Living inside a host: draws up to 2 f × its own basal upkeep per second from the host's reserves | — |
 | | S3 | Digest | As a host: digests what lives inside it, a 5% × f × (1 − its S0) chance per second | 0.15 f |
 | **M** Modifiers | M1.0, M2.0, M3.0 | Trigger | Low 4 bits: the state that sets it off (0 = empty slot). High 4 bits: its threshold. See §6 | — |
-| | M1.1, M2.1, M3.1 | Target | The gene it changes: 0–8 a drive (N0–N8), 9 restlessness (N9), 10–17 the size of a part slot (P1–P8) | — |
+| | M1.1, M2.1, M3.1 | Target | The gene it changes: 0–8 a drive (N0–N8), 9 restlessness (N9), 10–17 the size of a part slot (P1–P8), 18 how often it mates (R4) | — |
 | | M1.2, M2.2, M3.2 | Value | What that gene reads as while the trigger is on, written as the gene itself is | — |
 
 \* **Upkeep** terms add to a multiplier on basal metabolism: `U = 1 + Σ upkeep`. A do-nothing blob is cheap; every capability has a running cost.
@@ -133,7 +135,7 @@ S: 00 00 00 00         digested whenever it's swallowed; nothing lives inside it
 M: 000000 000000 000000   no modifiers
 ```
 
-Genomes written before the S chromosome existed (68 bytes, or text without `S:`) load with it all zero, and so do those from before the M chromosome (72 bytes, or text without `M:`). Those also get R3 = `80`, the half-full store every newborn had before the gene existed.
+Genomes written before the S chromosome existed (68 bytes, or text without `S:`) load with it all zero, and so do those from before the M chromosome (72 bytes, or text without `M:`). Those also get R3 = `80`, the half-full store every newborn had before the gene existed. Genomes from before C3 and R4 (82 bytes, or text with shorter C and R) load with both zero, which changes nothing.
 
 Optionally (`population.vent_ancestor`), a second lineage can start at the vents; by default life has to find its way down on its own, via marine snow, shallow vents and mixed diets.
 
@@ -141,7 +143,7 @@ Optionally (`population.vent_ancestor`), a second lineage can start at the vents
 
 Applied independently to each gene of each offspring:
 
-- Probability **3%** per gene (9% for the three color genes, a fast-ticking "molecular clock" so lineages visibly diverge in color; 0.45% for part types; 6% for part forms). About a quarter of offspring are exact copies.
+- Probability **3%** per gene (9% for the four color genes, a fast-ticking "molecular clock" so lineages visibly diverge in color; 0.45% for part types; 6% for part forms). About a quarter of offspring are exact copies.
 - 5% of mutations **re-roll** the gene to a random value. The rest step by ±2 (50%), ±4 (25%), ±8 (12.5%) or ±16 (12.5%).
 - Values clamp at `00` and `FF`.
 - A part's **type** byte doesn't step: it gains or loses symmetry (single → pair → ring). Its kind never jumps.
@@ -315,6 +317,13 @@ When an organism is at **full term** and its reserves are at least the patience 
 
 The viewer shows the child swelling out of the parent through a neck that pinches off, while the parent shrinks by what it gave.
 
+**Sex.** When it becomes ready, an organism decides by its sex gene (R4, or what a modifier makes of it just then) whether to look for a partner this time. If so, it puts off budding for up to `reproduction.mate_wait` (10 s).
+
+- A partner is another that is ready and looking, right beside it, and either of its species or within the species distance (without a new kind of part or diet between them). Swimmers go to the nearest partner they can see.
+- Each bears its own young, as in many protists and snails, so mating doesn't halve the birth rate. The cost is the wait, and the search.
+- Each child takes every chromosome from one parent or the other, or with a chance of 15% (`reproduction.crossover`) the first part from one and the rest from the other. Parts and modifiers are never split. It then mutates as usual. It counts as its bearer's child in the family tree; the other parent is recorded too (`other_parent`).
+- With nobody found in time, it buds alone. What lives inside a host always does.
+
 - **r-strategists**: many tiny offspring, born with little or no energy, most of which die young.
 - **K-strategists**: few large offspring.
 
@@ -414,9 +423,9 @@ Below 40% reserves an organism takes its own kind for strangers, so a kin drive 
 ## 7. Species
 
 - Every organism carries a **species ID** inherited from its parent.
-- Distance between genomes = weighted mean of per-gene differences. Color genes weigh 25%, part size and placement 30% (and only when both genomes have a part in that slot), everything else 100%. Each gene contributes at most 0.3 of its range (size up to 0.5; colour genes up to 0.15 after their weight), so one large jump can't make a species on its own: it takes changes in several genes. A different kind of part in a slot counts 0.5; a part partway to another kind counts that share of it, so the distance grows smoothly as the part changes. The symbiosis genes (S) add their differences without counting toward the mean's weight, so genomes that agree on them are exactly as far apart as they were before chromosome S existed. Modifiers are the same: each adds at most 0.3, by how far apart two that do the same job are, or else by how much each changes its gene (so one that does nothing yet doesn't count).
+- Distance between genomes = weighted mean of per-gene differences. Color genes weigh 25%, part size and placement 30% (and only when both genomes have a part in that slot), everything else 100%. Each gene contributes at most 0.3 of its range (size up to 0.5; colour genes up to 0.15 after their weight), so one large jump can't make a species on its own: it takes changes in several genes. A different kind of part in a slot counts 0.5; a part partway to another kind counts that share of it, so the distance grows smoothly as the part changes. The symbiosis genes (S), newborn energy, part hue and sex add their differences without counting toward the mean's weight, so genomes that agree on them are exactly as far apart as they were before chromosome S existed. Modifiers are the same: each adds at most 0.3, by how far apart two that do the same job are, or else by how much each changes its gene (so one that does nothing yet doesn't count).
 - If a newborn's distance from its species' **founder genome** exceeds the species threshold, it founds a **new species**. The new species records its parent species and founding time. So does a newborn that has grown a kind of part the founder lacked (a changing part counts as the kind it's closer to) big enough to matter: that kind makes up at least `new_part_share` (30%) of its parts by bulk (0.2 + 0.8 × size for every copy, a changing part by its share of each kind), with the bare body counted as `new_part_body` (one) full-size part. So a full-size flagellum on a bare body is a new species, but a tiny eye on it, or a full-size eye among three big parts of other kinds, isn't. The same goes for a newborn whose main diet clearly differs from the founder's (leading it by `diet_margin`); however close their genes, those are a different kind of organism.
-- A species is **established** (named, listed, charted) once it reaches 20 living members. Variants that die out before that are forgotten.
+- A species is **established** (named, listed, charted) once it reaches 200 living members. Variants that die out before that are forgotten.
 - **Names** are generated pseudo-Latin binomials. The genus is inherited unless the distance from the genus founder exceeds a larger threshold or the main diet switches, so related species share a genus name (*Rubrovorax lentus*, *Rubrovorax magnus*). Names describe the organism:
   - **Genus** = prefix + diet root + size ending. The prefix is the body's most striking feature (*Acantho-* spines, *Cirro-* tentacles, *Ommato-* eyes, *Pyro-* heat-loving, *Macro-* large…), or its colour if nothing stands out. A new genus keeps its parent genus's diet root while it eats the same way, so related genera sound related (*Chlorothallus* → *Rhizothallella*).
   - **Epithet:** a founder gets *primigenius* or similar. Every other species is named for what sets it apart from the named species it split from: gaining eyes gives *oculatus*, losing them gives *caecus*. What it is outright counts a little too. Features the genus name already says are avoided, and each feature has synonyms, so siblings differ. Colour and pattern words come next, then about 100 neutral words, then roman numerals.
@@ -432,13 +441,13 @@ Below 40% reserves an organism takes its own kind for strangers, so a kin drive 
 | Climate | Days | Global temperature drifts ±8 °C: range shifts, temperature specialists rise and fall |
 | Vent lifecycle | Hours | Vents flare, fade and die; new ones open elsewhere. Colonization and founder effects |
 | **Upwelling** | ~every 30 min | Minerals and nutrients well up into the sunlit water for 30 min: blooms, and a surface bonanza for chemotrophs and mixotrophs |
-| **Plague** | off by default | Strikes the most common species (only if it holds ≥35% of all life); ~70% of its members die over 10 min. Kill-the-winner keeps any one species from taking over |
+| **Plague** | above 60,000 organisms, and one more at once for each 10,000 over that | Strikes the most common species not sick yet (random ones, off by default, only if it holds ≥35% of all life); ~70% of its members die over 10 min. Kill-the-winner keeps any one species from taking over |
 | **Rock wall** | ~every 30 h | A wall rises from the seafloor to the surface over about 6 minutes and splits the ocean in two for ~20 h, then sinks. Separated populations drift apart genetically (allopatric speciation), then meet again |
 | **Meteor impact** | ~every 48 h | Kills everything within 700 units, releases minerals, and dims the sun by up to 70% for ~4 days (an impact winter) |
 | **Extinction is final** | Always | If everything dies, nothing is reseeded: the world goes on empty, and the log says "The last species has gone extinct. Life has ceased in this world." |
 
 ## 9. Future extensions
 
-- **Sexual reproduction**: whole-chromosome inheritance from each parent. Mating is only possible below a genetic-distance threshold, and color preference drives assortative mating. This gives real reproductive isolation. Ideally the capacity for sex itself evolves.
+- **More on sex** (the basics are in §5): choosing partners, for example by color, separate sexes, and species defined by who breeds with whom.
 - Part kinds that can be combined into new ones (a leg with a fin becomes a flipper), and body parts on carcasses that scavengers can eat separately.
 - Viewer interaction: chat commands wired to the existing event triggers (`World::trigger`, also `--trigger` on the command line).

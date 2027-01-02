@@ -58,6 +58,8 @@ const PLUCKED_SECS: f32 = 3.0;
 const DRIFTER_INTERVAL: u64 = 2;
 /// Bodies with a gap this small between them (in its body radii) count as right by an organism.
 const CROWD_GAP: f32 = 1.5;
+/// Partners this close (in the radii of either) can mate: those in a crowd barely touch.
+const MATING_GAP: f32 = 0.25;
 /// Bodies this close, relative to just touching, press on each other (fully once they touch).
 const PRESSURE_REACH: f32 = 1.1;
 /// How fast a squeezed body's pressure builds up, each look: per overlap beyond [`PRESSURE_SLACK`]
@@ -107,6 +109,8 @@ struct Intent {
     grabs: [u32; MAX_GRASPS],
     /// A bigger organism its holdfast can latch onto (NONE = none).
     latch: u32,
+    /// Someone beside it to mate with.
+    mate: Option<u32>,
     activity: Activity,
     /// How its chase goes from here, if that has changed.
     chase: Option<Chase>,
@@ -301,6 +305,9 @@ struct Scratch {
     carcass_grid: SpatialGrid,
     /// The bulbs of lures (`index` is whose).
     lure_grid: SpatialGrid,
+    /// Those looking for a mate.
+    mate_grid: SpatialGrid,
+    mate_entries: Vec<Entry>,
     intents: Vec<Intent>,
     entries: Vec<Entry>,
     carcass_entries: Vec<Entry>,
@@ -329,6 +336,8 @@ impl Scratch {
             ),
             carcass_grid: SpatialGrid::new(w, h, 64.0, 4.0, 3),
             lure_grid: SpatialGrid::new(w, h, 64.0, 4.0, 3),
+            mate_grid: SpatialGrid::new(w, h, 64.0, 4.0, 3),
+            mate_entries: Vec::new(),
             intents: Vec::new(),
             entries: Vec::new(),
             carcass_entries: Vec::new(),
@@ -771,6 +780,7 @@ struct ThinkCtx<'a> {
     grid: &'a SpatialGrid,
     carcass_grid: &'a SpatialGrid,
     lure_grid: &'a SpatialGrid,
+    mate_grid: &'a SpatialGrid,
     env: &'a Environment,
     tick: u64,
 }
@@ -913,6 +923,7 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
         carcass: NONE,
         grabs: [NONE; MAX_GRASPS],
         latch: NONE,
+        mate: None,
         activity: Activity::Drifting,
         chase: None,
     };
@@ -1105,6 +1116,27 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
             }
             intent.carcass == NONE || free != 0 || holding != 0
         });
+    }
+
+    // The nearest it could mate with, if it's looking for one: beside it, or in sight.
+    let courts = courting(o, ctx.tick) && !ctx.mate_grid.is_empty();
+    let partner = |range: f32| {
+        let mut nearest: Option<(f32, u32, Vec2)> = None;
+        ctx.mate_grid.query(pos, range, 0.0, |e| {
+            let to = e.pos - pos;
+            let gap = to.length() - e.radius;
+            if e.index as usize != i && gap < range && nearest.is_none_or(|n| gap < n.0) {
+                let other = &ctx.organisms[e.index as usize];
+                if SpeciesRegistry::can_mate((o.species, &o.genome), (e.species, &other.genome), cfg) {
+                    nearest = Some((gap, e.index, to));
+                }
+            }
+            true
+        });
+        nearest
+    };
+    if courts {
+        intent.mate = partner(r * (1.0 + MATING_GAP)).map(|n| n.1);
     }
 
     if !t.is_motile() {
@@ -1337,6 +1369,12 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
     let schooling = d[drive::KIN] * saturate(schooling);
     let carrion = d[drive::CARRION] * food * saturate(carrion);
     steer += hunting + fleeing + schooling + carrion;
+    // A partner in sight comes before all else but getting away.
+    let to_partner = if courts && range > r { partner(range) } else { None };
+    if let Some((_, _, to)) = to_partner {
+        let scared = if d[drive::LARGER] < 0.0 { fleeing } else { Vec2::ZERO };
+        steer = to.normalize_or_zero() + scared + 0.5 * saturate(steer - scared);
+    }
 
     let magnitude = steer.length();
     let mut rng = Rng::new(o.rng_seed_for(ctx.tick));
@@ -1371,6 +1409,9 @@ fn think(i: usize, o: &Organism, ctx: &ThinkCtx) -> Intent {
             .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
             .map(|p| p.1)
             .unwrap_or(Activity::Wandering);
+        if to_partner.is_some() && intent.activity != Activity::Fleeing {
+            intent.activity = Activity::Courting;
+        }
     } else if restlessness > 0.0 {
         intent.throttle = restlessness * 0.6;
         // Occasional random turns.
@@ -1636,6 +1677,7 @@ fn act(o: &mut Organism, intent: &Intent, ctx: &ActCtx) {
     if let Some(chase) = intent.chase {
         o.chase = chase;
     }
+    o.mate = intent.mate;
     let t = &o.traits;
 
     if intent.activity != Activity::Feeding {
@@ -1967,6 +2009,20 @@ pub(crate) fn ready_to_bud(o: &Organism) -> bool {
         && o.energy >= o.traits.repro_threshold * o.max_energy()
 }
 
+/// Whether it's looking for a mate now.
+pub(crate) fn courting(o: &Organism, tick: u64) -> bool {
+    o.mate_until > tick && ready_to_bud(o)
+}
+
+/// How an organism that's ready breeds.
+enum Breeds {
+    Alone,
+    /// With the one at this place in the list.
+    With(usize),
+    /// Not yet: it's looking for a partner.
+    NotYet,
+}
+
 /// What budding needs from the world besides the parent.
 pub(crate) struct Budding<'a> {
     pub config: &'a Config,
@@ -1984,7 +2040,14 @@ pub(crate) struct Budding<'a> {
 /// The child's body comes out of the parent's, which then regrows. The parent keeps at least
 /// half its adult mass (fission-sized offspring: one child, two halves). Building the body is
 /// paid later, as the parent regrows.
-pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> {
+///
+/// With a `mate` (who it is, and its genome), each child's genes are a mix of both parents'.
+pub(crate) fn bud(
+    o: &mut Organism,
+    max: u32,
+    mate: Option<(u64, &Genome)>,
+    w: &mut Budding,
+) -> Vec<Organism> {
     let config = w.config;
     let rc = &config.reproduction;
     let cc = &config.chemistry;
@@ -2034,9 +2097,12 @@ pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> 
     let mut children = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let mut rng = o.rng.fork();
-        let mut genome = o.genome;
+        let mut genome = match mate {
+            Some((_, other)) => o.genome.mix(other, rc.crossover, &mut rng),
+            None => o.genome,
+        };
         let mutations = genome.mutate(&mut rng, &config.mutation);
-        let species = if mutations == 0 {
+        let species = if genome == o.genome {
             o.species
         } else {
             w.species.classify(o.species, &genome, w.tick, config)
@@ -2067,6 +2133,7 @@ pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> 
             w.tick,
         );
         child.vel = o.vel;
+        child.other_parent = mate.map_or(0, |m| m.0);
         child.nutrients = child_store + extra_nutrients;
         child.bud_offset = pos - o.pos;
         w.species.on_birth(species, config, w.tick);
@@ -2075,6 +2142,7 @@ pub(crate) fn bud(o: &mut Organism, max: u32, w: &mut Budding) -> Vec<Organism> 
     }
     o.offspring += count;
     o.repro_cooldown = rc.cooldown;
+    o.mate_until = 0;
     children
 }
 
@@ -2696,6 +2764,7 @@ impl World {
                     absorptance: o.traits.absorptance,
                     light_radius: o.radius * o.traits.light_span,
                     lures: o.traits.lure > 0.0,
+                    courts: courting(o, tick),
                 }
             })
             .collect_into_vec(&mut scratch.entries);
@@ -2709,6 +2778,8 @@ impl World {
             grid,
             carcass_grid,
             lure_grid,
+            mate_grid,
+            mate_entries,
             entries,
             carcass_entries,
             lure_entries,
@@ -2746,6 +2817,11 @@ impl World {
                 if !(lure_entries.is_empty() && lure_grid.is_empty()) {
                     lure_grid.rebuild(lure_entries);
                 }
+                mate_entries.clear();
+                mate_entries.extend(entries.iter().filter(|e| e.courts));
+                if !(mate_entries.is_empty() && mate_grid.is_empty()) {
+                    mate_grid.rebuild(mate_entries);
+                }
                 start.elapsed().as_secs_f64()
             },
             || {
@@ -2770,6 +2846,7 @@ impl World {
             grid: &scratch.grid,
             carcass_grid: &scratch.carcass_grid,
             lure_grid: &scratch.lure_grid,
+            mate_grid: &scratch.mate_grid,
             env: &self.env,
             tick,
         };
@@ -2893,6 +2970,26 @@ impl World {
     /// Start events rolled this tick, apply ongoing ones (plague deaths, barriers), log endings.
     pub(crate) fn apply_events(&mut self, fx: crate::events::EventEffects, time: f64) {
         let dt = self.config.time.dt;
+        // Too crowded: the most numerous species that isn't sick yet falls sick. The more
+        // crowded, the more plagues at once.
+        let crowd = self.config.events.plague_above as usize;
+        if self.config.events.enabled && crowd > 0 && self.organisms.len() > crowd {
+            let over = self.organisms.len() - crowd;
+            let wanted = 1 + over.checked_div(self.config.events.plague_step as usize).unwrap_or(0);
+            let is_plague = |e: &&WorldEvent| matches!(e, WorldEvent::Plague { .. });
+            let mut plagues = self.happenings.active.iter().filter(is_plague).count();
+            if plagues < wanted {
+                let mut species: Vec<_> =
+                    self.species.living().map(|s| (s.population, s.id)).collect();
+                species.sort_unstable_by_key(|&(population, id)| (std::cmp::Reverse(population), id));
+                for (_, id) in species {
+                    if plagues >= wanted {
+                        break;
+                    }
+                    plagues += self.act_plague(id) as usize;
+                }
+            }
+        }
         if fx.start_plague {
             let total = self.organisms.len().max(1) as f32;
             let dominant = self
@@ -3704,34 +3801,78 @@ impl World {
     }
 
     /// `due` gains what changes on the way: hosts among the newborn, and hosts killed.
+    /// Whether one that's ready to breed does so alone, with a partner beside it, or not yet. It
+    /// makes up its mind once each time it's ready, by its sex gene (as its modifiers have it then);
+    /// if it finds nobody in time it breeds alone.
+    fn how_it_breeds(&mut self, i: usize) -> Breeds {
+        let tick = self.tick;
+        if self.organisms[i].mate_until == 0 {
+            let sex = self.sex_now(&self.organisms[i]);
+            if sex <= 0.0 {
+                return Breeds::Alone;
+            }
+            let wait = (self.config.reproduction.mate_wait / self.config.time.dt) as u64;
+            let o = &mut self.organisms[i];
+            o.mate_until = tick + if o.rng.chance(sex) { wait } else { 0 };
+        }
+        let o = &self.organisms[i];
+        if o.mate_until <= tick {
+            return Breeds::Alone;
+        }
+        let partner = o.mate.map(|j| j as usize);
+        match partner.filter(|&j| j != i && self.organisms.get(j).is_some_and(|p| courting(p, tick))) {
+            Some(j) => Breeds::With(j),
+            None => Breeds::NotYet,
+        }
+    }
+
     fn reproduce(&mut self, due: &mut LifeEvents) {
         let max_population = self.config.population.max_population as usize;
         let tick = self.tick;
         let mut births: Vec<Organism> = Vec::new();
         let mut population = self.organisms.len();
 
+        // (Whoever mates takes its partner's turn to breed along with its own.)
+        let mut turns: Vec<(usize, Option<(u64, Genome)>)> = Vec::new();
         for &i in &due.ready {
+            let i = i as usize;
+            // (Its turn may have come already, with its partner's.)
             if population >= max_population {
                 break;
             }
-            let mut budding = Budding {
-                config: &self.config,
-                species: &mut self.species,
-                stats: &mut self.stats,
-                env: &mut self.env,
-                terrain: &self.terrain,
-                next_id: &mut self.next_id,
-                tick,
-            };
-            let o = &mut self.organisms[i as usize];
-            let mut children = bud(o, o.traits.brood, &mut budding);
-            if children.is_empty() {
+            if !ready_to_bud(&self.organisms[i]) {
                 continue;
             }
-            self.stats.symbiosis.handed_down +=
-                crate::symbiosis::hand_down(o, &mut children, &self.config);
-            population += children.len();
-            births.extend(children);
+            turns.clear();
+            match self.how_it_breeds(i) {
+                Breeds::NotYet => continue,
+                Breeds::Alone => turns.push((i, None)),
+                Breeds::With(j) => {
+                    let genes = |k: usize| Some((self.organisms[k].id, self.organisms[k].genome));
+                    turns.extend([(i, genes(j)), (j, genes(i))]);
+                }
+            }
+            for (i, mate) in turns.drain(..) {
+                let mut budding = Budding {
+                    config: &self.config,
+                    species: &mut self.species,
+                    stats: &mut self.stats,
+                    env: &mut self.env,
+                    terrain: &self.terrain,
+                    next_id: &mut self.next_id,
+                    tick,
+                };
+                let o = &mut self.organisms[i];
+                let mate = mate.as_ref().map(|(id, genome)| (*id, genome));
+                let mut children = bud(o, o.traits.brood, mate, &mut budding);
+                if children.is_empty() {
+                    continue;
+                }
+                self.stats.symbiosis.handed_down +=
+                    crate::symbiosis::hand_down(o, &mut children, &self.config);
+                population += children.len();
+                births.extend(children);
+            }
         }
         let old = self.organisms.len();
         self.organisms.extend(births);
@@ -3810,6 +3951,7 @@ impl World {
     }
 
     fn sample_stats(&mut self) {
+        self.note_parasites();
         let mut sample = StatSample {
             tick: self.tick,
             time: self.time(),
@@ -3905,6 +4047,19 @@ impl World {
         modifier_state(o, o.in_crowd, &self.config, &self.env, self.tick)
     }
 
+    /// How often it mates rather than budding alone (0-1), as its modifiers have it just now.
+    pub fn sex_now(&self, o: &Organism) -> f32 {
+        if !o.traits.modified {
+            return o.traits.sex;
+        }
+        modifiers::sex(&o.traits.modifiers, &self.modifier_state(o), o.traits.sex)
+    }
+
+    /// Whether it's ready to breed and looking for a partner.
+    pub fn is_courting(&self, o: &Organism) -> bool {
+        courting(o, self.tick)
+    }
+
     /// An organism's drives and restlessness, as its modifiers have them just now.
     pub fn drives_now(&self, o: &Organism) -> ([f32; crate::genome::drive::COUNT], f32) {
         let (mut drives, mut restlessness) = (o.traits.drives, o.traits.restlessness);
@@ -3924,34 +4079,6 @@ impl World {
                 .flat_map(|o| &o.inclusions)
                 .find(|o| o.id == id)
         })
-    }
-
-    /// Organism under `pos`, preferring the smallest one that contains it.
-    /// What lives inside a host counts too, at the size it's drawn there.
-    pub fn pick(&self, pos: Vec2, slack: f32) -> Option<u64> {
-        let free = self.organisms.iter().map(|o| (o.id, o.pos, o.radius + slack));
-        let inside = self.organisms.iter().flat_map(|h| {
-            h.inclusions
-                .iter()
-                .map(move |i| (i.id, i.pos, i.radius.min(0.4 * h.radius) + 0.3 * slack))
-        });
-        free.chain(inside)
-            .filter(|&(_, at, r)| at.distance(pos) <= r)
-            .min_by(|a, b| {
-                let da = a.1.distance(pos) / a.2;
-                let db = b.1.distance(pos) / b.2;
-                da.partial_cmp(&db).unwrap()
-            })
-            .map(|(id, _, _)| id)
-    }
-
-    /// The carcass at `pos` (the one whose middle is nearest for its size), if any.
-    pub fn pick_carcass(&self, pos: Vec2, slack: f32) -> Option<&Carcass> {
-        let off = |c: &Carcass| c.pos.distance(pos) / (c.radius + slack);
-        self.carcasses
-            .iter()
-            .filter(|c| off(c) <= 1.0)
-            .min_by(|a, b| off(a).total_cmp(&off(b)))
     }
 
     /// Total energy stored in organisms, carcasses, and fields (for conservation checks).
@@ -4097,6 +4224,89 @@ mod tests {
             assert!((a.energy - b.energy).abs() < 1e-5, "{} and {}", a.energy, b.energy);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_plague_strikes_the_most_numerous_species_when_its_too_crowded() {
+        use crate::events::WorldEvent;
+        let mut config = small_config();
+        config.events.upwelling_every = 0.0;
+        config.events.impact_every = 0.0;
+        config.events.barrier_every = 0.0;
+        let mut world = World::new(config);
+        let plagues = |w: &World| -> Vec<u32> {
+            let of = |e: &WorldEvent| match e {
+                WorldEvent::Plague { species, .. } => Some(*species),
+                _ => None,
+            };
+            w.happenings.active.iter().filter_map(of).collect()
+        };
+        world.step();
+        let most = world.species.living().max_by_key(|s| s.population).unwrap().id;
+        // As many as it allows, and then one fewer allowed.
+        world.config.events.plague_above = world.organisms.len() as u32;
+        world.apply_events(Default::default(), world.time());
+        assert!(plagues(&world).is_empty());
+        world.config.events.plague_above = world.organisms.len() as u32 - 1;
+        world.config.events.enabled = false;
+        world.apply_events(Default::default(), world.time());
+        assert!(plagues(&world).is_empty(), "events are off");
+        world.config.events.enabled = true;
+        for _ in 0..3 {
+            world.apply_events(Default::default(), world.time());
+            assert_eq!(plagues(&world), [most], "one, and no more while it lasts");
+        }
+    }
+
+    #[test]
+    fn the_more_crowded_the_more_species_have_plagues() {
+        use crate::events::WorldEvent;
+        let mut config = small_config();
+        config.events.upwelling_every = 0.0;
+        config.events.impact_every = 0.0;
+        config.events.barrier_every = 0.0;
+        let mut world = World::new(config);
+        world.step();
+        // Two more species: a few of the ancestor's kind are now of other, unrelated ones.
+        let first = world.species.living().max_by_key(|s| s.population).unwrap().id;
+        let (n, time) = (world.organisms.len(), world.time());
+        let mut others = Vec::new();
+        for count in [n / 4, n / 8] {
+            let mut genome = world.organisms[0].genome;
+            genome.0[gene::SIZE] = 90 + 60 * others.len() as u8;
+            let id = world.species.add_root(&genome, &world.config, world.tick);
+            for o in world.organisms.iter_mut().filter(|o| o.species == first).take(count) {
+                o.species = id;
+                world.species.on_birth(id, &world.config, world.tick);
+                world.species.on_death(first, world.tick);
+            }
+            others.push(id);
+        }
+        let plagues = |w: &World| -> Vec<u32> {
+            let of = |e: &WorldEvent| match e {
+                WorldEvent::Plague { species, .. } => Some(*species),
+                _ => None,
+            };
+            w.happenings.active.iter().filter_map(of).collect()
+        };
+        // Over the limit, but short of the next step: one.
+        world.config.events.plague_above = n as u32 - 20;
+        world.config.events.plague_step = 21;
+        for _ in 0..3 {
+            world.apply_events(Default::default(), time);
+            assert_eq!(plagues(&world), [first]);
+        }
+        // At the next step: the next most numerous too. And then the third.
+        world.config.events.plague_step = 20;
+        world.apply_events(Default::default(), time);
+        assert_eq!(plagues(&world), [first, others[0]]);
+        world.config.events.plague_step = 10;
+        world.apply_events(Default::default(), time);
+        assert_eq!(plagues(&world), [first, others[0], others[1]]);
+        // None left to strike.
+        world.config.events.plague_step = 1;
+        world.apply_events(Default::default(), time);
+        assert_eq!(plagues(&world).len(), 3);
     }
 
     #[test]
@@ -4337,19 +4547,61 @@ mod tests {
         assert!(!in_crowd(5, 3.0));
     }
 
-    /// A carcass can be found by where it lies.
+    /// Organisms and carcasses are found by the shapes they're drawn with.
     #[test]
-    fn a_carcass_can_be_picked() {
+    fn what_is_clicked_is_what_is_drawn() {
+        use crate::pick::Picked;
         let mut world = empty_world();
-        let genome = world.ancestor;
+        let mut genome = world.ancestor;
+        genome.0[gene::ELONGATION] = 255;
+        genome.0[gene::SEGMENTS] = 120;
         let at = Vec2::new(2000.0, 2900.0);
         let i = add(&mut world, genome, at);
-        world.organisms[i].radius = world.config.physics.carcass_min_radius + 1.0;
-        assert!(world.pick_carcass(at, 0.5).is_none());
+        let radius = world.config.physics.carcass_min_radius + 4.0;
+        let o = &mut world.organisms[i];
+        (o.radius, o.heading, o.prev_pos) = (radius, 1.0, at);
+        let (id, shape) = (o.id, crate::parts::BodyShape::from_genome(&genome));
+        let along = Vec2::from_angle(1.0) * radius;
+        // All along a long body, but not beside its narrow waist.
+        let (end, side) = (along * (shape.half_length * 0.95), along.perp() * (shape.half_width * 1.6));
+        assert!(end.length() > 2.0 * radius);
+        for spot in [Vec2::ZERO, end, -end] {
+            assert_eq!(world.pick(at + spot, 0.0, 1.0), Some(id));
+        }
+        assert_eq!(world.pick(at + side, 0.0, 1.0), None);
+        // A near miss counts, too.
+        assert_eq!(world.pick(at + side, radius, 1.0), Some(id));
+        assert_eq!(world.pick(at + end * 3.0, radius * 0.5, 1.0), None);
+        // Where it's drawn between ticks.
+        world.organisms[i].prev_pos = at - Vec2::X * 100.0;
+        assert_eq!(world.pick(at - Vec2::X * 50.0, 0.0, 0.5), Some(id));
+        assert_eq!(world.pick(at, 0.0, 0.5), None);
+        world.organisms[i].prev_pos = at;
+        // On a tail's end, past the body.
+        let mut tailed = world.ancestor;
+        tailed.0[crate::parts::slot_offset(0)..][..4].copy_from_slice(&[0x15, 0xFF, 0x80, 0x00]);
+        let far = at - Vec2::X * 500.0;
+        let t = add(&mut world, tailed, far);
+        let o = &mut world.organisms[t];
+        (o.radius, o.heading, o.prev_pos) = (radius, 0.0, far);
+        let mut all = Vec::new();
+        let body = crate::parts::BodyShape::from_genome(&tailed);
+        crate::parts::layout(&crate::parts::decode_body_parts(&tailed, None), &body, &mut all);
+        let tip = all.iter().map(|i| i.tip()).max_by(|a, b| a.length().total_cmp(&b.length())).unwrap();
+        assert!(tip.length() > 1.3, "{tip}");
+        assert_eq!(world.pick(far + tip * radius * 0.97, 0.0, 1.0), Some(world.organisms[t].id));
+        // Dead, it's a carcass, which a living thing just beside the spot doesn't get in the way of.
         world.organisms[i].dead = Some(DeathCause::OldAge);
         world.remove_dead();
-        assert!(world.pick_carcass(at, 0.5).is_some());
-        assert!(world.pick_carcass(at + Vec2::X * 100.0, 0.5).is_none());
+        let small = world.ancestor;
+        let n = add(&mut world, small, at + side);
+        let o = &mut world.organisms[n];
+        (o.radius, o.prev_pos) = (0.3, o.pos);
+        let small = o.id;
+        assert!(matches!(world.pick_any(at + end, 0.0, 1.0), Some(Picked::Carcass(_))));
+        assert!(matches!(world.pick_any(at, 100.0, 1.0), Some(Picked::Carcass(_))));
+        assert!(matches!(world.pick_any(at + side, 1.0, 1.0), Some(Picked::Organism(id)) if id == small));
+        assert!(world.pick_any(at + Vec2::X * 200.0, 0.5, 1.0).is_none());
     }
 
     /// What happens a bit each tick comes to the same per second, however long the ticks are.
@@ -5868,6 +6120,140 @@ mod tests {
             assert!((o.energy + child.energy - before).abs() < 1e-3, "the young got what it lost");
             assert!((child.energy / child.max_energy() - energy as f32 / 255.0).abs() < 1e-3);
         }
+    }
+
+    /// Two of a kind that always mate, ready to breed, `gap` apart.
+    fn a_pair(gap: f32, swims: bool) -> World {
+        let mut world = empty_world();
+        let h = world.config.world.height;
+        let mut g = world.ancestor;
+        g.0[gene::SIZE] = 0x60;
+        g.0[gene::SEX] = 0xFF;
+        g.0[gene::DRIVES..gene::DRIVES + drive::COUNT].fill(0x80);
+        g.0[gene::RESTLESSNESS] = 0;
+        if swims {
+            let at = crate::parts::slot_offset(0);
+            (g.0[at], g.0[at + 1]) = (crate::parts::PartKind::Flagellum.code(), 0xFF);
+        }
+        let mut b = g;
+        (b.0[gene::LONGEVITY], b.0[gene::TEMP_TOL]) = (g.0[gene::LONGEVITY] ^ 8, g.0[gene::TEMP_TOL] ^ 8);
+        let pos = Vec2::new(2000.0, h - 300.0);
+        let i = add(&mut world, g, pos);
+        let r = world.organisms[i].radius;
+        let j = add(&mut world, b, pos + Vec2::new(2.0 * r + gap, 0.0));
+        world.organisms[j].species = world.organisms[i].species;
+        for o in &mut world.organisms {
+            breed_now(o);
+        }
+        world
+    }
+
+    fn breed_now(o: &mut Organism) {
+        o.repro_cooldown = 0.0;
+        let full = o.traits.full_mass;
+        o.set_mass(full);
+        o.grown = true;
+        o.energy = o.max_energy();
+        o.nutrients = 1e3;
+    }
+
+    #[test]
+    fn partners_side_by_side_mix_their_genes() {
+        let mut world = a_pair(0.0, false);
+        world.config.mutation = crate::config::MutationConfig {
+            rate: 0.0, part_new: 0.0, part_delete: 0.0, part_duplicate: 0.0, diet_shift: 0.0,
+            modifier_new: 0.0, ..Default::default()
+        };
+        let (a, b) = (world.organisms[0].genome, world.organisms[1].genome);
+        let ids = [world.organisms[0].id, world.organisms[1].id];
+        for _ in 0..20 {
+            world.step();
+            if world.organisms.len() > 2 {
+                break;
+            }
+        }
+        let young: Vec<&Organism> = world.organisms.iter().filter(|o| !ids.contains(&o.id)).collect();
+        assert!(young.len() >= 2, "each has its own: {}", young.len());
+        for id in ids {
+            assert!(young.iter().any(|o| o.parent == id));
+        }
+        for o in young {
+            assert!(ids.contains(&o.other_parent) && o.other_parent != o.parent);
+            for k in 0..crate::genome::GENOME_LEN {
+                assert!([a.0[k], b.0[k]].contains(&o.genome.0[k]));
+            }
+            assert_eq!(o.mutations, 0);
+        }
+        assert!(world.organisms.iter().filter(|o| ids.contains(&o.id)).all(|o| o.mate_until == 0));
+    }
+
+    #[test]
+    fn with_no_partner_it_waits_then_buds_alone() {
+        let mut world = a_pair(0.0, false);
+        world.config.reproduction.mate_wait = 2.0;
+        world.organisms.truncate(1);
+        let waits = (2.0 / world.config.time.dt) as usize;
+        for _ in 0..waits - 2 {
+            world.step();
+            assert_eq!(world.organisms.len(), 1);
+            assert!(world.is_courting(&world.organisms[0]));
+            breed_now(&mut world.organisms[0]);
+        }
+        for _ in 0..5 {
+            world.step();
+        }
+        assert!(world.organisms.len() > 1);
+        assert!(world.organisms.iter().all(|o| o.other_parent == 0));
+    }
+
+    #[test]
+    fn strangers_dont_mate() {
+        let mut world = a_pair(0.0, false);
+        let o = &mut world.organisms[1];
+        o.species = 999;
+        for k in gene::DRIVES..gene::DRIVES + 9 {
+            o.genome.0[k] = 0xFF;
+        }
+        (o.genome.0[gene::HUNT], o.genome.0[gene::TOXIN]) = (0x40, 0xFF);
+        for _ in 0..40 {
+            world.step();
+        }
+        assert_eq!(world.organisms.len(), 2);
+    }
+
+    #[test]
+    fn swimmers_go_to_a_partner_in_sight() {
+        let mut world = a_pair(20.0, true);
+        world.organisms[0].heading = 2.0;
+        for _ in 0..(30.0 / world.config.time.dt) as usize {
+            world.step();
+            for o in &mut world.organisms {
+                breed_now(o);
+            }
+            if world.organisms.iter().any(|o| o.other_parent != 0) {
+                return;
+            }
+        }
+        panic!("they never met");
+    }
+
+    #[test]
+    fn a_modifier_can_bring_mating_on() {
+        use crate::modifiers::{self, Trigger};
+        let mut world = a_pair(0.0, false);
+        let config = world.config.clone();
+        for o in &mut world.organisms {
+            let at = modifiers::slot_offset(0);
+            let g = &mut o.details.genome.0;
+            g[gene::SEX] = 0;
+            (g[at], g[at + 1], g[at + 2]) = (Trigger::Adult.code(), modifiers::SEX as u8, 0xFF);
+            o.decode_traits(&config);
+        }
+        assert_eq!(world.sex_now(&world.organisms[0]), 1.0);
+        for _ in 0..20 {
+            world.step();
+        }
+        assert!(world.organisms.iter().any(|o| o.other_parent != 0));
     }
 
     #[test]

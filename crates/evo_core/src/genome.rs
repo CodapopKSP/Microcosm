@@ -1,4 +1,4 @@
-//! The genome: 82 bytes in eleven lettered chromosomes, one byte per gene.
+//! The genome: 84 bytes in eleven lettered chromosomes, one byte per gene.
 //!
 //! See docs/DESIGN.md §2 for what each gene does, `parts.rs` for the P chromosome
 //! and `modifiers.rs` for the M chromosome.
@@ -10,7 +10,7 @@ use crate::modifiers::{self, Trigger};
 use crate::parts::{self, PartKind};
 use crate::rng::Rng;
 
-pub const GENOME_LEN: usize = 82;
+pub const GENOME_LEN: usize = 84;
 /// Genomes were 60 bytes before part slots gained their form byte; those still load.
 pub const OLD_GENOME_LEN: usize = 60;
 /// And 68 before the symbiosis chromosome was added at the end; those load with it all zero.
@@ -18,6 +18,9 @@ pub const PRE_SYMBIOSIS_LEN: usize = 68;
 /// And 72 before the modifiers chromosome, added the same way, and the newborn energy gene (R3),
 /// which moved the genes after it along by one.
 pub const PRE_MODIFIERS_LEN: usize = 72;
+/// And 82 before the part hue (C3) and sex (R4) genes, each of which moved those after it along;
+/// both load as zero (parts as the body is, and always budding alone).
+pub const PRE_SEX_LEN: usize = 82;
 /// Newborn energy (R3) of genomes from before the gene existed: about the half-full stores every
 /// newborn had then.
 pub const OLD_NEWBORN_ENERGY: u8 = 0x80;
@@ -36,36 +39,40 @@ pub mod gene {
     pub const HUE: usize = 6;
     pub const SATURATION: usize = 7;
     pub const PATTERN: usize = 8;
-    pub const PHOTO: usize = 9;
-    pub const CHEMO: usize = 10;
-    pub const SCAVENGE: usize = 11;
-    pub const HUNT: usize = 12;
-    pub const RESPIRATION: usize = 13;
-    pub const OXYGENIC: usize = 14;
-    pub const UPTAKE: usize = 15;
-    pub const FIXATION: usize = 16;
-    pub const TOXIN: usize = 17;
-    pub const RESISTANCE: usize = 18;
-    pub const REGEN: usize = 19;
-    pub const TOUGHNESS: usize = 20;
+    /// How far round the colour wheel its parts are from its body.
+    pub const PART_HUE: usize = 9;
+    pub const PHOTO: usize = 10;
+    pub const CHEMO: usize = 11;
+    pub const SCAVENGE: usize = 12;
+    pub const HUNT: usize = 13;
+    pub const RESPIRATION: usize = 14;
+    pub const OXYGENIC: usize = 15;
+    pub const UPTAKE: usize = 16;
+    pub const FIXATION: usize = 17;
+    pub const TOXIN: usize = 18;
+    pub const RESISTANCE: usize = 19;
+    pub const REGEN: usize = 20;
+    pub const TOUGHNESS: usize = 21;
     /// First of the nine drive genes (N0..N8).
-    pub const DRIVES: usize = 21;
-    pub const RESTLESSNESS: usize = 30;
+    pub const DRIVES: usize = 22;
+    pub const RESTLESSNESS: usize = 31;
     /// First byte of the eight four-byte part slots (P chromosome).
-    pub const PARTS: usize = 31;
-    pub const OFFSPRING_SIZE: usize = 63;
-    pub const BROOD: usize = 64;
-    pub const PATIENCE: usize = 65;
-    pub const NEWBORN_ENERGY: usize = 66;
-    pub const TEMP_PREF: usize = 67;
-    pub const TEMP_TOL: usize = 68;
+    pub const PARTS: usize = 32;
+    pub const OFFSPRING_SIZE: usize = 64;
+    pub const BROOD: usize = 65;
+    pub const PATIENCE: usize = 66;
+    pub const NEWBORN_ENERGY: usize = 67;
+    /// The chance that it looks for a partner when it's ready to breed.
+    pub const SEX: usize = 68;
+    pub const TEMP_PREF: usize = 69;
+    pub const TEMP_TOL: usize = 70;
     /// Symbiosis (S chromosome): surviving being swallowed, and living inside a host.
-    pub const RESIST_DIGESTION: usize = 69;
-    pub const SHARE: usize = 70;
-    pub const TAKE: usize = 71;
-    pub const DIGEST: usize = 72;
+    pub const RESIST_DIGESTION: usize = 71;
+    pub const SHARE: usize = 72;
+    pub const TAKE: usize = 73;
+    pub const DIGEST: usize = 74;
     /// First byte of the three three-byte modifier slots (M chromosome).
-    pub const MODIFIERS: usize = 73;
+    pub const MODIFIERS: usize = 75;
 }
 
 /// Indices into the drive array (genes N0..N8).
@@ -197,12 +204,12 @@ pub static CHROMOSOMES: [Chromosome; 11] = [
         letter: 'C',
         name: "Color",
         start: 6,
-        genes: &[g("Hue"), g("Saturation"), g("Pattern")],
+        genes: &[g("Hue"), g("Saturation"), g("Pattern"), g("Part hue")],
     },
     Chromosome {
         letter: 'D',
         name: "Diet",
-        start: 9,
+        start: 10,
         genes: &[
             g("Photosynthesis"),
             g("Chemosynthesis"),
@@ -213,7 +220,7 @@ pub static CHROMOSOMES: [Chromosome; 11] = [
     Chromosome {
         letter: 'G',
         name: "Chemistry",
-        start: 13,
+        start: 14,
         genes: &[
             g("Respiration"),
             g("Oxygenic"),
@@ -226,13 +233,13 @@ pub static CHROMOSOMES: [Chromosome; 11] = [
     Chromosome {
         letter: 'H',
         name: "Health",
-        start: 19,
+        start: 20,
         genes: &[g("Regeneration"), g("Toughness")],
     },
     Chromosome {
         letter: 'N',
         name: "Nature",
-        start: 21,
+        start: 22,
         genes: &[
             s("Light"),
             s("Warmth"),
@@ -249,7 +256,7 @@ pub static CHROMOSOMES: [Chromosome; 11] = [
     Chromosome {
         letter: 'P',
         name: "Parts",
-        start: 31,
+        start: 32,
         genes: &[
             pk("Part 1 type"),
             ps("Part 1 size"),
@@ -288,25 +295,25 @@ pub static CHROMOSOMES: [Chromosome; 11] = [
     Chromosome {
         letter: 'R',
         name: "Reproduction",
-        start: 63,
-        genes: &[g("Offspring size"), g("Brood size"), g("Patience"), g("Newborn energy")],
+        start: 64,
+        genes: &[g("Offspring size"), g("Brood size"), g("Patience"), g("Newborn energy"), g("Sex")],
     },
     Chromosome {
         letter: 'T',
         name: "Temperature",
-        start: 67,
+        start: 69,
         genes: &[g("Preferred"), g("Tolerance")],
     },
     Chromosome {
         letter: 'S',
         name: "Symbiosis",
-        start: 69,
+        start: 71,
         genes: &[g("Resist digestion"), g("Share"), g("Take"), g("Digest")],
     },
     Chromosome {
         letter: 'M',
         name: "Modifiers",
-        start: 73,
+        start: 75,
         genes: &[
             m("Modifier 1 trigger", GeneKind::ModTrigger),
             m("Modifier 1 target", GeneKind::ModTarget),
@@ -351,20 +358,27 @@ pub fn gene_info(index: usize) -> GeneInfo {
 /// four, which moved every slot after the first and the R and T chromosomes.
 pub fn from_old_index(index: usize) -> usize {
     const OLD_SLOT: usize = 3;
-    const OLD_END: usize = gene::PARTS + OLD_SLOT * parts::SLOTS;
-    if index < gene::PARTS {
+    /// (Where the part slots began then.)
+    const OLD_PARTS: usize = 31;
+    const OLD_END: usize = OLD_PARTS + OLD_SLOT * parts::SLOTS;
+    from_pre_modifiers_index(if index < OLD_PARTS {
         index
     } else if index < OLD_END {
-        let k = index - gene::PARTS;
-        parts::slot_offset(k / OLD_SLOT) + k % OLD_SLOT
+        let k = index - OLD_PARTS;
+        OLD_PARTS + k / OLD_SLOT * parts::SLOT_BYTES + k % OLD_SLOT
     } else {
-        from_pre_modifiers_index(index + (parts::SLOT_BYTES - OLD_SLOT) * parts::SLOTS)
-    }
+        index + (parts::SLOT_BYTES - OLD_SLOT) * parts::SLOTS
+    })
 }
 
 /// Where gene `index` of a 68- or 72-byte genome is now: R3 moved those after it along.
 fn from_pre_modifiers_index(index: usize) -> usize {
-    index + (index >= gene::NEWBORN_ENERGY) as usize
+    from_pre_sex_index(index + (index >= 66) as usize)
+}
+
+/// Where gene `index` of an 82-byte genome is now: C3 and R4 moved those after them along.
+fn from_pre_sex_index(index: usize) -> usize {
+    index + (index >= 9) as usize + (index >= 67) as usize
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -452,12 +466,20 @@ impl std::fmt::Display for Genome {
 }
 
 impl Genome {
-    /// A genome from its raw bytes: the current length; a 68- or 72-byte genome from before the
+    /// A genome from its raw bytes: the current length; an 82-byte one from before
+    /// the part hue and sex genes (zero); a 68- or 72-byte genome from before the
     /// symbiosis genes or the modifiers (they're zero: none of it); or an old 60-byte genome, whose part slots
     /// get a form byte of zero too (each part wholly its own kind).
     pub fn from_bytes(bytes: &[u8]) -> Option<Genome> {
         if let Ok(bytes) = <[u8; GENOME_LEN]>::try_from(bytes) {
             return Some(Genome(bytes));
+        }
+        if bytes.len() == PRE_SEX_LEN {
+            let mut g = Genome::default();
+            for (i, &b) in bytes.iter().enumerate() {
+                g.0[from_pre_sex_index(i)] = b;
+            }
+            return Some(g);
         }
         if bytes.len() == PRE_SYMBIOSIS_LEN || bytes.len() == PRE_MODIFIERS_LEN {
             let mut g = Genome::default();
@@ -503,6 +525,10 @@ impl Genome {
                 // An R chromosome from before newborn energy.
                 if c.letter == 'R' && data.len() == 3 {
                     data.push(OLD_NEWBORN_ENERGY);
+                }
+                // From before the last gene of each: sex, and part hue.
+                if matches!((c.letter, data.len()), ('R', 4) | ('C', 3)) {
+                    data.push(0);
                 }
                 if pending.take().is_some() {
                     return Err(format!(
@@ -600,7 +626,7 @@ impl Genome {
         // (The modifiers change in their own way, below.)
         for i in 0..gene::MODIFIERS {
             let kind = gene_info(i).kind;
-            let rate = if (gene::HUE..=gene::PATTERN).contains(&i) {
+            let rate = if (gene::HUE..=gene::PART_HUE).contains(&i) {
                 cfg.rate * cfg.color_rate_multiplier
             } else if kind == GeneKind::PartKind {
                 cfg.rate * cfg.part_type_rate_multiplier
@@ -620,7 +646,12 @@ impl Genome {
                 self.mutate_part_form(i, rng, cfg);
                 continue;
             }
-            self.0[i] = step_gene(self.0[i], rng, cfg);
+            self.0[i] = if i == gene::PART_HUE {
+                // (A circle: it goes round past either end.)
+                self.0[i].wrapping_add(step_gene(128, rng, cfg).wrapping_sub(128))
+            } else {
+                step_gene(self.0[i], rng, cfg)
+            };
         }
         self.mutate_diet_shift(rng, cfg);
         self.mutate_structure(rng, cfg);
@@ -797,7 +828,32 @@ impl Genome {
         }
     }
 
-    /// Something for a modifier to change: any of the drives, or a part it has.
+    /// The genome of a child of two parents, before it mutates: each chromosome from one or the
+    /// other, or now and then (`crossover`) the first part of it from one and the rest from the
+    /// other. Parts and modifiers are never split themselves.
+    pub fn mix(&self, other: &Genome, crossover: f32, rng: &mut Rng) -> Genome {
+        let mut child = *self;
+        for c in &CHROMOSOMES {
+            let unit = match c.letter {
+                'P' => parts::SLOT_BYTES,
+                'M' => modifiers::SLOT_BYTES,
+                _ => 1,
+            };
+            let range = c.range();
+            // Where it changes over: nowhere, usually.
+            let units = (range.len() / unit) as u32;
+            let cut = if units > 1 && rng.chance(crossover) {
+                range.start + unit * (1 + rng.below(units - 1) as usize)
+            } else {
+                range.end
+            };
+            let from_other = if rng.chance(0.5) { range.start..cut } else { cut..range.end };
+            child.0[from_other.clone()].copy_from_slice(&other.0[from_other]);
+        }
+        child
+    }
+
+    /// Something for a modifier to change: how often it mates, any of the drives, or a part it has.
     fn random_target(&self, rng: &mut Rng) -> u8 {
         let targets: Vec<u8> = (0..modifiers::TARGETS as u8)
             .filter(|&t| modifiers::has_target(self, t))
@@ -892,10 +948,16 @@ impl Genome {
                     weight_total += 1.0;
                     continue;
                 }
-                // Newborn energy and the symbiosis genes add to the distance without diluting the
+                _ if i == gene::PART_HUE => {
+                    let d = self.0[i].wrapping_sub(other.0[i]);
+                    let d = d.min(d.wrapping_neg()) as f32 / 128.0;
+                    sum += (sc.color_weight * d).min(sc.color_cap);
+                    continue;
+                }
+                // Newborn energy, sex and the symbiosis genes (and part hue, above) add to the distance without diluting the
                 // others' (so genomes that agree on them are exactly as far apart as before they
                 // existed).
-                _ if i == gene::NEWBORN_ENERGY || i >= gene::RESIST_DIGESTION => {
+                _ if matches!(i, gene::NEWBORN_ENERGY | gene::SEX) || i >= gene::RESIST_DIGESTION => {
                     sum += byte_diff(self.0[i], other.0[i]).min(sc.gene_cap);
                     continue;
                 }
@@ -941,12 +1003,17 @@ fn byte_diff(a: u8, b: u8) -> f32 {
 }
 
 /// Saving a [`GeneMask`]: as 16 bytes. Saves from before the genome grew hold a 64-bit number
-/// numbering the old 60-byte genome, and those from before R3 number the 72-byte one; their genes
-/// are moved to where they are now. (The top bit, no gene's, marks those numbered as now.)
+/// numbering the old 60-byte genome, and those from before R3 number the 72-byte one, and those with
+/// the top bit set the 82-byte one; their genes are moved to where they are now. (The next bit
+/// down, no gene's either, marks those numbered as now.)
 pub mod gene_mask_serde {
-    use super::{GeneMask, OLD_GENOME_LEN, PRE_MODIFIERS_LEN, from_old_index, from_pre_modifiers_index};
+    use super::{
+        GeneMask, OLD_GENOME_LEN, PRE_MODIFIERS_LEN, PRE_SEX_LEN, from_old_index,
+        from_pre_modifiers_index, from_pre_sex_index,
+    };
 
-    const CURRENT: GeneMask = 1 << 127;
+    const PRE_SEX: GeneMask = 1 << 127;
+    const CURRENT: GeneMask = 1 << 126;
 
     pub fn serialize<S: serde::Serializer>(mask: &GeneMask, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_bytes(&(mask | CURRENT).to_le_bytes())
@@ -970,9 +1037,14 @@ pub mod gene_mask_serde {
                 if mask & CURRENT != 0 {
                     return Ok(mask & !CURRENT);
                 }
-                Ok((0..PRE_MODIFIERS_LEN)
-                    .filter(|&i| mask & (1 << i) != 0)
-                    .fold(0, |mask, i| mask | 1 << from_pre_modifiers_index(i)))
+                let moved = |len: usize, to: fn(usize) -> usize| {
+                    (0..len).filter(|&i| mask & (1 << i) != 0).fold(0, |new, i| new | 1 << to(i))
+                };
+                Ok(if mask & PRE_SEX != 0 {
+                    moved(PRE_SEX_LEN, from_pre_sex_index)
+                } else {
+                    moved(PRE_MODIFIERS_LEN, from_pre_modifiers_index)
+                })
             }
         }
         d.deserialize_any(V)
@@ -1147,7 +1219,9 @@ mod tests {
         // As far apart as with 68 genes: one gene at its cap, over the 68 genes' weights.
         let d = a.distance(&b, &sc);
         let mut weights = 0.0;
-        for i in (0..gene::RESIST_DIGESTION).filter(|&i| i != gene::NEWBORN_ENERGY) {
+        for i in (0..gene::RESIST_DIGESTION)
+            .filter(|i| ![gene::NEWBORN_ENERGY, gene::SEX, gene::PART_HUE].contains(i))
+        {
             weights += match gene_info(i).kind {
                 GeneKind::PartForm => 0.0,
                 GeneKind::PartSize | GeneKind::PartPlace => 0.3,
@@ -1191,6 +1265,86 @@ mod tests {
         let bytes = rmp_serde::to_vec(&Old(1 << 65 | 1 << 67)).unwrap();
         let read = rmp_serde::from_slice::<M>(&bytes).unwrap();
         assert_eq!(read, M(1 << gene::PATIENCE | 1 << gene::TEMP_TOL));
+    }
+
+    #[test]
+    fn genomes_from_before_sex_bud_alone_with_parts_like_their_body() {
+        let text = "B:20A050200000 C:55C010 D:FF000000 G:80FF80000000 H:2030 \
+            N:80808080808080808010 P:0180C000 00000000 00000000 00000000 00000000 00000000 \
+            00000000 23FF1000 R:FF00B090 T:80A0 S:01020304 M:112233 000000 445566";
+        let g = Genome::parse(text).unwrap();
+        assert_eq!((g.get(gene::PART_HUE), g.get(gene::SEX)), (0, 0));
+        assert_eq!((g.get(gene::PHOTO), g.get(gene::PARTS)), (0xFF, 0x01));
+        assert_eq!((g.get(gene::NEWBORN_ENERGY), g.get(gene::TEMP_PREF)), (0x90, 0x80));
+        assert_eq!((g.get(gene::RESIST_DIGESTION), g.get(gene::MODIFIERS + 8)), (0x01, 0x66));
+        // The bytes as they were saved are the same digits in a row.
+        let digits: String = text.split_whitespace().map(|w| w.rsplit(':').next().unwrap()).collect();
+        let bytes: Vec<u8> =
+            (0..PRE_SEX_LEN).map(|i| u8::from_str_radix(&digits[2 * i..2 * i + 2], 16).unwrap()).collect();
+        assert_eq!(digits.len(), 2 * PRE_SEX_LEN);
+        assert_eq!(Genome::from_bytes(&bytes), Some(g));
+        // And the genes marked as mutated.
+        #[derive(Deserialize, PartialEq, Debug)]
+        struct M(#[serde(with = "gene_mask_serde")] GeneMask);
+        #[derive(Serialize)]
+        struct Old(#[serde(serialize_with = "raw")] GeneMask);
+        fn raw<S: serde::Serializer>(m: &GeneMask, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(&(m | 1 << 127).to_le_bytes())
+        }
+        let bytes = rmp_serde::to_vec(&Old(1 | 1 << 9 | 1 << 66 | 1 << 81)).unwrap();
+        let now = 1 | 1 << gene::PHOTO | 1 << gene::NEWBORN_ENERGY | 1 << (GENOME_LEN - 1);
+        assert_eq!(rmp_serde::from_slice::<M>(&bytes).unwrap(), M(now));
+    }
+
+    #[test]
+    fn mixing_takes_whole_chromosomes_parts_and_modifiers() {
+        let (a, b) = (Genome([0x11; GENOME_LEN]), Genome([0x22; GENOME_LEN]));
+        let mut rng = Rng::new(3);
+        let changes = |g: &Genome, r: std::ops::Range<usize>| {
+            (r.start + 1..r.end).filter(|&i| g.0[i] != g.0[i - 1]).collect::<Vec<_>>()
+        };
+        let (mut from_a, mut crossed) = (0, 0);
+        for _ in 0..500 {
+            let whole = a.mix(&b, 0.0, &mut rng);
+            let cut = a.mix(&b, 1.0, &mut rng);
+            for c in &CHROMOSOMES {
+                assert!(changes(&whole, c.range()).is_empty());
+                from_a += (whole.0[c.start] == 0x11) as u32;
+                let at = changes(&cut, c.range());
+                assert_eq!(at.len(), 1, "{}", c.letter);
+                let unit = match c.letter { 'P' => 4, 'M' => 3, _ => 1 };
+                assert_eq!((at[0] - c.start) % unit, 0);
+                crossed += 1;
+            }
+        }
+        assert!((0.45..0.55).contains(&(from_a as f32 / crossed as f32)));
+        assert_eq!(a.mix(&a, 1.0, &mut rng), a);
+    }
+
+    #[test]
+    fn part_hue_goes_round_and_counts_as_colour() {
+        let cfg = MutationConfig { rate: 1.0, color_rate_multiplier: 1.0, reroll: 0.0, ..Default::default() };
+        let sc = SpeciesConfig::default();
+        let g = Genome::parse(ANCESTOR).unwrap();
+        let (mut below, mut above) = (0, 0);
+        let mut rng = Rng::new(4);
+        for _ in 0..100 {
+            let mut m = g;
+            m.mutate(&mut rng, &cfg);
+            match m.0[gene::PART_HUE] {
+                1..=32 => above += 1,
+                224..=255 => below += 1,
+                other => panic!("{other}"),
+            }
+        }
+        assert!(below > 25 && above > 25);
+        let with = |hue: u8| {
+            let mut m = g;
+            m.0[gene::PART_HUE] = hue;
+            g.distance(&m, &sc)
+        };
+        assert_eq!(with(0x10), with(0xF0));
+        assert!(with(0x10) > 0.0 && with(0x80) >= with(0x10) && with(0x80) < sc.threshold);
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub enum Activity {
     Absorbing,
     /// Living inside a host.
     Inside,
+    /// Going to a partner to mate.
+    Courting,
 }
 
 impl Activity {
@@ -44,6 +46,7 @@ impl Activity {
             Activity::Grazing => "Eating marine snow",
             Activity::Absorbing => "Absorbing minerals",
             Activity::Inside => "Living inside a host",
+            Activity::Courting => "Courting",
         }
     }
 }
@@ -179,6 +182,9 @@ impl Grasp {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Details {
     pub parent: u64,
+    /// The parent that only gave genes, if it had two (0 if it was budded alone).
+    #[serde(default)]
+    pub other_parent: u64,
     pub generation: u32,
     pub genome: Genome,
     /// Genes that differ from the parent's (bit i = gene i).
@@ -321,6 +327,13 @@ pub struct Organism {
     /// Sim seconds.
     pub age: f32,
     pub repro_cooldown: f32,
+    /// Whether it breeds alone this time: 0 until it's ready and has made up its mind, then the
+    /// tick it gives up looking for a mate (at once, if it won't look for one).
+    #[serde(default)]
+    pub mate_until: u64,
+    /// Where in the list the partner beside it is, if it found one this tick.
+    #[serde(skip)]
+    pub mate: Option<u32>,
     pub rng: Rng,
     /// Has reached adult size (once is for good).
     #[serde(default)]
@@ -388,6 +401,7 @@ impl Organism {
         let mut o = Self {
             details: Box::new(Details {
                 parent,
+                other_parent: 0,
                 generation,
                 genome,
                 mutations,
@@ -432,6 +446,8 @@ impl Organism {
             in_crowd: false,
             age: 0.0,
             repro_cooldown: 0.0,
+            mate_until: 0,
+            mate: None,
             rng,
             grown,
             activity: Activity::Drifting,

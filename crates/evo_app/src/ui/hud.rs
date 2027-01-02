@@ -46,6 +46,62 @@ pub(crate) fn card() -> egui::Frame {
         })
 }
 
+/// The room round the contents of a panel, the same on every side.
+pub(crate) const PAD: f32 = 12.0;
+
+/// A card for a panel: a title, and things under it. (`card` is slimmer, for a line or two of text,
+/// which has some room of its own above and below.)
+pub(crate) fn panel() -> egui::Frame {
+    card().inner_margin(PAD)
+}
+
+/// The top of a panel: its icon and name, and the button that closes it. Returns false when that's
+/// clicked.
+pub(crate) fn panel_title(
+    ui: &mut egui::Ui,
+    title: &str,
+    icon: impl FnOnce(&egui::Painter, Pos2, f32, Color32),
+    tip: &str,
+) -> bool {
+    let mut open = true;
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
+        icon(ui.painter(), r.center(), 10.0, ACCENT);
+        ui.label(egui::RichText::new(title).size(17.0).strong().color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if round_button(ui, false, 14.0, icon_close).on_hover_text(tip).clicked() {
+                open = false;
+            }
+        });
+    });
+    open
+}
+
+/// How wide the contents of a panel are, in a panel `width` wide (its border takes a little too).
+pub(crate) fn inside(width: f32) -> f32 {
+    width - 2.0 * PAD - 2.0
+}
+
+/// The rest of a panel, scrolling if it has to: as wide as the panel's other contents, with the
+/// scroll bar in the margin beside them, and down to the panel's own edge, at `bottom` at the
+/// lowest, so that what's cut off runs on under it. `pad` is the panel's margin.
+pub(crate) fn scroll_to_edge(ui: &mut egui::Ui, bottom: f32, pad: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let (at, wide) = (ui.cursor().min, ui.available_width());
+    let room = vec2(wide + pad - 1.0, (bottom - 1.0 - at.y).max(120.0));
+    // (Its own space, so that reaching into the margin doesn't widen the panel.)
+    let mut space = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, room)));
+    let shown = egui::ScrollArea::vertical()
+        .max_height(room.y)
+        .auto_shrink([false, true])
+        .show(&mut space, |ui| {
+            ui.set_width(wide);
+            add(ui);
+            ui.add_space(pad - ui.spacing().item_spacing.y);
+        });
+    let tall = (shown.content_size.y.min(room.y) - pad).max(0.0);
+    ui.advance_cursor_after_rect(Rect::from_min_size(at, vec2(wide, tall)));
+}
+
 /// A card at a fixed spot; returns its screen rect.
 fn show_card(
     ctx: &egui::Context,
@@ -219,7 +275,7 @@ fn icon_feed(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
 }
 
 /// A water drop (the chemistry map).
-fn icon_drop(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
+pub(super) fn icon_drop(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
     let center = c + vec2(0.0, s * 0.25);
     let r = s * 0.6;
     let mut pts = vec![c + vec2(0.0, -s * 0.95)];
@@ -1046,7 +1102,7 @@ fn toolbar(
 /// The menu: back to the main menu, help, the rules, and the master volume and UI size (kept
 /// between sessions).
 fn game_menu(ui: &mut egui::Ui, ui_state: &mut UiState, settings: &mut ResMut<Settings>) {
-    card().show(ui, |ui| {
+    panel().show(ui, |ui| {
         ui.set_width(220.0);
         ui.style_mut().visuals.override_text_color = Some(TEXT);
         let w = ui.available_width();
@@ -1310,6 +1366,41 @@ mod tests {
     use super::*;
 
     /// A card's area remembers its size, which must not squeeze a reading that gets longer.
+    /// A panel ends the same way below what it holds as beside it, whether that fits or not.
+    #[test]
+    fn panels_have_the_same_room_on_every_side() {
+        let space = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 400.0));
+        let mut ends = Vec::new();
+        for tall in [200.0, 2000.0] {
+            let ctx = egui::Context::default();
+            let (mut card, mut held) = (Rect::NOTHING, Rect::NOTHING);
+            for _ in 0..3 {
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let area = egui::Area::new(egui::Id::new("p")).fixed_pos(space.min);
+                    let shown = area.show(ui.ctx(), |ui| {
+                        ui.set_max_size(space.size());
+                        panel().show(ui, |ui| {
+                            ui.set_width(inside(space.width()));
+                            scroll_to_edge(ui, space.bottom(), PAD, |ui| {
+                                let size = vec2(ui.available_width(), tall);
+                                held = ui.allocate_exact_size(size, egui::Sense::hover()).0;
+                            });
+                        });
+                    });
+                    card = shown.response.rect;
+                });
+            }
+            assert_eq!(held.left() - card.left(), PAD + 1.0);
+            assert_eq!(card.right() - held.right(), PAD + 1.0);
+            assert_eq!(held.top() - card.top(), PAD + 1.0);
+            assert_eq!(card.width(), space.width());
+            ends.push((card, held));
+        }
+        let [(short, held), (long, _)] = ends[..] else { unreachable!() };
+        assert!((short.bottom() - held.bottom() - PAD - 1.0).abs() <= 1.0, "{short} round {held}");
+        assert!((long.bottom() - space.bottom()).abs() <= 1.0, "{long} in {space}");
+    }
+
     #[test]
     fn cards_widen_when_a_reading_gets_longer() {
         let ctx = egui::Context::default();

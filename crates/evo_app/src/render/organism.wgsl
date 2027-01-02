@@ -14,7 +14,7 @@ struct Vertex {
     // part: quad half extents x, y (length units), nominal half width, length in px
     // fx:   quad half / radius, radius in px, kind, age
     @location(2) shape: vec4<f32>,
-    @location(3) tint: vec4<f32>,   // linear rgb
+    @location(3) tint: vec4<f32>,   // linear rgb; part: and how like its body's that is (1 = the same)
     @location(4) body: vec4<f32>,   // body: elongation, segments/6, jaws, pattern; part: kind|toward<<4, size, mirror|index, seed
     @location(5) diet: vec4<f32>,   // photo, chemo, scavenge, hunt (carcass: consumed)
     @location(6) state: vec4<f32>,  // energy, health, flags, condition (weight for its size)
@@ -22,6 +22,12 @@ struct Vertex {
     @location(8) chem: vec4<f32>,   // oxygenic, toxin, fixation, lure
     @location(9) wound: vec4<f32>,  // direction of the last bite (body-relative angle / 2π); part: how far toward
 };
+
+// How much of the parts' colour a frond takes over its pigment's: a little, and more the further
+// that is from the body's (`alike` = 1: the same).
+fn leaf_tint(alike: f32) -> f32 {
+    return 0.08 + 0.37 * smoothstep(0.0, 0.5, 1.0 - alike);
+}
 
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
@@ -107,7 +113,7 @@ fn fill(dist: f32, w: f32, aa: f32) -> f32 {
 }
 
 // Effects: gulp (1), scavenging crumbs (3), impact shockwave (4), fluid spurting from a torn
-// wall (5; x = outward).
+// wall (5; x = outward), a puff of something poured into the water (6).
 fn effect(in: VertexOutput) -> vec4<f32> {
     let kind = u32(in.shape.z + 0.5);
     let age = in.shape.w;
@@ -151,6 +157,14 @@ fn effect(in: VertexOutput) -> vec4<f32> {
         let puff = exp(-dot(puff_c, puff_c) / (0.04 + 0.16 * run)) * 0.55 * fade;
         col = in.tint.rgb * mix(1.1, 1.7, drops) + vec3<f32>(0.08);
         a = max(drops * smoothstep(0.0, 0.3, fade), puff) * (1.0 - smoothstep(1.35, 1.6, d));
+    } else if kind == 6u {
+        // Poured: a soft, uneven puff, with grains in it.
+        let q = p + 0.16 * sin(p.yx * 4.0 + vec2<f32>(seed, seed * 1.7)) + 0.07 * sin(p.yx * 9.0 - seed);
+        let core = 1.0 - smoothstep(0.0, 1.0, length(q));
+        let soft = core * (1.0 - smoothstep(0.3, 1.0, d));
+        let grains = dots(p * 5.0 + seed, 0.09, seed) * smoothstep(8.0, 30.0, in.shape.y);
+        col = in.tint.rgb * (1.1 + 0.9 * grains);
+        a = in.body.y * soft * (0.42 + 0.5 * grains);
     } else {
         // Impact: blinding flash, then an expanding shockwave ring.
         let flash = exp(-age * 18.0) * (1.0 - smoothstep(0.0, 1.0, d));
@@ -470,7 +484,7 @@ fn part_look(in: VertexOutput, kind: u32) -> vec4<f32> {
         );
         let faded = mix(pigment, vec3<f32>(0.8, 0.82, 0.72), 0.45);
         let leaf = mix(faded, pigment, smoothstep(0.0, 0.6, in.diet.x));
-        col = mix(leaf, base, 0.08) * mix(1.15, 0.8, dist / max(hw, 1e-3));
+        col = mix(leaf, base, leaf_tint(in.tint.a)) * mix(1.15, 0.8, dist / max(hw, 1e-3));
         col = mix(col, col * 0.6, fill(dist, 0.015 + aa * 0.5, aa) * smoothstep(0.2, 0.35, s));
         let v = fract(a * 9.0 - dist / max(w, 1e-3) * 1.2);
         let vein = 1.0 - smoothstep(0.0, 0.08, min(v, 1.0 - v));
@@ -710,6 +724,7 @@ struct PartIn {
     seed: f32,
     index: f32,
     base: vec3<f32>,
+    leaf_tint: f32,
     oxygenic: f32,
     photo: f32,
     dead: bool,
@@ -743,6 +758,7 @@ fn part_in(in: VertexOutput) -> PartIn {
     p.seed = in.body.w;
     p.index = index;
     p.base = in.tint.rgb;
+    p.leaf_tint = leaf_tint(in.tint.a);
     p.oxygenic = in.chem.x;
     p.photo = in.diet.x;
     p.dead = dead;
@@ -768,7 +784,7 @@ fn leaf_pigment(p: PartIn) -> vec3<f32> {
         p.oxygenic < 0.5,
     );
     let faded = mix(pigment, vec3<f32>(0.8, 0.82, 0.72), 0.45);
-    return mix(mix(faded, pigment, smoothstep(0.0, 0.6, p.photo)), p.base, 0.08);
+    return mix(mix(faded, pigment, smoothstep(0.0, 0.6, p.photo)), p.base, p.leaf_tint);
 }
 
 // Lines where fract(u) is near 0.
